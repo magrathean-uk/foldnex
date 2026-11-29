@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<title>Foldnex marquee tile</title>
+<link rel="stylesheet" href="tiles.css">
+<style>
+  .tile { width: 1400px; height: 560px; }
+  .copy { position: absolute; left: 88px; top: 0; bottom: 0; width: 620px; display: flex; flex-direction: column; justify-content: center; gap: 28px; }
+  .brand { gap: 18px; }
+  .brand img { width: 64px; height: 64px; }
+  .name { font-size: 34px; }
+  h1 { font-size: 60px; }
+  p { font-size: 24px; max-width: 560px; }
+  .panel { width: 650px; }
+  .popup {
+    position: absolute;
+    top: 48px;
+    left: 822px;
+    width: 524px;
+    overflow: hidden;
+    border-radius: 18px; /* the capture's 28px frame radius at this scale */
+    box-shadow: 0 24px 48px rgba(6, 18, 44, .45);
+  }
+  .popup img { display: block; width: 100%; }
+</style>
+</head>
+<body>
+<div class="tile">
+  <div class="copy">
+    <div class="brand"><img src="../icon-concepts/foldnex-icon-concept-4-tab-tray.png" alt=""><span class="name">Foldnex</span></div>
+    <h1>Tidy tabs in one click.</h1>
+    <p>Removes duplicate tabs, then sorts the rest into named groups. On your device by default.</p>
+  </div>
+  <div class="panel"></div>
+  <div class="popup"><img src="popup-2.3.png" alt=""></div>
+</div>
+</body>
+</html>

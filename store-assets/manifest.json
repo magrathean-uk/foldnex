@@ -57,16 +57,18 @@
     {
       "file": "small-promo-440x280.png",
       "dimensions": "440x280",
-      "source": "icons/icon128.png and maintained store copy",
-      "method": "deterministic ImageMagick composition"
+      "source": "promo-src/small.html, promo-src/tiles.css and icon-concepts/foldnex-icon-concept-4-tab-tray.png",
+      "method": "HTML template in the 2.3.0 tokens (dark page, accent blue panel, icon, name and one line), rendered headless with scripts/render-promo-tiles.sh (Chrome for Testing 158, device scale 1) and saved as 24-bit RGB without alpha; the script reproduces the file byte for byte on the same machine.",
+      "capturedAt": "2026-11-29"
     },
     {
       "file": "marquee-promo-1400x560.png",
       "dimensions": "1400x560",
-      "source": "icons/icon128.png and a real popup.html rendering",
-      "method": "Playwright browser capture composed in a deterministic store frame"
+      "source": "promo-src/marquee.html, promo-src/tiles.css, icon-concepts/foldnex-icon-concept-4-tab-tray.png and the right-hand 2.3.0 popup cropped from source-captures/01-popup.png (promo-src/popup-2.3.png)",
+      "method": "scripts/render-promo-tiles.sh crops the real 2.3.0 popup capture (after-cleanup state, stubbed result line) without content edits, then renders the HTML template headless (Chrome for Testing 158, device scale 1) with the popup scaled to 524 CSS pixels on an accent blue panel beside the icon, name, headline and one supporting line, and saves 24-bit RGB without alpha; the script reproduces the file byte for byte on the same machine.",
+      "capturedAt": "2026-11-29"
     }
   ],
-  "notes": "All five screenshots show the 2.3.0 design, captured headless from the unpacked extension on 25 November 2026 in the light theme. 01 composes two real popup captures; its result line is a stubbed reply. 03 uses a loopback model-list stand-in with no inference; 04 shows seeded example rules. Source captures are retained in source-captures; upload only the derived 1280x800 screenshots. Earlier icon and promotional assets retain their original provenance and were not regenerated; the marquee tile still shows the 2.2 popup. No provider credentials appear in the captures.",
+  "notes": "All five screenshots show the 2.3.0 design, captured headless from the unpacked extension on 25 November 2026 in the light theme. 01 composes two real popup captures; its result line is a stubbed reply. 03 uses a loopback model-list stand-in with no inference; 04 shows seeded example rules. Source captures are retained in source-captures; upload only the derived 1280x800 screenshots. The two promotional tiles were regenerated in the 2.3.0 look on 29 November 2026 from the HTML templates in promo-src with scripts/render-promo-tiles.sh; the marquee shows the real right-hand popup from source-captures/01-popup.png. The store icon retains its original provenance. No provider credentials appear in the captures.",
   "screenshotsUpdatedAt": "2026-11-25"
 }

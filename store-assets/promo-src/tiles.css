@@ -1,0 +1,32 @@
+/*
+ * Shared frame for the Chrome Web Store promotional tiles.
+ * Colours, type, radii and shadows are the 2.3.0 values from tokens.css
+ * (dark page and surface, light-theme accent); see docs/architecture/design.md.
+ * Rendered by scripts/render-promo-tiles.sh.
+ */
+:root {
+  --page: #121418;          /* dark --page */
+  --ink: #e8ebef;           /* dark --ink */
+  --muted: #b3bac4;         /* dark --muted */
+  --accent: #1c5fd4;        /* light --accent, the icon blue */
+  --accent-light: #8ab4f8;  /* dark --accent */
+  --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --radius-lg: 14px;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  overflow: hidden;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+.tile { position: relative; overflow: hidden; background: var(--page); }
+.brand { display: flex; align-items: center; }
+.brand img { display: block; }
+.name { font-weight: 700; letter-spacing: -0.01em; }
+.panel { position: absolute; top: 0; right: 0; bottom: 0; background: var(--accent); }
+h1, p { margin: 0; }
+h1 { font-weight: 700; letter-spacing: -0.025em; line-height: 1.08; }
+p { color: var(--muted); line-height: 1.4; }
