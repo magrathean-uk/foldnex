@@ -742,7 +742,7 @@ test('N3: a stale snapshot that newly resolves to Anthropic does not send the us
 });
 
 test('a refusal or a cut-off answer in the last run gets its own plain explanation', async () => {
-  for (const [code, pattern] of [['refusal', /declined this window/], ['max_tokens', /cut off/], ['rejected', /rejected the request\. Settings, Diagnostics shows the HTTP status/], ['network', /could not be reached/]]) {
+  for (const [code, pattern] of [['refusal', /declined this window/], ['max_tokens', /cut off/], ['rejected', /rejected the request\. Settings > Diagnostics shows the HTTP status/], ['network', /could not be reached/]]) {
     const popup = await openPopup({
       sync: { provider: 'anthropic', setupChoice: 'cloud' },
       local: {

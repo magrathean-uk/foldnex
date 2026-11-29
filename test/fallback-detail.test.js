@@ -14,12 +14,16 @@ test('HTTP statuses map to their codes and carry the status in the detail', () =
     [httpError(404), 'rejected', 'Provider returned HTTP 404'],
     [httpError(422), 'rejected', 'Provider returned HTTP 422'],
     [httpError(401), 'auth', 'Provider returned HTTP 401'],
-    [httpError(403), 'auth', 'Provider returned HTTP 403'],
+    // A 403 is not always a key problem (access, region, a proxy): named by status only.
+    [httpError(403), 'provider_error', 'Provider returned HTTP 403'],
     [httpError(429), 'quota', 'Provider returned HTTP 429'],
     [httpError(500), 'provider_error', 'Provider returned HTTP 500'],
     [httpError(529), 'provider_error', 'Provider returned HTTP 529'],
     // Gemini answers a bad key with 400 and says so: still an authentication failure.
-    [httpError(400, 'Gemini API HTTP 400: API key not valid'), 'auth', 'Provider returned HTTP 400']
+    [httpError(400, 'Gemini API HTTP 400: API key not valid'), 'auth', 'Provider returned HTTP 400'],
+    // With a status known, wording in the message does not change the class.
+    [httpError(400, 'maximum context length is 4290 tokens, 429 over'), 'rejected', 'Provider returned HTTP 400'],
+    [httpError(500, 'upstream timed out, abort, 401'), 'provider_error', 'Provider returned HTTP 500']
   ];
   for (const [error, code, detail] of cases) {
     assert.deepEqual(classifyProviderFailure(error), { code, detail }, error.message);

@@ -190,11 +190,17 @@ export function classifyProviderFailure(error) {
   const status = Number(error?.status);
   const httpDetail = Number.isInteger(status) && status >= 100 && status <= 599 ? `Provider returned HTTP ${status}` : null;
   const message = String(error?.message || '');
-  if (status === 429 || /429|quota/i.test(message)) return { code: 'quota', detail: httpDetail || 'Provider quota or rate limit reached' };
-  if (status === 401 || status === 403 || /401|API key/i.test(message)) return { code: 'auth', detail: httpDetail || 'Provider authentication failed' };
-  if (error?.name === 'AbortError' || /timed out|abort/i.test(message)) return { code: 'timeout', detail: 'Provider timed out' };
-  if (REJECTED_STATUSES.has(status)) return { code: 'rejected', detail: httpDetail };
-  if (httpDetail) return { code: 'provider_error', detail: httpDetail };
+  if (error?.name === 'AbortError') return { code: 'timeout', detail: 'Provider timed out' };
+  // A known HTTP status decides the class; the message is read only for Gemini's
+  // 400 "API key not valid" (never for a 403, which is not always a key problem).
+  if (httpDetail) {
+    if (status === 429) return { code: 'quota', detail: httpDetail };
+    if (status === 401 || (status === 400 && /API key/i.test(message))) return { code: 'auth', detail: httpDetail };
+    return { code: REJECTED_STATUSES.has(status) ? 'rejected' : 'provider_error', detail: httpDetail };
+  }
+  if (/429|quota/i.test(message)) return { code: 'quota', detail: 'Provider quota or rate limit reached' };
+  if (/401|API key/i.test(message)) return { code: 'auth', detail: 'Provider authentication failed' };
+  if (/timed out|abort/i.test(message)) return { code: 'timeout', detail: 'Provider timed out' };
   // Nothing came back: the request failed in the browser before any HTTP status
   // (offline, DNS, TLS, a blocked or refused connection). Anthropic marks it.
   if (error?.code === 'network' || (error?.name === 'TypeError' && /fetch|network/i.test(message))) {
@@ -827,7 +833,8 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   // A request may land late, unless its late work is cancelled (cancelPlanWork).
   const requestAbort = new AbortController();
   // When the request went out and when it failed: a failed run records the
-  // real time to failure (a few ms: it never left the browser).
+  // time from dispatch to failure (a few ms when it never left the browser,
+  // the full round trip for an HTTP error).
   let dispatchedAt = null;
   let failedAt = null;
   if (!incognito && pool.length >= 2 && limit >= 1) {
