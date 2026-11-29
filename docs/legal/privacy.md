@@ -76,7 +76,7 @@ Chrome clears this storage when the browser restarts and when the extension is d
 - Hashes of engine, model and endpoint whose structured-answer format was rejected, so later requests use plain JSON mode (at most 50).
 
 ### 3.5 Aggregate Diagnostics
-- Up to twenty recent records of cleanups and late-plan applications: engine, the configured model (never the model name a provider returns), effort, strategy, tab, group and duplicate counts, latency, token counts, fallback class and quality flags, and the name and size of each group created. Group names can contain words from tab titles or addresses.
+- Up to twenty recent records of cleanups and late-plan applications: engine, the configured model (never the model name a provider returns), effort, strategy, tab, group and duplicate counts, latency, token counts, fallback class and quality flags, and the size of each group created. Group names are not kept, and records from earlier versions lose theirs when Foldnex starts or updates.
 - Diagnostics have no fields for tab titles, URLs, prompts, or provider responses.
 - When Foldnex is loaded unpacked for development, it also keeps the latest phase-timing trace of a cleanup (phase names, timings, counts, window IDs, engine and strategy; no titles, URLs, prompts or responses). Other installs, including from the Chrome Web Store, never record this trace.
 

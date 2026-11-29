@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { applyPlanOffer, executeTabGrouping, scrubRunRecordNames } from '../src/grouper.js';
+
+import { installBrowser, installProvider, makeArea, makeTabs, OPENAI, waitFor } from './plan-harness.js';
+
+const names = ['Side Project', 'Japan Holiday'];
+
+function noNames(value) {
+  const stored = JSON.stringify(value);
+  for (const name of names) assert.ok(!stored.includes(name), `${name} must not be stored`);
+}
+
+test('a cleanup run record keeps group sizes and no names', async () => {
+  installBrowser(makeTabs(901, 90100));
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(901, OPENAI);
+    const { foldnex_last_run: run, foldnex_run_history_v1: history } = await chrome.storage.local.get(['foldnex_last_run', 'foldnex_run_history_v1']);
+    assert.deepEqual(run.groups.map(group => Object.keys(group)), [['size'], ['size']]);
+    assert.ok(run.groups.every(group => group.size > 0));
+    noNames(run);
+    noNames(history);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a late-plan run record keeps group sizes and no names', async () => {
+  installBrowser(makeTabs(902, 90200));
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const provider = installProvider({ gate });
+  try {
+    let offered = false;
+    await executeTabGrouping(902, OPENAI, { budgetMs: 300, onPlanOffer: () => { offered = true; } });
+    release();
+    assert.ok(await waitFor(() => offered));
+    const applied = await applyPlanOffer(902, OPENAI);
+    assert.equal(applied.source, 'plan-offer');
+    const { foldnex_last_run: run, foldnex_run_history_v1: history } = await chrome.storage.local.get(['foldnex_last_run', 'foldnex_run_history_v1']);
+    assert.equal(run.source, 'plan-offer');
+    assert.deepEqual(run.groups.map(group => Object.keys(group)), [['size'], ['size']]);
+    noNames(run);
+    noNames(history);
+  } finally {
+    provider.restore();
+  }
+});
+
+function installStorage(initial) {
+  const local = { ...initial };
+  const writes = [];
+  globalThis.chrome = { storage: { local: makeArea(local, writes) } };
+  return { local, writes };
+}
+
+test('the scrub removes names from both keys, keeping other fields and order', async () => {
+  const old = (tag, extra = {}) => ({ timestamp: tag, source: 'cloud-plan', groups: [{ name: 'Secret A', size: 3 }, { name: 'Secret B', size: 1 }], ...extra });
+  const { local, writes } = installStorage({
+    foldnex_last_run: old(3),
+    foldnex_run_history_v1: [old(3), { timestamp: 2, groups: [{ size: 2 }] }, old(1, { nameSources: { model: 2 } })],
+    openaiApiKey: 'keep'
+  });
+  await scrubRunRecordNames();
+  assert.deepEqual(local.foldnex_last_run, { timestamp: 3, source: 'cloud-plan', groups: [{ size: 3 }, { size: 1 }] });
+  assert.deepEqual(local.foldnex_run_history_v1, [
+    { timestamp: 3, source: 'cloud-plan', groups: [{ size: 3 }, { size: 1 }] },
+    { timestamp: 2, groups: [{ size: 2 }] },
+    { timestamp: 1, source: 'cloud-plan', groups: [{ size: 3 }, { size: 1 }], nameSources: { model: 2 } }
+  ]);
+  assert.equal(local.openaiApiKey, 'keep');
+  assert.deepEqual([...new Set(writes)].sort(), ['foldnex_last_run', 'foldnex_run_history_v1']);
+});
+
+test('the scrub writes nothing when no record has a name', async () => {
+  const { writes } = installStorage({
+    foldnex_last_run: { timestamp: 1, groups: [{ size: 2 }] },
+    foldnex_run_history_v1: [{ timestamp: 1, groups: [{ size: 2 }] }, { timestamp: 2 }]
+  });
+  await scrubRunRecordNames();
+  assert.deepEqual(writes, []);
+  installStorage({});
+  await scrubRunRecordNames();
+});
+
+test('the scrub tolerates malformed stored values', async () => {
+  const { local } = installStorage({
+    foldnex_last_run: 'oops',
+    foldnex_run_history_v1: [null, 7, { groups: 'x' }, { groups: [null, 4, { name: 'Gone', size: 1 }] }]
+  });
+  await scrubRunRecordNames();
+  assert.deepEqual(local.foldnex_run_history_v1, [null, 7, { groups: 'x' }, { groups: [null, 4, { size: 1 }] }]);
+  assert.equal(local.foldnex_last_run, 'oops');
+  installStorage({ foldnex_last_run: null, foldnex_run_history_v1: { not: 'an array' } });
+  await scrubRunRecordNames();
+});

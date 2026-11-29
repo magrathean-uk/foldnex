@@ -3,7 +3,7 @@
  * Handles toolbar clicks, keyboard shortcuts, background grouping, and continuous learning.
  */
 
-import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, ungroupAllTabs } from './src/grouper.js';
+import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
 import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore } from './src/cache-engine.js';
 import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
 import { createBackgroundClassifier } from './src/background-classifier.js';
@@ -357,6 +357,15 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
 });
 
+// Earlier versions kept group names in run diagnostics; remove them.
+async function scrubRunNames() {
+  try {
+    await scrubRunRecordNames();
+  } catch (err) {
+    console.warn('[Foldnex] Could not clean old diagnostics:', err?.message);
+  }
+}
+
 // Initialize on install or startup
 chrome.runtime.onInstalled.addListener(async (details) => {
   console.log('[Foldnex] Installed / Updated:', details.reason);
@@ -376,12 +385,14 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   await LearningCache.ensureSchema();
   // The per-tab assignment cache of development builds never shipped.
   await chrome.storage.local.remove('foldnex_tab_assignments_v1');
+  await scrubRunNames();
   await syncPopupBehavior();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   startupQuietUntil = Date.now() + STARTUP_QUIET_MS;
   await LearningCache.ensureSchema();
+  await scrubRunNames();
   await seedGroupTitleBaselines(await chrome.tabGroups.query({}));
   await syncPopupBehavior();
 });

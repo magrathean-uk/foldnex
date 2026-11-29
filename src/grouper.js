@@ -145,6 +145,34 @@ async function recordRun(run) {
   });
 }
 
+/** Remove the group names that earlier versions kept in run records. Idempotent; writes only on change. */
+export async function scrubRunRecordNames() {
+  const keys = ['foldnex_last_run', RUN_HISTORY_KEY];
+  const data = await chrome.storage.local.get(keys);
+  const strip = record => {
+    if (!record || typeof record !== 'object' || !Array.isArray(record.groups)) return null;
+    if (!record.groups.some(group => group && typeof group === 'object' && 'name' in group)) return null;
+    return { ...record, groups: record.groups.map(group => {
+      if (!group || typeof group !== 'object' || !('name' in group)) return group;
+      const { name: _name, ...rest } = group;
+      return rest;
+    }) };
+  };
+  const update = {};
+  const last = strip(data.foldnex_last_run);
+  if (last) update.foldnex_last_run = last;
+  if (Array.isArray(data[RUN_HISTORY_KEY])) {
+    let changed = false;
+    const history = data[RUN_HISTORY_KEY].map(record => {
+      const next = strip(record);
+      if (next) changed = true;
+      return next || record;
+    });
+    if (changed) update[RUN_HISTORY_KEY] = history;
+  }
+  if (Object.keys(update).length) await chrome.storage.local.set(update);
+}
+
 function classifyProviderFailure(error) {
   // The engine's optional host permission is not granted: nothing was sent.
   if (error?.code === 'permission') return { code: 'permission', detail: 'Host access for this engine is not allowed in Chrome' };
@@ -1055,7 +1083,7 @@ export async function applyPlanOffer(windowId, settings = null) {
     nameSources,
     deadlineHit: false,
     budgetMs: 0,
-    groups: groups.map(group => ({ name: group.name, size: group.tabIds?.length || 0 }))
+    groups: groups.map(group => ({ size: group.tabIds?.length || 0 }))
   });
   return {
     success: true,
@@ -1511,7 +1539,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       nameSources,
       deadlineHit,
       budgetMs,
-      groups: finalGroups.map(group => ({ name: group.name, size: group.tabIds?.length || 0 }))
+      groups: finalGroups.map(group => ({ size: group.tabIds?.length || 0 }))
     });
   }
 
