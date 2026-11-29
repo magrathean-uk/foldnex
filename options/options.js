@@ -901,7 +901,8 @@ async function loadRunDiagnostics() {
       : didModelWork ? 'Provider usage not reported' : 'Local or cache result';
   diagLatency.textContent = run.latencyMs ? `${run.latencyMs} ms total` : '—';
   diagQuality.textContent = run.qualityFlags?.length ? run.qualityFlags.join(' · ') : 'Passed';
-  diagFallback.textContent = run.fallbackDetail || run.fallbackCode || 'None';
+  // The class and its fixed detail (an HTTP status at most; never provider wording).
+  diagFallback.textContent = [run.fallbackCode, run.fallbackDetail].filter(Boolean).join(' · ') || 'None';
   const inferredOffline = run.strategy === 'site' || ['offline', 'offline-fallback'].includes(run.source);
   // Reuse, upkeep and Apply send no new request.
   const cachedWithoutModelWork = ['exact-cache', 'label-cache', 'stored-plan', 'plan-upkeep', 'plan-offer'].includes(run.source) && !didModelWork;

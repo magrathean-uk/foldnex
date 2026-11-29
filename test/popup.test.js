@@ -640,6 +640,26 @@ test('Anthropic without its host permission: the popup says access must be allow
   await sleep(10);
   assert.match(fallback.byId('statusMessage').textContent, /Created 3 groups offline \(access not allowed; allow it in Settings\)/);
 
+  // A rejected request and an unreachable provider each say what happened.
+  for (const [code, detail, words] of [
+    ['rejected', 'Provider returned HTTP 400', /offline \(the provider rejected the request, HTTP 400\)\.$/],
+    ['rejected', 'Provider returned HTTP 404', /offline \(the provider rejected the request, HTTP 404\)\.$/],
+    ['network', 'Provider request could not be sent', /offline \(could not reach the provider\)\.$/],
+    ['provider_error', 'Provider returned HTTP 529', /offline \(AI unavailable, HTTP 529\)\.$/],
+    ['provider_error', 'Provider request failed', /offline \(AI unavailable\)\.$/]
+  ]) {
+    const failed = await openPopup({
+      sync: { provider: 'anthropic', setupChoice: 'cloud' },
+      local: { anthropicApiKey: 'synthetic-anthropic-key' },
+      activeWindowId: 5,
+      permissions,
+      groupingResult: { success: true, provider: 'anthropic', strategy: 'task', groupsCreated: 3, fallbackUsed: true, fallbackCode: code, fallbackReason: detail }
+    });
+    await failed.byId('btnGroupTabs').click();
+    await sleep(10);
+    assert.match(failed.byId('statusMessage').textContent, words, `${code}: ${detail}`);
+  }
+
   const select = await openPopup({ sync: { provider: 'offline', setupChoice: 'offline' }, permissions });
   asked.length = 0;
   const providerSelect = select.byId('providerSelect');
@@ -722,7 +742,7 @@ test('N3: a stale snapshot that newly resolves to Anthropic does not send the us
 });
 
 test('a refusal or a cut-off answer in the last run gets its own plain explanation', async () => {
-  for (const [code, pattern] of [['refusal', /declined this window/], ['max_tokens', /cut off/]]) {
+  for (const [code, pattern] of [['refusal', /declined this window/], ['max_tokens', /cut off/], ['rejected', /rejected the request\. Settings, Diagnostics shows the HTTP status/], ['network', /could not be reached/]]) {
     const popup = await openPopup({
       sync: { provider: 'anthropic', setupChoice: 'cloud' },
       local: {

@@ -119,7 +119,7 @@ The budget bounds waiting for the model; Chrome API calls and storage can extend
 
 ## Provider usage
 
-- **Last cleanup** shows engine, the configured model (never the model name a provider returns), source (for example `cloud plan`, `plan upkeep`, `exact cache`, `offline fallback`, `local`), plan request count, reported tokens, latency, quality flags, fallback class and effort. Records from 2.0 with label, naming or consolidation counts still display.
+- **Last cleanup** shows engine, the configured model (never the model name a provider returns), source (for example `cloud plan`, `plan upkeep`, `exact cache`, `offline fallback`, `local`), plan request count, reported tokens, latency, quality flags, fallback class and detail (for a failed request the HTTP status, such as "Provider returned HTTP 400", or "Provider request could not be sent"; never provider wording) and effort. The popup names a rejected request (HTTP 400, 404 and other request errors, class `rejected`) and an unreachable provider (class `network`) in its own words, with the HTTP status where there is one; a failed plan records its real time to failure as the latency. Records from 2.0 with label, naming or consolidation counts still display.
 - **Provider request usage** counts each inference request of a cleanup or connection test once it is started, including failed, timed-out and late ones: requests overall and per provider, reported input/output/total, cached-input, cache-write and reasoning tokens (for Anthropic, input counts `input_tokens` plus cache reads and writes), requests without usage, and OpenAI service tiers. Catalog reads and incognito requests are not counted. It holds no titles, URLs, prompts, responses, keys or group names.
 
 ## Measured quality
@@ -156,7 +156,7 @@ These are checks for a behaviour change, not a record that the current build pas
 - Auto-group places only tabs opened or sent to a new page while it is on, only into existing groups, and never moves a grouped tab or one the user took out.
 - A saved Gemini Nano engine becomes Offline smart mode with no request, and the removed keys are gone after a successful settings load.
 - The setup card shows until a choice is saved, never blocks a cleanup, and a Cloud choice without a key leaves the saved engine active.
-- Diagnostics identify engine, source, tokens, latency, groups, duplicates, fallback class and quality flags without tab content; a reply begun before a clear cannot restore cleared totals or memory.
+- Diagnostics identify engine, source, tokens, latency, groups, duplicates, fallback class (with the HTTP status when the provider answered with an error, or "could not be sent" when it was not reached) and quality flags without tab content or provider wording; a reply begun before a clear cannot restore cleared totals or memory.
 - API keys stay out of sync storage, exported rules, logs and source control.
 - The popup and settings remain usable with keyboard focus, reduced motion, and narrow widths.
 - Current browser behaviour is checked separately from syntax and mocked-provider tests.

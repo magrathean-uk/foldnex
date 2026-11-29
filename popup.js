@@ -211,6 +211,8 @@ function renderConfiguredProvider(config, lastRun, provider, model) {
     permission: ['warning', 'Last run: access needed', 'Last cleanup ran locally because Chrome has not allowed access to this engine. Allow it in Settings.'],
     refusal: ['warning', 'Last run: declined', 'Last cleanup ran offline because the provider declined this window. Try again or choose another model.'],
     max_tokens: ['warning', 'Last run: cut off', 'Last cleanup ran offline because the answer was cut off at its output limit. Try again or choose another model.'],
+    rejected: ['danger', 'Last run: rejected', 'Last cleanup ran offline because the provider rejected the request. Settings, Diagnostics shows the HTTP status.'],
+    network: ['warning', 'Last run: unreachable', 'Last cleanup ran offline because the provider could not be reached. Check the network connection and try again.'],
     provider_error: ['danger', 'Last run: failed', 'Last cleanup ran offline because the provider request failed. Check the connection in Settings.']
   };
   const failure = failures[lastRun.fallbackCode];
@@ -604,7 +606,9 @@ btnGroupTabs.addEventListener('click', async () => {
       // A valid answer, not a provider failure: the model filed everything under Review Later.
       showStatus(`No usable task group survived validation, only Review Later. Created ${res.groupsCreated} groups locally.${duplicateSummary}`, 'warning');
     } else if (res.fallbackUsed) {
-      let reasonSnippet = 'AI unavailable';
+      // The fixed detail carries at most an HTTP status (never provider wording).
+      const httpStatus = /^Provider returned HTTP (\d{3})$/.exec(String(res.fallbackReason || ''))?.[1];
+      let reasonSnippet = httpStatus ? `AI unavailable, HTTP ${httpStatus}` : 'AI unavailable';
       if (res.fallbackCode === 'quota') {
         reasonSnippet = 'AI quota exceeded';
       } else if (res.fallbackCode === 'auth') {
@@ -617,6 +621,10 @@ btnGroupTabs.addEventListener('click', async () => {
         reasonSnippet = 'the provider declined this window';
       } else if (res.fallbackCode === 'max_tokens') {
         reasonSnippet = 'the answer was cut off';
+      } else if (res.fallbackCode === 'rejected') {
+        reasonSnippet = `the provider rejected the request${httpStatus ? `, HTTP ${httpStatus}` : ''}`;
+      } else if (res.fallbackCode === 'network') {
+        reasonSnippet = 'could not reach the provider';
       }
       showStatus(`Created ${res.groupsCreated} groups offline (${reasonSnippet}).${duplicateSummary}`, 'warning');
     } else {

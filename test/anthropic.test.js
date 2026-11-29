@@ -808,3 +808,40 @@ test('L4: each one-request statement the review named carries the Anthropic exce
     assert.match(line.slice(at, at + 400), /Anthropic[^.]{0,200}HTTP 400/, `${file}: "${marker}" names the retry`);
   }
 });
+
+test('a failed plan names itself: fixed code and HTTP status in the fallback detail, never provider text', async () => {
+  const cases = [
+    [{ status: 400 }, 'rejected', 'Provider returned HTTP 400'],
+    [{ status: 404 }, 'rejected', 'Provider returned HTTP 404'],
+    [{ status: 529 }, 'provider_error', 'Provider returned HTTP 529'],
+    [{ network: true }, 'network', 'Provider request could not be sent']
+  ];
+  for (const [index, [options, code, detail]] of cases.entries()) {
+    const windowId = 970 + index;
+    const tabs = makeTabs(windowId, windowId * 100);
+    const { local } = installBrowser(tabs);
+    setPermission(true);
+    const api = installAnthropic({ status: options.status || 200 });
+    const stub = globalThis.fetch;
+    if (options.network) globalThis.fetch = async () => { throw new TypeError(`Failed to fetch ${KEY}`); };
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+      const result = await executeTabGrouping(windowId, ANTHROPIC);
+      assert.equal(result.fallbackUsed, true, code);
+      assert.equal(result.fallbackCode, code);
+      assert.equal(result.fallbackReason, detail);
+      assert.equal(local.foldnex_last_run.fallbackCode, code);
+      assert.equal(local.foldnex_last_run.fallbackDetail, detail);
+      // The time to failure is recorded (at least 1 ms once the request was dispatched).
+      assert.ok(local.foldnex_last_run.providerLatencyMs >= 1, String(local.foldnex_last_run.providerLatencyMs));
+      const record = JSON.stringify(local.foldnex_last_run);
+      assert.doesNotMatch(record, /Synthetic failure|Failed to fetch|synthetic-anthropic-key/);
+      assert.ok(result.groupsCreated > 0, 'the cleanup ran locally');
+    } finally {
+      console.warn = warn;
+      globalThis.fetch = stub;
+      api.restore();
+    }
+  }
+});

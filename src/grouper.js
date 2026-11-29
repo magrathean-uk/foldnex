@@ -173,16 +173,34 @@ export async function scrubRunRecordNames() {
   if (Object.keys(update).length) await chrome.storage.local.set(update);
 }
 
-function classifyProviderFailure(error) {
+// HTTP statuses that mean the provider refused this request as sent (not an outage).
+const REJECTED_STATUSES = new Set([400, 404, 405, 409, 413, 415, 422]);
+
+/**
+ * The fallback code and a short fixed detail for a failed plan request. The
+ * detail is built only from the error's fixed code and numeric HTTP status:
+ * never provider wording, tab titles or group names (run records keep it).
+ */
+export function classifyProviderFailure(error) {
   // The engine's optional host permission is not granted: nothing was sent.
   if (error?.code === 'permission') return { code: 'permission', detail: 'Host access for this engine is not allowed in Chrome' };
   // The provider declined this window, or its answer was cut off (Anthropic).
   if (error?.code === 'refusal') return { code: 'refusal', detail: 'The provider declined this window' };
   if (error?.code === 'max_tokens') return { code: 'max_tokens', detail: 'The answer was cut off at its output limit' };
+  const status = Number(error?.status);
+  const httpDetail = Number.isInteger(status) && status >= 100 && status <= 599 ? `Provider returned HTTP ${status}` : null;
   const message = String(error?.message || '');
-  if (/429|quota/i.test(message)) return { code: 'quota', detail: 'Provider quota or rate limit reached' };
-  if (/401|API key/i.test(message)) return { code: 'auth', detail: 'Provider authentication failed' };
-  if (/timed out|abort/i.test(message)) return { code: 'timeout', detail: 'Provider timed out' };
+  if (status === 429 || /429|quota/i.test(message)) return { code: 'quota', detail: httpDetail || 'Provider quota or rate limit reached' };
+  if (status === 401 || status === 403 || /401|API key/i.test(message)) return { code: 'auth', detail: httpDetail || 'Provider authentication failed' };
+  if (error?.name === 'AbortError' || /timed out|abort/i.test(message)) return { code: 'timeout', detail: 'Provider timed out' };
+  if (REJECTED_STATUSES.has(status)) return { code: 'rejected', detail: httpDetail };
+  if (httpDetail) return { code: 'provider_error', detail: httpDetail };
+  // Nothing came back: the request failed in the browser before any HTTP status
+  // (offline, DNS, TLS, a blocked or refused connection). Anthropic marks it.
+  if (error?.code === 'network' || (error?.name === 'TypeError' && /fetch|network/i.test(message))) {
+    return { code: 'network', detail: 'Provider request could not be sent' };
+  }
+  if (error?.code === 'unreadable' || error?.code === 'unusable') return { code: 'provider_error', detail: 'Provider answer could not be used' };
   return { code: 'provider_error', detail: 'Provider request failed' };
 }
 
@@ -808,14 +826,18 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   let raced = null;
   // A request may land late, unless its late work is cancelled (cancelPlanWork).
   const requestAbort = new AbortController();
+  // When the request went out and when it failed: a failed run records the
+  // real time to failure (a few ms: it never left the browser).
+  let dispatchedAt = null;
+  let failedAt = null;
   if (!incognito && pool.length >= 2 && limit >= 1) {
     request = planWindowWithCloud(pool, limit, settings, {
       trace,
       recordUsage: true,
-      onDispatch: () => { modelCalls.plan++; },
+      onDispatch: () => { modelCalls.plan++; dispatchedAt ??= performance.now(); },
       signal: requestAbort.signal
     });
-    request.catch(() => {});
+    request.catch(() => { failedAt = performance.now(); });
     // The deadline race starts at dispatch, so an answer that lands after the
     // deadline stays late however long the local work below takes, or a busy
     // event loop delays the timer.
@@ -858,7 +880,10 @@ export async function groupByPlan(groupableTabs, locked, settings, {
     return {
       ...base,
       source: 'offline-fallback',
-      meta: planMeta({ reasoningEffort: modelCalls.plan > 0 ? planEffort : null }),
+      meta: planMeta({
+        reasoningEffort: modelCalls.plan > 0 ? planEffort : null,
+        latencyMs: dispatchedAt !== null && failedAt !== null ? Math.max(1, Math.round(failedAt - dispatchedAt)) : 0
+      }),
       fallbackCode: fallback.code,
       fallbackUsed: true,
       fallbackReason: fallback.detail
@@ -886,7 +911,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
       qualityFlags.push('plan_review_only');
       return { ...base, meta: outcome.value?.meta || planMeta(), planReviewOnly: true };
     }
-    if (enforced.folders === 0) return { ...failed(new Error('The provider returned no usable plan')), meta: outcome.value?.meta || null };
+    if (enforced.folders === 0) return { ...failed(Object.assign(new Error('The provider returned no usable plan'), { code: 'unusable' })), meta: outcome.value?.meta || null };
     if (enforced.dropped > 0) qualityFlags.push('plan_over_limit');
     return {
       ...base,

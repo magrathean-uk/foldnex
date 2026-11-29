@@ -1272,8 +1272,10 @@ test('provider error details are not persisted in run diagnostics', async () => 
   try {
     const result = await executeTabGrouping(13, { provider: 'groq', groqApiKey: 'test-only' });
     assert.equal(result.source, 'offline-fallback');
-    assert.equal(result.fallbackReason, 'Provider request failed');
-    assert.equal(local.foldnex_last_run.fallbackCode, 'provider_error');
+    // Only the fixed status reaches the record, never the provider's words.
+    assert.equal(result.fallbackReason, 'Provider returned HTTP 400');
+    assert.equal(local.foldnex_last_run.fallbackCode, 'rejected');
+    assert.equal(local.foldnex_last_run.fallbackDetail, 'Provider returned HTTP 400');
     assert.ok(!JSON.stringify(local.foldnex_last_run).includes('Confidential project'));
     assert.ok(!JSON.stringify(local.foldnex_last_run).includes('https://example.com/private'));
   } finally {

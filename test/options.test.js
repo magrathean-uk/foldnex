@@ -672,3 +672,16 @@ test('L3: editing the key retires the catalogue profiles listed for the old one'
   await options.byId('compatibleApiKey').fire('input');
   assert.deepEqual([...ai.getReasoningEffortOptions('anthropic', 'claude-l3-listed-key')], [], 'the old connection\'s listing is gone');
 });
+
+test('diagnostics show the fallback class with its fixed detail: the HTTP status, or that nothing could be sent', async () => {
+  const run = {
+    provider: 'anthropic', source: 'offline-fallback', strategy: 'task', model: 'claude-sonnet-5-5',
+    modelCalls: { plan: 1 }, fallbackCode: 'rejected', fallbackDetail: 'Provider returned HTTP 400'
+  };
+  const options = await openOptions({ run });
+  assert.equal(options.byId('diagFallback').textContent, 'rejected · Provider returned HTTP 400');
+  await options.updateRun({ ...run, fallbackCode: 'network', fallbackDetail: 'Provider request could not be sent' });
+  assert.equal(options.byId('diagFallback').textContent, 'network · Provider request could not be sent');
+  await options.updateRun({ ...run, source: 'cloud-plan', fallbackCode: null, fallbackDetail: null });
+  assert.equal(options.byId('diagFallback').textContent, 'None');
+});
