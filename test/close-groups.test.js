@@ -35,7 +35,15 @@ function installTabs(tabs, { failBatch = false, refuse = new Set() } = {}) {
   chrome.tabs.remove = async ids => {
     calls.remove.push(ids);
     const list = [].concat(ids);
-    if (Array.isArray(ids) && failBatch) throw new Error('No tab with id');
+    if (Array.isArray(ids) && failBatch) {
+      // Chrome closes the batch in order and stops at the first id it cannot close.
+      for (const id of list) {
+        const index = tabs.findIndex(item => item.id === id);
+        if (index < 0 || refuse.has(id)) break;
+        tabs.splice(index, 1);
+      }
+      throw new Error('No tab with id');
+    }
     for (const id of list) {
       const index = tabs.findIndex(item => item.id === id);
       if (index < 0 || refuse.has(id)) throw new Error(`No tab with id: ${id}`);
@@ -78,7 +86,7 @@ test('closeAllGroups opens one tab first only when the window would be left empt
   assert.deepEqual(tabs.map(item => item.windowId), [10], 'the window keeps its new tab');
 });
 
-test('closeAllGroups falls back per tab when the batch is refused, skips tabs already gone and counts what closed', async () => {
+test('closeAllGroups retries per tab after a refused batch and counts the tabs that are gone', async () => {
   const tabs = [tab(2, 10, 51), tab(3, 10, 51), tab(4, 10, 52), tab(5, 10)];
   const calls = installTabs(tabs, { failBatch: true });
   // Tab 3 closes between the count and the close.
@@ -90,7 +98,8 @@ test('closeAllGroups falls back per tab when the batch is refused, skips tabs al
   };
   const result = await closeAllGroups(10, [51, 52]);
   assert.deepEqual(calls.remove, [[2, 3, 4], 2, 3, 4]);
-  assert.deepEqual(result, { closedGroups: 2, closedTabs: 2 });
+  // The batch closed tab 2 before stopping at the missing tab 3: every counted tab is gone.
+  assert.deepEqual(result, { closedGroups: 2, closedTabs: 3 });
   assert.deepEqual(tabs.map(item => item.id), [5]);
 });
 

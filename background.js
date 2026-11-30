@@ -532,12 +532,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'CLOSE_ALL_GROUPS') {
     (async () => {
       try {
-        let windowId = message.windowId;
-        if (!Number.isInteger(windowId)) {
-          const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-          windowId = tab?.windowId;
-        }
-        const result = await closeGroupsInWindow(windowId, message.groupIds);
+        // The popup always names its own window; never guess another one to close in.
+        const result = await closeGroupsInWindow(message.windowId, message.groupIds);
         sendResponse({ success: true, result });
       } catch (err) {
         sendResponse({ success: false, error: err.message });

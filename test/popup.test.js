@@ -857,3 +857,57 @@ test('Close sends one message with the counted window and groups, then reports a
   await one.byId('btnCloseConfirm').click();
   assert.equal(one.byId('statusMessage').textContent, 'Closed 1 group and 1 tab');
 });
+
+test('a running cleanup withdraws the Close all groups confirm and keeps the button off until it ends', async () => {
+  const window = closeGroupsWindow([7, 7, -1]);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const popup = await openPopup({
+    activeWindowId: 41,
+    ...window,
+    reply: async message => {
+      if (message.type !== 'TRIGGER_GROUPING') return undefined;
+      await gate;
+      return { success: true, groupsCreated: 1, source: 'offline', provider: 'offline', qualityCodes: [] };
+    }
+  });
+  await popup.byId('btnCloseGroups').click();
+  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), false);
+
+  const cleanup = popup.byId('btnGroupTabs').click();
+  await sleep(5);
+  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true, 'the counted prompt is withdrawn, its counts may be stale');
+  assert.equal(popup.byId('btnCloseGroups').disabled, true);
+  await popup.byId('btnCloseGroups').click();
+  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true, 'no new confirm while the cleanup runs');
+
+  release();
+  await cleanup;
+  await sleep(5);
+  assert.equal(popup.byId('btnCloseGroups').disabled, false, 'the button comes back with fresh counts');
+  assert.ok(!popup.sent.some(message => message.type === 'CLOSE_ALL_GROUPS'));
+});
+
+test('Escape does not hide the Close all groups confirm once Close was pressed', async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const popup = await openPopup({
+    activeWindowId: 41,
+    ...closeGroupsWindow([7, -1]),
+    reply: async message => {
+      if (message.type !== 'CLOSE_ALL_GROUPS') return undefined;
+      await gate;
+      return { success: true, result: { closedGroups: 1, closedTabs: 1 } };
+    }
+  });
+  await popup.byId('btnCloseGroups').click();
+  const closing = popup.byId('btnCloseConfirm').click();
+  await sleep(5);
+  popup.byId('closeConfirm').listeners.keydown.forEach(listener => listener({ key: 'Escape', preventDefault() {}, stopPropagation() {} }));
+  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), false, 'the confirm stays until the reply');
+  release();
+  await closing;
+  await sleep(5);
+  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true);
+  assert.equal(popup.sent.filter(message => message.type === 'CLOSE_ALL_GROUPS').length, 1);
+});

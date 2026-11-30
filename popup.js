@@ -192,7 +192,8 @@ async function countWindowGroups() {
 async function refreshGroupControls() {
   const count = await countWindowGroups().catch(() => null);
   const none = !count || count.groupIds.length === 0;
-  btnCloseGroups.disabled = none;
+  // Also off while a cleanup runs: it can move tabs into a group, past the counts shown.
+  btnCloseGroups.disabled = none || cleanupRunning;
   closeGroupsHint.classList.toggle('hidden', !none || Boolean(closeSnapshot));
   if (none) btnCloseGroups.setAttribute('aria-describedby', 'closeGroupsHint');
   else btnCloseGroups.removeAttribute('aria-describedby');
@@ -575,6 +576,9 @@ btnGroupTabs.addEventListener('click', async () => {
   showStatus('Analyzing tabs & organizing...', 'loading');
   cleanupRunning = true;
   planEventDuringCleanup = false;
+  // A cleanup can change the groups: an open confirm is withdrawn and the button waits.
+  if (closeSnapshot && !btnCloseConfirm.disabled) endCloseConfirm({ focus: false });
+  btnCloseGroups.disabled = true;
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     noteActiveTab(activeTab);
@@ -680,6 +684,7 @@ btnGroupTabs.addEventListener('click', async () => {
     showStatus(error.message || 'Grouping failed. Check options.', 'error');
   } finally {
     cleanupRunning = false;
+    refreshGroupControls().catch(() => {});
     // A late plan announced or failed before the response: settle from the verified lookup.
     if (planEventDuringCleanup) {
       planEventDuringCleanup = false;
@@ -752,6 +757,7 @@ btnUngroup.addEventListener('click', async () => {
 
 // Event: Close all groups. The first click only counts and asks; Close sends.
 btnCloseGroups.addEventListener('click', async () => {
+  if (cleanupRunning) return;
   const count = await refreshGroupControls();
   if (!count || count.groupIds.length === 0) return;
   closeSnapshot = { windowId: count.windowId, groupIds: count.groupIds };
@@ -777,7 +783,8 @@ closeConfirm.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   event.preventDefault();
   event.stopPropagation?.();
-  endCloseConfirm();
+  // The confirm stays until the reply once Close was pressed.
+  if (!btnCloseConfirm.disabled) endCloseConfirm();
 });
 
 btnCloseConfirm.addEventListener('click', async () => {

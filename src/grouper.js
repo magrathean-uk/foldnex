@@ -1823,29 +1823,26 @@ export async function closeAllGroups(windowId, groupIds) {
   if (doomed.length === tabs.length) await chrome.tabs.create({ windowId, active: true });
 
   const ids = doomed.map(tab => tab.id);
-  let closedIds;
+  const stillOpen = new Set();
   try {
     await chrome.tabs.remove(ids);
-    closedIds = new Set(ids);
   } catch (batchErr) {
     console.warn('[Foldnex] Batch close failed. Retrying per tab:', batchErr?.message);
-    closedIds = new Set();
     for (const id of ids) {
       try {
         await chrome.tabs.remove(id);
-        closedIds.add(id);
       } catch {
-        // The tab was already closed, or Chrome refused it; checked below.
+        // Closed already (a refused batch can stop part way), or Chrome refused it; checked below.
       }
     }
+    // Count what is gone, not what a call reported.
+    for (const id of ids) {
+      if (await chrome.tabs.get(id).then(() => true, () => false)) stillOpen.add(id);
+    }
   }
+  const closed = doomed.filter(tab => !stillOpen.has(tab.id));
   // A group counts as closed once none of its counted tabs is still open.
-  const stillOpen = [];
-  for (const tab of doomed.filter(item => !closedIds.has(item.id))) {
-    if (await chrome.tabs.get(tab.id).then(() => true, () => false)) stillOpen.push(tab);
-  }
-  const groupsLeft = new Set(stillOpen.map(tab => tab.groupId));
-  const groupsHit = new Set(doomed.filter(tab => closedIds.has(tab.id)).map(tab => tab.groupId));
-  const closedGroups = [...groupsHit].filter(id => !groupsLeft.has(id)).length;
-  return { closedGroups, closedTabs: closedIds.size };
+  const groupsLeft = new Set(doomed.filter(tab => stillOpen.has(tab.id)).map(tab => tab.groupId));
+  const closedGroups = new Set(closed.map(tab => tab.groupId).filter(id => !groupsLeft.has(id))).size;
+  return { closedGroups, closedTabs: closed.length };
 }
