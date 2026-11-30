@@ -1,6 +1,6 @@
 # Using Foldnex
 
-Foldnex removes conservative duplicate pages and organises the remaining tabs in the current Chrome window into tab groups. Cleanup closes redundant tabs. **Ungroup current window** removes groups where Chrome allows, but does not restore closed tabs or the original tab order.
+Foldnex removes conservative duplicate pages and organises the remaining tabs in the current Chrome window into tab groups. Cleanup closes redundant tabs. **Ungroup current window** removes groups where Chrome allows, but does not restore closed tabs or the original tab order. **Close all groups** closes every tab group in the current window together with its tabs, after you confirm the count; ungrouped and pinned tabs and other windows stay, and the closed tabs are not restored by Foldnex. It is unavailable while the window has no groups.
 
 ## Start
 

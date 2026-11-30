@@ -74,7 +74,7 @@ All values live once in `tokens.css`, linked by both `popup.html` and `options/o
 ## Hierarchy rules
 
 - One primary (filled blue) action per screen: the popup's **Clean up and group**; in Settings, **Save** on the provider panel and **Add rule** on Rules & memory. The late-plan **Apply** is filled because it is the only action in its strip.
-- Secondary actions are outlined (**Test connection**, **Refresh models**, **Import JSON**, **Export JSON**). The popup's **Ungroup current window** is a quiet text button below the primary.
+- Secondary actions are outlined (**Test connection**, **Refresh models**, **Import JSON**, **Export JSON**). The popup's **Ungroup current window** and **Close all groups** are quiet text buttons below the primary. **Close all groups** asks in a red-tinted line in the tray, with a filled red **Close** and an outlined **Cancel**; disabled, it shows its reason below in `quiet` text.
 - Destructive clears (**Clear all rules**, **Clear run history**, **Clear provider usage**) sit alone in a group footer, after a hairline, with a sentence on what they remove, in red outline. Per-row **Delete** in the rules table stays neutral until hovered.
 
 ## Popup

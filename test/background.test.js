@@ -798,3 +798,30 @@ test('the worker serialises Ungroup with cleanup and Apply, cancels a closed win
     sync.groupingStrategy = 'site';
   }
 });
+
+test('the worker routes CLOSE_ALL_GROUPS like UNGROUP_ALL: the counted groups of the given window close, under the same lock', async () => {
+  const W = 241;
+  const tabs = makeTopicTabs(W, 24100, { food: 2, travel: 2 });
+  tabs[0].groupId = 51;
+  tabs[1].groupId = 51;
+  tabs[2].groupId = 52;
+  const other = makeTopicTabs(242, 24200, { dev: 1 }).map(item => ({ ...item, groupId: 61 }));
+  installBrowser([...tabs, ...other]);
+  const listeners = installWorkerEvents();
+  const removed = [];
+  chrome.tabs.remove = async ids => { removed.push(ids); };
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  await import('../background.js?close-all-groups');
+
+  const reply = await message({ type: 'CLOSE_ALL_GROUPS', windowId: W, groupIds: [51, 52, 61] });
+  assert.deepEqual(reply, { success: true, result: { closedGroups: 2, closedTabs: 3 } });
+  assert.deepEqual(removed, [[24100, 24101, 24102]], 'only this window\'s grouped tabs');
+
+  // Refused, not queued, while another grouping action holds the lock.
+  const slow = new Promise(resolve => { chrome.tabs.remove = async ids => { removed.push(ids); await sleep(50); resolve(); }; });
+  const first = message({ type: 'CLOSE_ALL_GROUPS', windowId: W, groupIds: [51] });
+  await sleep(5);
+  assert.deepEqual(await message({ type: 'UNGROUP_ALL' }), { success: false, error: 'Grouping already in progress' });
+  await slow;
+  assert.equal((await first).success, true);
+});

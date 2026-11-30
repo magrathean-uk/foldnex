@@ -99,7 +99,7 @@ The manifest declares Chrome 120 as the minimum Chrome version. Store listing an
 - Choose **By task** or **By site category**.
 - In Behaviour settings, enable direct toolbar execution, **Auto-group new tabs**, or collapsed groups.
 
-**Ungroup current window** removes groups; it does not restore duplicate tabs that were closed.
+**Ungroup current window** removes groups; it does not restore duplicate tabs that were closed. **Close all groups** closes the current window's tab groups and their tabs after a confirm step showing the counts; ungrouped and pinned tabs stay, and nothing is stored.
 
 The popup reports groups created, duplicates removed, tabs added by plan upkeep, a waiting late plan and any offline fallback. Settings keeps privacy-safe run diagnostics (engine, source, group names and sizes, tokens, latency, quality flags) and separate provider-request totals.
 

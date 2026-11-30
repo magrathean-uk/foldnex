@@ -46,6 +46,13 @@ const setupKeepChoice = document.getElementById('setupKeepChoice');
 const setupKeepCopy = document.getElementById('setupKeepCopy');
 const planOffer = document.getElementById('planOffer');
 const btnApplyPlan = document.getElementById('btnApplyPlan');
+const groupActions = document.getElementById('groupActions');
+const btnCloseGroups = document.getElementById('btnCloseGroups');
+const closeGroupsHint = document.getElementById('closeGroupsHint');
+const closeConfirm = document.getElementById('closeConfirm');
+const closeConfirmText = document.getElementById('closeConfirmText');
+const btnCloseConfirm = document.getElementById('btnCloseConfirm');
+const btnCloseCancel = document.getElementById('btnCloseCancel');
 const providerPreferenceKeys = Object.entries(PROVIDER_CATALOG).flatMap(([id, config]) => {
   if (id === 'gemini_api') return ['geminiModel', 'geminiReasoningEffort'];
   if (config.mode === 'compatible') return [providerSettingKey(id, 'model'), providerSettingKey(id, 'reasoningEffort'), providerSettingKey(id, 'baseUrl')];
@@ -74,6 +81,8 @@ let planPendingWindowId = null;
 // cleanup's response, which then settles from the verified offer lookup.
 let cleanupRunning = false;
 let planEventDuringCleanup = false;
+// The window and groups counted for the open Close all groups confirm, or null.
+let closeSnapshot = null;
 
 /**
  * Show status box with type
@@ -163,6 +172,31 @@ async function refreshTabCount() {
   } catch (err) {
     tabCountLabel.textContent = 'Tabs ready';
   }
+  await refreshGroupControls();
+}
+
+const countOf = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+/** The popup's window, its tab groups and the tabs in them, read fresh. */
+async function countWindowGroups() {
+  const tabs = await chrome.tabs.query({ currentWindow: true });
+  const windowId = tabs[0]?.windowId ?? popupWindowId;
+  if (!Number.isInteger(windowId)) return { windowId: null, groupIds: [], tabCount: 0 };
+  const groupIds = (await chrome.tabGroups.query({ windowId })).map(group => group.id);
+  const ids = new Set(groupIds);
+  const tabCount = tabs.filter(tab => tab.windowId === windowId && ids.has(tab.groupId)).length;
+  return { windowId, groupIds, tabCount };
+}
+
+/** Close all groups is usable only while this window has a group; otherwise the hint says why. */
+async function refreshGroupControls() {
+  const count = await countWindowGroups().catch(() => null);
+  const none = !count || count.groupIds.length === 0;
+  btnCloseGroups.disabled = none;
+  closeGroupsHint.classList.toggle('hidden', !none || Boolean(closeSnapshot));
+  if (none) btnCloseGroups.setAttribute('aria-describedby', 'closeGroupsHint');
+  else btnCloseGroups.removeAttribute('aria-describedby');
+  return count;
 }
 
 /**
@@ -714,6 +748,65 @@ btnUngroup.addEventListener('click', async () => {
       showStatus(response?.error || 'Failed to ungroup tabs', 'error');
     }
   });
+});
+
+// Event: Close all groups. The first click only counts and asks; Close sends.
+btnCloseGroups.addEventListener('click', async () => {
+  const count = await refreshGroupControls();
+  if (!count || count.groupIds.length === 0) return;
+  closeSnapshot = { windowId: count.windowId, groupIds: count.groupIds };
+  groupActions.classList.add('hidden');
+  closeGroupsHint.classList.add('hidden');
+  closeConfirm.classList.remove('hidden');
+  closeConfirmText.textContent = `Close ${countOf(count.groupIds.length, 'group')} and ${countOf(count.tabCount, 'tab')}? This cannot be undone.`;
+  btnCloseCancel.focus();
+});
+
+/** Put the secondary row back; focus returns to the button, or the primary when it is now disabled. */
+function endCloseConfirm({ focus = true } = {}) {
+  closeSnapshot = null;
+  closeConfirm.classList.add('hidden');
+  closeConfirmText.textContent = '';
+  groupActions.classList.remove('hidden');
+  closeGroupsHint.classList.toggle('hidden', !btnCloseGroups.disabled);
+  if (focus) (btnCloseGroups.disabled ? btnGroupTabs : btnCloseGroups).focus();
+}
+
+btnCloseCancel.addEventListener('click', () => endCloseConfirm());
+closeConfirm.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  event.preventDefault();
+  event.stopPropagation?.();
+  endCloseConfirm();
+});
+
+btnCloseConfirm.addEventListener('click', async () => {
+  const snapshot = closeSnapshot;
+  if (!snapshot) return;
+  btnCloseConfirm.disabled = true;
+  btnCloseCancel.disabled = true;
+  showStatus('Closing groups...', 'loading');
+  let response;
+  try {
+    response = await chrome.runtime.sendMessage({ type: 'CLOSE_ALL_GROUPS', windowId: snapshot.windowId, groupIds: snapshot.groupIds });
+  } catch (err) {
+    response = { success: false, error: err?.message };
+  }
+  btnCloseConfirm.disabled = false;
+  btnCloseCancel.disabled = false;
+  if (response?.success) {
+    // Closing groups ends the window's late plan, as Ungroup does.
+    planPendingWindowId = null;
+    showPlanOffer(false);
+    const groups = Number(response.result?.closedGroups) || 0;
+    const tabs = Number(response.result?.closedTabs) || 0;
+    showStatus(`Closed ${countOf(groups, 'group')} and ${countOf(tabs, 'tab')}`, 'success');
+    hideStatusAfter(2000);
+  } else {
+    showStatus(response?.error || 'Could not close the groups', 'error');
+  }
+  await refreshTabCount();
+  endCloseConfirm();
 });
 
 // Event: Provider changed

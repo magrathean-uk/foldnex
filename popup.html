@@ -42,8 +42,19 @@
         <button id="btnApplyPlan" class="link-btn plan-offer-btn" type="button">Apply</button>
       </div>
 
-      <div class="action-secondary">
+      <div id="groupActions" class="action-secondary">
         <button id="btnUngroup" class="link-btn quiet-btn" type="button">Ungroup current window</button>
+        <button id="btnCloseGroups" class="link-btn quiet-btn" type="button" disabled aria-describedby="closeGroupsHint">Close all groups</button>
+      </div>
+      <p id="closeGroupsHint" class="action-hint hidden">No tab groups in this window</p>
+
+      <!-- Close all groups asks first; nothing is sent until Close. -->
+      <div id="closeConfirm" class="close-confirm hidden">
+        <p id="closeConfirmText" class="close-confirm-text" role="alert"></p>
+        <div class="close-confirm-actions">
+          <button id="btnCloseConfirm" class="link-btn danger-btn" type="button">Close</button>
+          <button id="btnCloseCancel" class="link-btn" type="button">Cancel</button>
+        </div>
       </div>
     </section>
 

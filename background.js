@@ -3,7 +3,7 @@
  * Handles toolbar clicks, keyboard shortcuts, background grouping, and continuous learning.
  */
 
-import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
+import { applyPlanOffer, cancelPlanWork, closeAllGroups, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
 import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore } from './src/cache-engine.js';
 import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
 import { createBackgroundClassifier } from './src/background-classifier.js';
@@ -187,6 +187,22 @@ async function ungroupWindow(windowId) {
     const result = await ungroupAllTabs(windowId);
     await backgroundClassifier.noteWindowUngrouped(windowId);
     return result;
+  } finally {
+    isGroupingActive = false;
+    backgroundClassifier.resume();
+  }
+}
+
+/**
+ * Close the counted groups of a window and their tabs, under the same lock
+ * and pause as Ungroup, so no attach moves a tab into a group being closed.
+ */
+async function closeGroupsInWindow(windowId, groupIds) {
+  if (isGroupingActive) throw new Error('Grouping already in progress');
+  isGroupingActive = true;
+  try {
+    await pauseAndSettleAttaches();
+    return await closeAllGroups(windowId, groupIds);
   } finally {
     isGroupingActive = false;
     backgroundClassifier.resume();
@@ -505,6 +521,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
         const result = await ungroupWindow(tab?.windowId);
+        sendResponse({ success: true, result });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'CLOSE_ALL_GROUPS') {
+    (async () => {
+      try {
+        let windowId = message.windowId;
+        if (!Number.isInteger(windowId)) {
+          const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+          windowId = tab?.windowId;
+        }
+        const result = await closeGroupsInWindow(windowId, message.groupIds);
         sendResponse({ success: true, result });
       } catch (err) {
         sendResponse({ success: false, error: err.message });
