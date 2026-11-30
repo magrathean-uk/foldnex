@@ -2,6 +2,26 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
+## 2.4.0
+
+Release candidate, 30 November 2026. Not yet submitted to the Chrome Web Store. No new permissions; what is sent to providers is unchanged. Less is stored than in 2.3.0 (see Privacy).
+
+### Popup
+
+- Added **Close all groups**, beside **Ungroup current window**. It closes every tab that is in a tab group in the popup's window, after a confirm line that states how many groups and tabs will close (Cancel is focused; Escape cancels). Ungrouped and pinned tabs, and other windows, are never touched; a window whose tabs were all grouped keeps one new tab. The button is off, with a reason, when the window has no groups, and while a cleanup runs. Nothing is stored.
+
+### Diagnostics
+
+- A failed cloud request now says why. The popup and Settings, Diagnostics show the HTTP status the provider answered with ("the provider rejected the request, HTTP 404", "AI unavailable, HTTP 529") or "could not reach the provider" when nothing arrived, instead of only "AI unavailable". The detail is a fixed string and a number: never provider wording, tab titles or group names. The class `rejected` (HTTP 400, 404, 405, 409, 413, 415, 422) and `network` are new; a known status now decides the class, and a 403 is no longer called a key problem. A failed plan records its real time to failure instead of 0 ms.
+
+### Privacy
+
+- Run diagnostics keep the size of each group, no longer its name. Records written by earlier versions lose their group names when Foldnex starts or updates.
+
+### Store assets
+
+- The two promotional tiles are regenerated in the 2.3 look from committed templates (`scripts/render-promo-tiles.sh`).
+
 ## 2.3.0
 
 Release candidate, 25 November 2026. Not yet submitted to the Chrome Web Store. Behaviour, permissions, stored data and what is sent to providers are unchanged from 2.2.0.
