@@ -1175,48 +1175,36 @@ btnSaveCompatible.addEventListener('click', async () => {
   const priorityDraft = provider === 'openai' ? openaiPriorityDraft : null;
   const priorityChoice = priorityDraft?.checked;
   const priorityTouched = priorityDraft?.touched;
-  // Re-read before writing a new draft: another device may have configured
-  // OpenAI while the page was open.
-  let currentSettings = null;
-  let latest = null;
   if (priorityDraft && hasAuth) {
     try {
-      currentSettings = await loadSavedSettings();
-      latest = await chrome.storage.sync.get(['provider', 'openaiPriority', 'openaiModel', 'openaiReasoningEffort']);
-    } catch {
-      showToast('Could not check saved OpenAI settings. Try again.', 'error');
-      return;
-    }
-  }
-  const previouslySavedSecrets = priorityDraft?.savedSecrets;
-  await saveProviderSecrets(secrets);
-  if (priorityDraft && hasAuth) {
-    priorityDraft.savedSecrets = secrets;
-    // A second check catches Sync changes while the credential was written.
-    try {
-      latest = await chrome.storage.sync.get(['provider', 'openaiPriority', 'openaiModel', 'openaiReasoningEffort']);
-    } catch {
-      showToast('Credentials were saved, but OpenAI settings could not be checked. Try again.', 'error');
-      return;
-    }
-    const prior = { ...currentSettings };
-    if (previouslySavedSecrets) {
-      for (const key of ['openaiApiKey', 'openaiOAuthToken']) {
-        if (prior[key] === previouslySavedSecrets[key]) delete prior[key];
+      // All provenance reads precede writes. Chrome Sync has no conditional
+      // cross-device write, so the final read is the closest available check.
+      const currentSettings = await loadSavedSettings();
+      const latest = await chrome.storage.sync.get(['provider', 'openaiPriority', 'openaiModel', 'openaiReasoningEffort']);
+      const stillNew = latest.provider !== 'openai' && currentSettings.provider !== 'openai' &&
+        !Object.hasOwn(latest, 'openaiPriority') &&
+        !Object.hasOwn(latest, 'openaiModel') &&
+        !Object.hasOwn(latest, 'openaiReasoningEffort') &&
+        !hasOpenaiProfile(currentSettings);
+      const confirmedPriority = priorityTouched ? priorityChoice
+        : Object.hasOwn(latest, 'openaiPriority') ? latest.openaiPriority !== false
+          : stillNew ? false : true;
+
+      // Store the confirmed tier before making credentials available to any
+      // other extension surface. A partial credential write then remains safe.
+      await chrome.storage.sync.set({ ...preferences, openaiPriority: confirmedPriority });
+      if (selectedCompatibleProvider === 'openai' && openaiPriorityDraft === priorityDraft) {
+        prefOpenaiPriority.checked = confirmedPriority;
       }
+      await saveProviderSecrets(secrets);
+    } catch {
+      showToast('Could not save OpenAI setup. Try again.', 'error');
+      return;
     }
-    const stillNew = latest.provider !== 'openai' && currentSettings.provider !== 'openai' &&
-      !Object.hasOwn(latest, 'openaiPriority') &&
-      !Object.hasOwn(latest, 'openaiModel') &&
-      !Object.hasOwn(latest, 'openaiReasoningEffort') &&
-      !hasOpenaiProfile(prior);
-    if (priorityTouched || stillNew) {
-      preferences.openaiPriority = priorityChoice;
-    } else if (selectedCompatibleProvider === 'openai' && openaiPriorityDraft === priorityDraft) {
-      prefOpenaiPriority.checked = latest.openaiPriority !== false;
-    }
+  } else {
+    await saveProviderSecrets(secrets);
+    await chrome.storage.sync.set(preferences);
   }
-  await chrome.storage.sync.set(preferences);
   if (priorityDraft && openaiPriorityDraft === priorityDraft) {
     openaiPriorityDraft = null;
     canStartOpenaiDraft = false;

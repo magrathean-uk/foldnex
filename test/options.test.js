@@ -92,7 +92,7 @@ async function openOptions({
   sync = { provider: 'openai' }, run = null, usage = {},
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
-  permissions = undefined, rules = [], initialHash = '', syncGetHook = null
+  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null
 } = {}) {
   const root = parseOptions();
   const local = { ...storedLocal, ...(run ? { foldnex_last_run: run } : {}) };
@@ -114,7 +114,7 @@ async function openOptions({
       if (areaName === 'sync') await syncGetHook?.(keys);
       return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter(key => key in store).map(key => [key, store[key]]));
     },
-    async set(values) { Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
+    async set(values) { if (areaName === 'sync') await syncSetHook?.(values); Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
     async remove(keys) { for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key]; }
   });
   const syncArea = makeArea(sync, 'sync');
@@ -840,12 +840,14 @@ test('a synced priority arriving during a new draft wins unless the user changed
   }
 });
 
-test('a failed credential save does not persist a new draft Priority choice', async () => {
+test('a failed credential save keeps the confirmed Priority choice and pending engine', async () => {
   const options = await openOptions({ sync: { provider: 'offline' }, saveSecretsResponse: async () => { throw new Error('save failed'); } });
   await options.selectProvider('openai');
   options.byId('compatibleApiKey').value = 'synthetic-key';
-  await assert.rejects(options.byId('btnSaveCompatible').fire('click'), /save failed/);
-  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.openaiPriority, false);
+  assert.equal(options.sync.provider, 'offline');
+  assert.match(options.byId('toast').textContent, /Try again/i);
 });
 
 test('a new draft keeps historical priority when existing configuration arrives before Save', async () => {
@@ -855,7 +857,7 @@ test('a new draft keeps historical priority when existing configuration arrives 
     await options.updateSync(update);
     options.byId('compatibleApiKey').value = 'synthetic-key';
     await options.byId('btnSaveCompatible').fire('click');
-    assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+    assert.equal(options.sync.openaiPriority, true);
     assert.equal(options.byId('prefOpenaiPriority').checked, true);
   }
 });
@@ -1001,13 +1003,13 @@ test('a new OpenAI draft preserves a configured working engine and switching els
   assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
 });
 
-test('a failure after saving credentials keeps them and the draft available for retry', async () => {
+test('a failed later provenance read cannot expose credentials and is retryable', async () => {
   let reads = 0;
   let failed = false;
   const options = await openOptions({
     sync: { provider: 'offline' },
     syncGetHook: async keys => {
-      if (Array.isArray(keys) && keys.includes('openaiPriority') && ++reads === 2 && !failed) {
+      if (Array.isArray(keys) && keys.includes('openaiPriority') && ++reads === 1 && !failed) {
         failed = true;
         throw new Error('read failed');
       }
@@ -1016,10 +1018,67 @@ test('a failure after saving credentials keeps them and the draft available for 
   await options.selectProvider('openai');
   options.byId('compatibleApiKey').value = 'synthetic-key';
   await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.local.openaiApiKey, 'synthetic-key');
+  assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false);
   assert.equal(options.sync.provider, 'offline');
   assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
-  assert.match(options.byId('toast').textContent, /saved.*Try again/i);
+  assert.match(options.byId('toast').textContent, /Try again/i);
+  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
+  await reopened.selectProvider('openai');
+  assert.equal(reopened.byId('compatibleApiKey').value, '');
+  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.provider, 'openai');
+  assert.equal(options.sync.openaiPriority, false);
+});
+
+test('a failed priority write cannot expose credentials and is retryable', async () => {
+  let fail = true;
+  const options = await openOptions({
+    sync: { provider: 'offline' },
+    syncSetHook: async values => {
+      if (fail && Object.hasOwn(values, 'openaiPriority')) throw new Error('write failed');
+    }
+  });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false);
+  assert.equal(options.sync.provider, 'offline');
+  assert.match(options.byId('toast').textContent, /Try again/i);
+  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
+  await reopened.selectProvider('openai');
+  assert.equal(reopened.byId('compatibleApiKey').value, '');
+  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
+  fail = false;
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.openaiPriority, false);
+  assert.equal(options.sync.provider, 'openai');
+});
+
+test('a partial credential write retains a durable confirmed processing tier and is retryable', async () => {
+  let fail = true;
+  let options;
+  options = await openOptions({
+    sync: { provider: 'offline' },
+    saveSecretsResponse: async values => {
+      if (fail) {
+        options.local.openaiApiKey = values.openaiApiKey;
+        throw new Error('partial write');
+      }
+    }
+  });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.local.openaiApiKey, 'synthetic-key');
+  assert.equal(options.sync.openaiPriority, false);
+  assert.equal(options.sync.provider, 'offline');
+  assert.match(options.byId('toast').textContent, /Try again/i);
+  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
+  await reopened.selectProvider('openai');
+  assert.equal(reopened.byId('compatibleApiKey').value, 'synthetic-key');
+  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
+  fail = false;
   await options.byId('btnSaveCompatible').fire('click');
   assert.equal(options.sync.provider, 'openai');
   assert.equal(options.sync.openaiPriority, false);
