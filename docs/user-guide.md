@@ -28,7 +28,9 @@ Foldnex 2.1 no longer uses Chrome's built-in Gemini Nano. If you had chosen it, 
 | By task: Ollama | At most one request per cleanup to your Ollama server | Titles and short site hints, to your Ollama server; at a loopback address that server is the first hop and can itself run cloud models |
 | By task: cloud engine | At most one request per cleanup; the model returns groups and names | Titles and short site hints, to the provider you chose, when you clean up |
 
-Cloud engines are Google Gemini, Anthropic · Claude, OpenAI, xAI, Groq, OpenRouter, DeepSeek and Cerebras. Cloud engines always use their provider's own address; a saved address override is ignored. Ollama defaults to `http://localhost:11434`. An Ollama address must use HTTPS unless it is on this device, and must not contain credentials (any `@`), a query or a fragment; otherwise it is not used and cleanups run locally. Provider requests do not follow redirects. A saved Ollama address does not grant additional Chrome host permissions.
+Offline smart mode is the no-key task engine. OpenAI and Anthropic · Claude are advanced cloud options. Local Ollama is an advanced option if you run your own server. Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras are under **Legacy engines** in Settings. Saved legacy choices and credentials are kept.
+
+Cloud providers use their own address. Ollama defaults to `http://localhost:11434`. A custom remote Ollama address is legacy and receives eligible titles and site hints during By task cleanup in regular windows. It requires HTTPS. Foldnex accepts HTTP on this device and checks that the address has no credentials, query or fragment. Cleanup falls back to Offline smart mode when the address is refused. Provider requests do not follow redirects. The address alone grants no additional Chrome host permissions.
 
 Private (Incognito) windows send nothing, whatever engine is selected: By task uses Offline smart mode and By site category stays local.
 
