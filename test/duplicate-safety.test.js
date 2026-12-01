@@ -76,3 +76,15 @@ test('preserves originally or currently protected copies and a newly active copy
   assert.equal(await eliminateDuplicateTabs(initial, 7), 0);
   assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
 });
+
+test('a pending-only copy cannot replace the last committed copy', async () => {
+  const { tabs, initial } = fixture();
+  for (const tab of [tabs[0], initial[0]]) {
+    tab.active = false;
+    tab.pendingUrl = tab.url;
+    delete tab.url;
+  }
+  tabs[2].url = initial[2].url = 'https://elsewhere.test/';
+  assert.equal(await eliminateDuplicateTabs(initial, 7), 0);
+  assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+});

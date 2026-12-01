@@ -218,6 +218,7 @@ export async function eliminateDuplicateTabs(tabs, windowId) {
   const duplicatesByUrl = new Map();
   const incognito = Boolean(tabs.find(tab => tab.windowId === windowId)?.incognito);
   const identity = tab => {
+    if (!tab?.url) return null;
     const key = getDuplicateTabKey(tab);
     if (tab?.pendingUrl && getDuplicateTabKey({ url: tab.pendingUrl }) !== key) return null;
     return key;
