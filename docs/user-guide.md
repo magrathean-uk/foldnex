@@ -117,7 +117,8 @@ Private (Incognito) windows send nothing, whatever engine is selected: By task u
 
 ## Troubleshooting
 
-- **Cloud fallback:** check the provider, key and model; use **Test connection** before sending a real window.
+- **Cloud fallback** appears under **Rules and settings → Behaviour → Last cleanup**. Check the engine, fallback reason and HTTP status if one is shown. For a support report, share the Foldnex version, engine, fixed status and whether grouping fell back to Offline. Use synthetic tabs for an example.
+- **Refresh models** fetches the provider's catalogue. **Test connection** sends two made-up tabs to check the selected model and credential. **Clean up and group** can send eligible tabs from the current regular window when a configured provider is selected in By task. If Anthropic rejects the thinking or effort setting with HTTP 400, Foldnex repeats that request once with the setting omitted.
 - **The popup offers a late grouping:** the model answered after the cleanup. Select **Apply** to use it, or ignore it. If you changed the window meanwhile, run a cleanup again.
 - **Nothing was sent after new tabs:** at most 10% of the tabs were new or changed since the last model plan, so Foldnex added them locally. Add more tabs, or clear rules to start fresh, to get a new plan.
 - **Tab remains outside a group:** pinned and internal tabs are excluded; when the group slots are used up or Chrome refuses a placement, some tabs stay ungrouped; Auto-group leaves a tab alone when no group matches.
