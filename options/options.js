@@ -143,12 +143,20 @@ let providerTransitionId = 0;
 let panelProvider = DEFAULT_PROVIDER;
 let savedProvider = DEFAULT_PROVIDER;
 let pendingCloudProvider = null;
+let pendingDirectOpenai = false;
 let savedOllamaBaseUrl = '';
 const catalogRevisions = { gemini: 0, compatible: 0 };
 // The connection revision of the Test connection run in flight (null when none).
 let compatibleTestRevision = null;
 const connectionRevisions = { gemini: 0, compatible: 0 };
 let compatibleLoadRevision = 0;
+// A draft exists only after an interactive OpenAI choice on a profile with
+// no evidence of a previous OpenAI configuration.
+let canStartOpenaiDraft = false;
+let openaiDraftRequested = false;
+let openaiPriorityDraft = null;
+const OPENAI_PROFILE_KEYS = ['openaiApiKey', 'openaiOAuthToken', 'openaiModel', 'openaiReasoningEffort', 'openaiPriority'];
+const hasOpenaiProfile = settings => OPENAI_PROFILE_KEYS.some(key => Object.hasOwn(settings, key));
 const MODEL_UNLOAD_VALUES = ['immediately', '2m', '5m', '15m', '60m', 'never'];
 const OLLAMA_BASE_URL_KEY = providerSettingKey('ollama', 'baseUrl');
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -732,8 +740,11 @@ async function loadCompatibleProvider(provider) {
   renderEndpointNote(provider);
   oauthSection.classList.toggle('hidden', provider !== 'openai');
   openaiPrioritySection.classList.toggle('hidden', provider !== 'openai');
-  prefOpenaiPriority.checked = syncData.openaiPriority !== false;
   if (provider === 'openai') {
+    if (!openaiPriorityDraft && canStartOpenaiDraft && openaiDraftRequested && !hasOpenaiProfile(syncData)) {
+      openaiPriorityDraft = { checked: false, touched: false };
+    }
+    prefOpenaiPriority.checked = openaiPriorityDraft?.checked ?? (syncData.openaiPriority !== false);
     openaiOAuthToken.value = syncData.openaiOAuthToken || '';
   }
   compatibleModelsStatus.textContent = 'Loading the provider’s model catalog…';
@@ -780,6 +791,7 @@ async function activatePendingProvider(provider) {
   await saveEngineChoice({ provider });
   savedProvider = provider;
   pendingCloudProvider = null;
+  pendingDirectOpenai = false;
   renderPendingNote();
   renderOnDeviceSettings();
 }
@@ -797,12 +809,21 @@ getProviderRadios().forEach(radio => {
   radio.addEventListener('change', async (e) => {
     if (!e.target.checked) return;
     const provider = e.target.value;
+    if (provider === 'openai' && canStartOpenaiDraft) openaiDraftRequested = true;
     // Choosing Anthropic asks for its host now, on this gesture (D48).
     const access = requestProviderHostAccess(provider);
     access.then(granted => {
       if (!granted) showToast(HOST_ACCESS_DENIED, 'error');
       else if (providerHostPermission(provider)) refreshModelCatalog(provider);
     });
+    if (pendingDirectOpenai && provider !== 'openai') {
+      pendingCloudProvider = null;
+      pendingDirectOpenai = false;
+    }
+    if (!pendingCloudProvider && provider === 'openai' && canStartOpenaiDraft) {
+      pendingCloudProvider = 'openai';
+      pendingDirectOpenai = true;
+    }
     if (pendingCloudProvider && isCloudProvider(provider)) {
       // Cloud setup is still waiting for a key: show this engine without switching to it.
       pendingCloudProvider = provider;
@@ -842,6 +863,7 @@ async function loadSettings() {
   const syncData = await loadSavedSettings();
 
   const currentProvider = resolveProvider(syncData.provider);
+  canStartOpenaiDraft = currentProvider !== 'openai' && !hasOpenaiProfile(syncData);
   const matchingRadio = document.querySelector(`input[name="providerSelect"][value="${currentProvider}"]`);
   if (matchingRadio) matchingRadio.checked = true;
   savedProvider = currentProvider;
@@ -1140,17 +1162,48 @@ btnSaveCompatible.addEventListener('click', async () => {
   // checks above and before any await so the gesture still counts. The save
   // goes on either way.
   const access = hasAuth ? requestProviderHostAccess(provider) : Promise.resolve(true);
+  const priorityDraft = provider === 'openai' ? openaiPriorityDraft : null;
+  const priorityChoice = priorityDraft?.checked;
+  const priorityTouched = priorityDraft?.touched;
+  // Re-read before writing a new draft: another device may have configured
+  // OpenAI while the page was open.
+  let currentSettings = null;
+  let priorityUnconfirmed = false;
+  if (priorityDraft && hasAuth) {
+    currentSettings = await loadSavedSettings().catch(() => null);
+  }
   await saveProviderSecrets(secrets);
+  if (priorityDraft) {
+    const latest = await chrome.storage.sync.get(['openaiPriority', 'openaiModel', 'openaiReasoningEffort']).catch(() => null);
+    const known = Boolean(currentSettings && latest);
+    priorityUnconfirmed = hasAuth && !known;
+    const stillNew = known && !Object.hasOwn(latest, 'openaiPriority') &&
+      !Object.hasOwn(latest, 'openaiModel') &&
+      !Object.hasOwn(latest, 'openaiReasoningEffort') &&
+      !hasOpenaiProfile(currentSettings);
+    if (hasAuth && known && (priorityTouched || stillNew)) {
+      preferences.openaiPriority = priorityChoice;
+    } else if ((!priorityTouched || !hasAuth || !known) &&
+               selectedCompatibleProvider === 'openai' && openaiPriorityDraft === priorityDraft) {
+      prefOpenaiPriority.checked = latest?.openaiPriority !== false;
+    }
+  }
   await chrome.storage.sync.set(preferences);
+  if (priorityDraft && openaiPriorityDraft === priorityDraft) {
+    openaiPriorityDraft = null;
+    canStartOpenaiDraft = false;
+  }
   // A fixed provider's endpoint is never stored; a stale synced override goes.
   if (provider !== 'ollama') await chrome.storage.sync.remove(baseUrlName);
   if (provider === 'anthropic') await persistAnthropicProfile(model);
   const granted = await access;
   if (pendingCloudProvider === provider && hasAuth) {
     await activatePendingProvider(provider);
-    showToast(granted ? `${config.name} saved and selected.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
+    const message = `${config.name} saved and selected.`;
+    showToast(granted ? `${message}${priorityUnconfirmed ? ' Priority could not be confirmed; check the setting.' : ''}` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
   } else {
-    showToast(granted ? `${config.name} settings saved.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
+    const message = `${config.name} settings saved.`;
+    showToast(granted ? `${message}${priorityUnconfirmed ? ' Priority could not be confirmed; check the setting.' : ''}` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
   }
   await refreshModelCatalog(provider);
 });
@@ -1538,6 +1591,11 @@ prefOneClickMode.addEventListener('change', async (e) => {
 });
 
 prefOpenaiPriority.addEventListener('change', async (e) => {
+  if (openaiPriorityDraft && selectedCompatibleProvider === 'openai') {
+    openaiPriorityDraft.checked = e.target.checked;
+    openaiPriorityDraft.touched = true;
+    return;
+  }
   await chrome.storage.sync.set({ openaiPriority: e.target.checked });
   showToast(e.target.checked ? 'Priority processing on.' : 'Priority processing off.');
 });
@@ -1566,6 +1624,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       const newProv = resolveProvider(changes.provider.newValue);
       savedProvider = newProv;
       pendingCloudProvider = null;
+      pendingDirectOpenai = false;
       renderPendingNote();
       const matchingRadio = document.querySelector(`input[name="providerSelect"][value="${newProv}"]`);
       if (matchingRadio && !matchingRadio.checked) {
@@ -1579,8 +1638,9 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     if (changes.autoGroupNewTabs !== undefined) {
       prefAutoGroup.checked = Boolean(changes.autoGroupNewTabs.newValue);
     }
-    if (changes.openaiPriority !== undefined) {
+    if (changes.openaiPriority !== undefined && !openaiPriorityDraft?.touched) {
       prefOpenaiPriority.checked = changes.openaiPriority.newValue !== false;
+      if (openaiPriorityDraft) openaiPriorityDraft.checked = prefOpenaiPriority.checked;
     }
     if (changes.modelUnloadAfter !== undefined) {
       const value = changes.modelUnloadAfter.newValue;
@@ -1629,6 +1689,7 @@ async function openEngineSection() {
   const current = resolveProvider(provider);
   if (setupChoice === 'cloud' && !isCloudProvider(current)) {
     pendingCloudProvider = 'openai';
+    if (canStartOpenaiDraft) openaiDraftRequested = true;
     const radio = document.querySelector('input[name="providerSelect"][value="openai"]');
     if (radio) radio.checked = true;
     updateProviderPanels('openai');
