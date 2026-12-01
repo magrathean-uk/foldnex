@@ -46,13 +46,6 @@ const setupKeepChoice = document.getElementById('setupKeepChoice');
 const setupKeepCopy = document.getElementById('setupKeepCopy');
 const planOffer = document.getElementById('planOffer');
 const btnApplyPlan = document.getElementById('btnApplyPlan');
-const groupActions = document.getElementById('groupActions');
-const btnCloseGroups = document.getElementById('btnCloseGroups');
-const closeGroupsHint = document.getElementById('closeGroupsHint');
-const closeConfirm = document.getElementById('closeConfirm');
-const closeConfirmText = document.getElementById('closeConfirmText');
-const btnCloseConfirm = document.getElementById('btnCloseConfirm');
-const btnCloseCancel = document.getElementById('btnCloseCancel');
 const providerPreferenceKeys = Object.entries(PROVIDER_CATALOG).flatMap(([id, config]) => {
   if (id === 'gemini_api') return ['geminiModel', 'geminiReasoningEffort'];
   if (config.mode === 'compatible') return [providerSettingKey(id, 'model'), providerSettingKey(id, 'reasoningEffort'), providerSettingKey(id, 'baseUrl')];
@@ -81,8 +74,6 @@ let planPendingWindowId = null;
 // cleanup's response, which then settles from the verified offer lookup.
 let cleanupRunning = false;
 let planEventDuringCleanup = false;
-// The window and groups counted for the open Close all groups confirm, or null.
-let closeSnapshot = null;
 
 /**
  * Show status box with type
@@ -172,32 +163,6 @@ async function refreshTabCount() {
   } catch (err) {
     tabCountLabel.textContent = 'Tabs ready';
   }
-  await refreshGroupControls();
-}
-
-const countOf = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
-
-/** The popup's window, its tab groups and the tabs in them, read fresh. */
-async function countWindowGroups() {
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  const windowId = tabs[0]?.windowId ?? popupWindowId;
-  if (!Number.isInteger(windowId)) return { windowId: null, groupIds: [], tabCount: 0 };
-  const groupIds = (await chrome.tabGroups.query({ windowId })).map(group => group.id);
-  const ids = new Set(groupIds);
-  const tabCount = tabs.filter(tab => tab.windowId === windowId && ids.has(tab.groupId)).length;
-  return { windowId, groupIds, tabCount };
-}
-
-/** Close all groups is usable only while this window has a group; otherwise the hint says why. */
-async function refreshGroupControls() {
-  const count = await countWindowGroups().catch(() => null);
-  const none = !count || count.groupIds.length === 0;
-  // Also off while a cleanup runs: it can move tabs into a group, past the counts shown.
-  btnCloseGroups.disabled = none || cleanupRunning;
-  closeGroupsHint.classList.toggle('hidden', !none || Boolean(closeSnapshot));
-  if (none) btnCloseGroups.setAttribute('aria-describedby', 'closeGroupsHint');
-  else btnCloseGroups.removeAttribute('aria-describedby');
-  return count;
 }
 
 /**
@@ -576,11 +541,9 @@ btnGroupTabs.addEventListener('click', async () => {
   showStatus('Analyzing tabs & organizing...', 'loading');
   cleanupRunning = true;
   planEventDuringCleanup = false;
-  // A cleanup can change the groups: an open confirm is withdrawn and the button waits.
-  if (closeSnapshot && !btnCloseConfirm.disabled) endCloseConfirm({ focus: false });
-  btnCloseGroups.disabled = true;
   try {
-    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!Number.isInteger(activeTab?.windowId)) throw new Error('No target window');
     noteActiveTab(activeTab);
     planPendingWindowId = null;
 
@@ -684,7 +647,6 @@ btnGroupTabs.addEventListener('click', async () => {
     showStatus(error.message || 'Grouping failed. Check options.', 'error');
   } finally {
     cleanupRunning = false;
-    refreshGroupControls().catch(() => {});
     // A late plan announced or failed before the response: settle from the verified lookup.
     if (planEventDuringCleanup) {
       planEventDuringCleanup = false;
@@ -740,80 +702,20 @@ chrome.runtime.onMessage?.addListener(message => {
 // Event: Ungroup
 btnUngroup.addEventListener('click', async () => {
   showStatus('Ungrouping tabs...', 'loading');
-  chrome.runtime.sendMessage({ type: 'UNGROUP_ALL' }, (response) => {
-    if (response?.success) {
-      // Ungroup ends the window's late plan and clears its offer.
-      planPendingWindowId = null;
-      showPlanOffer(false);
-      const count = Number(response.result?.ungroupedCount);
-      showStatus(Number.isFinite(count) ? `Ungrouped ${count === 1 ? '1 tab' : `${count} tabs`}` : 'Groups removed', 'success');
-      refreshTabCount();
-      hideStatusAfter(2000);
-    } else {
-      showStatus(response?.error || 'Failed to ungroup tabs', 'error');
-    }
-  });
-});
-
-// Event: Close all groups. The first click only counts and asks; Close sends.
-btnCloseGroups.addEventListener('click', async () => {
-  if (cleanupRunning) return;
-  const count = await refreshGroupControls();
-  if (!count || count.groupIds.length === 0) return;
-  closeSnapshot = { windowId: count.windowId, groupIds: count.groupIds };
-  groupActions.classList.add('hidden');
-  closeGroupsHint.classList.add('hidden');
-  closeConfirm.classList.remove('hidden');
-  closeConfirmText.textContent = `Close ${countOf(count.groupIds.length, 'group')} and ${countOf(count.tabCount, 'tab')}? This cannot be undone.`;
-  btnCloseCancel.focus();
-});
-
-/** Put the secondary row back; focus returns to the button, or the primary when it is now disabled. */
-function endCloseConfirm({ focus = true } = {}) {
-  closeSnapshot = null;
-  closeConfirm.classList.add('hidden');
-  closeConfirmText.textContent = '';
-  groupActions.classList.remove('hidden');
-  closeGroupsHint.classList.toggle('hidden', !btnCloseGroups.disabled);
-  if (focus) (btnCloseGroups.disabled ? btnGroupTabs : btnCloseGroups).focus();
-}
-
-btnCloseCancel.addEventListener('click', () => endCloseConfirm());
-closeConfirm.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  event.preventDefault();
-  event.stopPropagation?.();
-  // The confirm stays until the reply once Close was pressed.
-  if (!btnCloseConfirm.disabled) endCloseConfirm();
-});
-
-btnCloseConfirm.addEventListener('click', async () => {
-  const snapshot = closeSnapshot;
-  if (!snapshot) return;
-  btnCloseConfirm.disabled = true;
-  btnCloseCancel.disabled = true;
-  showStatus('Closing groups...', 'loading');
-  let response;
   try {
-    response = await chrome.runtime.sendMessage({ type: 'CLOSE_ALL_GROUPS', windowId: snapshot.windowId, groupIds: snapshot.groupIds });
-  } catch (err) {
-    response = { success: false, error: err?.message };
-  }
-  btnCloseConfirm.disabled = false;
-  btnCloseCancel.disabled = false;
-  if (response?.success) {
-    // Closing groups ends the window's late plan, as Ungroup does.
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!Number.isInteger(activeTab?.windowId)) throw new Error('No target window');
+    const response = await chrome.runtime.sendMessage({ type: 'UNGROUP_ALL', windowId: activeTab.windowId });
+    if (!response?.success) throw new Error(response?.error || 'Failed to ungroup tabs');
     planPendingWindowId = null;
     showPlanOffer(false);
-    const groups = Number(response.result?.closedGroups) || 0;
-    const tabs = Number(response.result?.closedTabs) || 0;
-    showStatus(`Closed ${countOf(groups, 'group')} and ${countOf(tabs, 'tab')}`, 'success');
+    const count = Number(response.result?.ungroupedCount);
+    showStatus(Number.isFinite(count) ? `Ungrouped ${count === 1 ? '1 tab' : `${count} tabs`}` : 'Groups removed', 'success');
+    refreshTabCount();
     hideStatusAfter(2000);
-  } else {
-    showStatus(response?.error || 'Could not close the groups', 'error');
+  } catch (error) {
+    showStatus(error.message || 'Failed to ungroup tabs', 'error');
   }
-  await refreshTabCount();
-  endCloseConfirm();
 });
 
 // Event: Provider changed
@@ -877,7 +779,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 // Initial boot
 document.addEventListener('DOMContentLoaded', async () => {
   // Opening the popup prepares nothing: it only reads a late plan waiting for this window.
-  chrome.tabs.query({ active: true, lastFocusedWindow: true })
+  chrome.tabs.query({ active: true, currentWindow: true })
     .then(([activeTab]) => {
       noteActiveTab(activeTab);
       return refreshPlanOffer(popupWindowId);

@@ -3,6 +3,7 @@
 <p align="center">A free, MIT-licensed Chrome extension that removes duplicate tabs and organises the rest into tab groups.</p>
 
 <p align="center">
+  <a href="https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB">Chrome Web Store</a> ·
   <a href="https://magrathean.uk/solutions/foldnex/">Website</a> ·
   <a href="docs/index.md">Documentation</a> ·
   <a href="https://magrathean.uk/solutions/foldnex/privacy/">Privacy</a>
@@ -12,7 +13,7 @@
 
 Foldnex is a Manifest V3 Chrome extension that removes conservative exact duplicate tabs and organises the remaining tabs in the current window into Chrome tab groups. By task, it groups with a local engine on your device or, if you choose, with at most one request per cleanup to a cloud model or Ollama (Anthropic: a second, identical request without the thinking or effort setting if Anthropic rejects it with HTTP 400); By site category groups locally by address.
 
-Start with the [user guide](docs/user-guide.md) for setup, engine choices, rules, memory controls, and troubleshooting. The [changelog](CHANGELOG.md) records what changed in 2.3, 2.2 and 2.1. The extension is free; optional cloud providers may charge for API use.
+Start with the [user guide](docs/user-guide.md) for setup, engine choices, rules, memory controls, and troubleshooting. The [changelog](CHANGELOG.md) records source versions. The Chrome Web Store delivers version 2.0.0 as of 1 December 2026. The extension is free; optional cloud providers may charge for API use.
 
 ## What's new in 2.3
 
@@ -42,7 +43,7 @@ On twelve synthetic evaluation windows (906 tabs, pairwise F1 over all tabs agai
 
 ## What it does
 
-- Removes duplicate ordinary web pages while preferring a pinned tab, then the active tab, then the leftmost copy. A redundant pinned copy can close when the survivor remains pinned.
+- Removes duplicate ordinary web pages in the current window. It keeps pinned and audible tabs, prefers the active copy where possible and checks for a matching live copy before each removal.
 - Ignores ordinary document fragments when identifying duplicates, but keeps route-like fragments and keeps HTTP and HTTPS distinct.
 - A short allowlist of stateless Chrome pages, including extensions, downloads, history, and bookmarks, may also be deduplicated by exact URL.
 - Leaves pinned tabs and browser-internal, extension, and developer-tool pages outside grouping.
@@ -99,9 +100,9 @@ The manifest declares Chrome 120 as the minimum Chrome version. Store listing an
 - Choose **By task** or **By site category**.
 - In Behaviour settings, enable direct toolbar execution, **Auto-group new tabs**, or collapsed groups.
 
-**Ungroup current window** removes groups; it does not restore duplicate tabs that were closed. **Close all groups** closes the current window's tab groups and their tabs after a confirm step showing the counts; ungrouped and pinned tabs stay, and nothing is stored.
+**Ungroup current window** removes groups; it does not restore duplicate tabs that were closed.
 
-The popup reports groups created, duplicates removed, tabs added by plan upkeep, a waiting late plan and any offline fallback. Settings keeps privacy-safe run diagnostics (engine, source, group names and sizes, tokens, latency, quality flags) and separate provider-request totals.
+The popup reports groups created, duplicates removed, tabs added by plan upkeep, a waiting late plan and any offline fallback. Settings keeps privacy-safe run diagnostics (engine, source, group sizes, tokens, latency, quality flags) and separate provider-request totals.
 
 ## Configure providers and rules
 

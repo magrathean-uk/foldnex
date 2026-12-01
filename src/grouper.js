@@ -211,14 +211,20 @@ export function classifyProviderFailure(error) {
 }
 
 /**
- * Close redundant pages before grouping. Pinned tabs always win; otherwise
- * preserve the active tab, then the leftmost tab, as the canonical survivor.
- * Only the explicitly safe internal Chrome pages accepted above participate.
+ * Close redundant pages before grouping. Preserve protected tabs and prefer
+ * an active, then leftmost, copy as the survivor.
  */
 export async function eliminateDuplicateTabs(tabs, windowId) {
   const duplicatesByUrl = new Map();
-  for (const tab of tabs) {
+  const incognito = Boolean(tabs.find(tab => tab.windowId === windowId)?.incognito);
+  const identity = tab => {
     const key = getDuplicateTabKey(tab);
+    if (tab?.pendingUrl && getDuplicateTabKey({ url: tab.pendingUrl }) !== key) return null;
+    return key;
+  };
+  for (const tab of tabs) {
+    if (tab.windowId !== windowId || Boolean(tab.incognito) !== incognito) continue;
+    const key = identity(tab);
     if (!key) continue;
     const duplicates = duplicatesByUrl.get(key) || [];
     duplicates.push(tab);
@@ -228,41 +234,35 @@ export async function eliminateDuplicateTabs(tabs, windowId) {
   let closedCount = 0;
   for (const [key, duplicates] of duplicatesByUrl) {
     if (duplicates.length < 2) continue;
-
     const [survivor, ...candidates] = [...duplicates].sort((a, b) => {
-      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      const protectedA = Boolean(a.pinned || a.audible);
+      const protectedB = Boolean(b.pinned || b.audible);
+      if (protectedA !== protectedB) return protectedA ? -1 : 1;
       if (Boolean(a.active) !== Boolean(b.active)) return a.active ? -1 : 1;
       return (a.index ?? Infinity) - (b.index ?? Infinity);
     });
 
-    // Do not remove a copy if the chosen canonical tab vanished or navigated.
-    let survivorIsPinned = false;
-    try {
-      const liveSurvivor = await chrome.tabs.get(survivor.id);
-      if (liveSurvivor.windowId !== windowId || getDuplicateTabKey(liveSurvivor) !== key) continue;
-      survivorIsPinned = Boolean(liveSurvivor.pinned);
-    } catch {
-      continue;
-    }
-
     for (const candidate of candidates) {
+      if (candidate.id === survivor.id || candidate.pinned || candidate.audible || candidate.active) continue;
       try {
         const liveCandidate = await chrome.tabs.get(candidate.id);
-        if (
-          liveCandidate.windowId === windowId &&
-          // Never remove a pinned tab in favour of a now-unpinned survivor.
-          !(liveCandidate.pinned && !survivorIsPinned) &&
-          getDuplicateTabKey(liveCandidate) === key
-        ) {
-          await chrome.tabs.remove(candidate.id);
-          closedCount++;
-        }
+        if (liveCandidate.windowId !== windowId ||
+            Boolean(liveCandidate.incognito) !== incognito ||
+            liveCandidate.pinned || liveCandidate.audible || liveCandidate.active ||
+            identity(liveCandidate) !== key) continue;
+
+        // Re-read the distinct survivor immediately before each removal.
+        const liveSurvivor = await chrome.tabs.get(survivor.id);
+        if (liveSurvivor.windowId !== windowId ||
+            Boolean(liveSurvivor.incognito) !== incognito ||
+            identity(liveSurvivor) !== key) continue;
+        await chrome.tabs.remove(candidate.id);
+        closedCount++;
       } catch {
-        // The user may close or navigate tabs while grouping is in progress.
+        // A tab can disappear or change while grouping is in progress.
       }
     }
   }
-
   return closedCount;
 }
 
@@ -1188,12 +1188,12 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   const runStartedAt = performance.now();
   // 1. Resolve and lock explicit target window
   let targetWindowId = windowId;
-  if (!targetWindowId) {
+  if (targetWindowId == null) {
     const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     targetWindowId = activeTab?.windowId;
   }
 
-  const allTabs = await chrome.tabs.query(targetWindowId ? { windowId: targetWindowId } : { currentWindow: true });
+  const allTabs = await chrome.tabs.query(targetWindowId == null ? { currentWindow: true } : { windowId: targetWindowId });
   if (!allTabs || allTabs.length === 0) {
     return {
       success: false,
@@ -1752,12 +1752,12 @@ async function ungroupTabs(tabIds, windowId) {
 export async function ungroupAllTabs(windowId) {
   try {
     let targetWindowId = windowId;
-    if (!targetWindowId) {
+    if (targetWindowId == null) {
       const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
       targetWindowId = activeTab?.windowId;
     }
 
-    const queryParams = targetWindowId ? { windowId: targetWindowId } : { currentWindow: true };
+    const queryParams = targetWindowId == null ? { currentWindow: true } : { windowId: targetWindowId };
     const tabs = await chrome.tabs.query(queryParams);
     // Ungroup ends the window's late plan: no request is sent after it, one in
     // flight offers nothing, and a waiting offer goes. Private windows have none.
@@ -1795,54 +1795,4 @@ export async function ungroupAllTabs(windowId) {
     console.error('[Foldnex] Critical error in ungroupAllTabs:', err);
     throw err;
   }
-}
-
-/**
- * Close the tab groups the popup counted in this window, with their tabs.
- * Only tabs still in `windowId` whose group is in `groupIds` are closed, so a
- * group made after the confirm stays; a tab already gone is skipped. When no
- * tab would remain, one new tab opens first so the window survives. Closing
- * groups ends the window's late plan, as Ungroup does; private windows have
- * none, and nothing is recorded. Group and tab state keyed by id is cleared
- * by the tabs.onRemoved and tabGroups.onRemoved listeners.
- */
-export async function closeAllGroups(windowId, groupIds) {
-  if (!Number.isInteger(windowId)) throw new Error('No window to close groups in');
-  const none = chrome.tabGroups.TAB_GROUP_ID_NONE;
-  const wanted = new Set((Array.isArray(groupIds) ? groupIds : [])
-    .filter(id => Number.isInteger(id) && id !== none));
-  const tabs = (await chrome.tabs.query({ windowId })).filter(tab => tab.windowId === windowId);
-  const doomed = tabs.filter(tab => !tab.pinned && Number.isInteger(tab.groupId) && wanted.has(tab.groupId));
-  if (doomed.length === 0) return { closedGroups: 0, closedTabs: 0 };
-
-  if (!tabs.some(tab => tab.incognito)) {
-    cancelPlanWork(windowId);
-    await PlanOfferStore.remove(windowId);
-  }
-  // Closing a window's last tab closes the window: keep it open with one new tab.
-  if (doomed.length === tabs.length) await chrome.tabs.create({ windowId, active: true });
-
-  const ids = doomed.map(tab => tab.id);
-  const stillOpen = new Set();
-  try {
-    await chrome.tabs.remove(ids);
-  } catch (batchErr) {
-    console.warn('[Foldnex] Batch close failed. Retrying per tab:', batchErr?.message);
-    for (const id of ids) {
-      try {
-        await chrome.tabs.remove(id);
-      } catch {
-        // Closed already (a refused batch can stop part way), or Chrome refused it; checked below.
-      }
-    }
-    // Count what is gone, not what a call reported.
-    for (const id of ids) {
-      if (await chrome.tabs.get(id).then(() => true, () => false)) stillOpen.add(id);
-    }
-  }
-  const closed = doomed.filter(tab => !stillOpen.has(tab.id));
-  // A group counts as closed once none of its counted tabs is still open.
-  const groupsLeft = new Set(doomed.filter(tab => stillOpen.has(tab.id)).map(tab => tab.groupId));
-  const closedGroups = new Set(closed.map(tab => tab.groupId).filter(id => !groupsLeft.has(id))).size;
-  return { closedGroups, closedTabs: closed.length };
 }

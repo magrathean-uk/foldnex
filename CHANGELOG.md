@@ -2,9 +2,18 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
+## 2.4.1
+
+Corrective source candidate, 1 December 2026, for the existing Chrome Web Store item. The Store still delivers 2.0.0.
+
+- Duplicate cleanup stays within the initiating Chrome window. It keeps pinned and audible copies and checks that a matching copy is still present immediately before each removal.
+- Removed **Close all groups** from the held 2.4.0 candidate. **Ungroup current window** remains available and leaves tabs open.
+- Private tab grouping stays on the device, including when a network engine is configured for regular windows. Offline and By site category grouping require no key. Auto-group of newly opened tabs is local and opt-in.
+- Permissions are unchanged from 2.4.0. Compared with Store version 2.0.0, Anthropic access is optional and requested only if chosen or tested.
+
 ## 2.4.0
 
-Release candidate, 30 November 2026. Not yet submitted to the Chrome Web Store. No new permissions; what is sent to providers is unchanged. Less is stored than in 2.3.0 (see Privacy).
+Held source candidate, 30 November 2026. Superseded for Chrome Web Store submission by the 2.4.1 corrective candidate. No new permissions; what is sent to providers is unchanged. Less is stored than in 2.3.0 (see Privacy).
 
 ### Popup
 

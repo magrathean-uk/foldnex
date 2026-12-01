@@ -1,6 +1,6 @@
 # Chrome Web Store submission
 
-This file contains proposed store metadata, privacy answers, permission justifications, reviewer instructions, and packaging steps. Check them against the package being submitted. It does not establish that a listing is live or a submission has been accepted.
+This file contains proposed store metadata, privacy answers, permission justifications, reviewer instructions, and packaging steps. Check them against the package being submitted. The existing [Chrome Web Store item](https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB) delivers 2.0.0 as of 1 December 2026. This guide describes proposed 2.4.1 metadata. Use the existing item ID and check the public version before changing the linked notice.
 
 ## Proposed listing
 
@@ -11,7 +11,7 @@ This file contains proposed store metadata, privacy answers, permission justific
 - **Visibility:** Public
 - **Homepage:** https://magrathean.uk/solutions/foldnex/
 - **Support:** contact+foldnex@magrathean.uk / https://github.com/magrathean-uk/foldnex/issues
-- **Privacy policy:** https://github.com/magrathean-uk/foldnex/blob/main/docs/legal/privacy.md (or https://magrathean.uk/solutions/foldnex/privacy/ once the website carries the 2.2.0 text)
+- **Privacy policy:** https://github.com/magrathean-uk/foldnex/blob/main/docs/legal/privacy.md
 - **Terms of service:** https://magrathean.uk/solutions/foldnex/terms/
 
 ### Summary
@@ -22,7 +22,7 @@ Remove exact duplicate tabs and organise the current window into clear groups, o
 
 Foldnex removes duplicate tabs and organises the current Chrome window into clear, coloured Chrome tab groups.
 
-- Removes conservative, exact-page duplicates, keeping a pinned copy first, then the active tab, then the leftmost copy.
+- Removes conservative, exact-page duplicates in the current window. Keeps pinned and audible tabs, prefers the active copy where possible and checks for a matching copy before each removal.
 - Groups tabs by task with Offline smart mode, which runs on your device with a small word table built into Foldnex: no account, no key, nothing sent.
 - Or groups by task with a cloud model you choose (Google Gemini, Anthropic Claude, OpenAI, xAI, Groq, OpenRouter, DeepSeek, Cerebras) or your own Ollama server: at most one request per cleanup (Anthropic: one identical repeat without the thinking or effort setting if Anthropic rejects it with HTTP 400), and the model returns named groups that Foldnex checks before applying.
 - Reuses an applied plan for an unchanged window, and adds a few new tabs on your device instead of asking again.
@@ -98,7 +98,7 @@ These hosts are contacted only when the user runs a By task cleanup with that en
 Declare these data types:
 
 - **Web history:** tab URLs of the current window are processed for duplicate detection and grouping; with a cloud engine or Ollama, a host/path hint of each sent tab goes to that engine when the user runs a cleanup. Address hashes of opened or navigated tabs are kept in session storage. With Auto-group on, an opened or navigated tab's URL is processed on the device.
-- **Website content:** tab titles are processed for grouping; with a cloud engine or Ollama they go to that engine when the user runs a cleanup. Group names, which can contain title words, are stored locally in rules, name memory and diagnostics, and in rule files the user exports.
+- **Website content:** tab titles are processed for grouping; with a cloud engine or Ollama they go to that engine when the user runs a cleanup. Group names, which can contain title words, are stored locally in rules and name memory, and in rule files the user exports.
 - **Authentication information:** optional API keys or bearer tokens supplied by the user (Anthropic's in the `x-api-key` header) are stored locally and sent only to the selected engine's own address (or the checked Ollama address), never through a redirect, for cleanups, connection tests and model lists. Settings uses the value currently typed, including an unsaved one.
 
 What is sent and when: at most one request per By task cleanup with a cloud engine or Ollama (Anthropic only: one identical repeat without the thinking or effort setting if Anthropic rejects that setting with HTTP 400), holding a row number, title (control characters removed, at most 160 characters) and host/path hint (for web addresses no credentials, port, query or fragment; long identifiers replaced) for each eligible tab. Tabs matched by a URL rule or the Socials group are not sent. Private (Incognito) windows send nothing, whatever engine is selected: By task uses Offline smart mode and By site category stays local. No request when the window has fewer than two eligible tabs or no free group slot, when a saved result for the unchanged window can be reused, while a request or late answer for it is pending, or when at most 10% of its tabs are new or changed since the last model plan. A failed or discarded request can be retried on a later click. A late reply that still matches the window is stored in session storage and offered; it is applied only by the user. Test connection sends two synthetic tabs. Model lists send no tab data. Offline smart mode, By site category, Auto-group, popup opening, tab events and browser start send nothing. Incognito cleanups reuse and store no results.
@@ -169,6 +169,6 @@ Use `Authorization: Bearer ACCESS_TOKEN` for these requests, replacing the place
 4. **Submit for review without automatic publication:** `POST https://chromewebstore.googleapis.com/v2/publishers/PUBLISHER_ID/items/EXTENSION_ID:publish`, with `Content-Type: application/json` and body `{"publishType":"STAGED_PUBLISH","skipReview":false,"blockOnWarnings":true}`. `STAGED_PUBLISH` leaves an approved item staged until the publisher publishes it separately; `DEFAULT_PUBLISH` would publish automatically on approval and is not used here. Resolve reported warnings or dashboard blockers. See the [publish reference](https://developer.chrome.com/docs/webstore/api/reference/rest/v2/publishers.items/publish).
 5. **Record the returned state:** `PENDING_REVIEW` means submitted for review; it does not mean approved or live. Use `fetchStatus` and the dashboard to verify review and publication later. Preserve a redacted submission receipt outside the packaged runtime.
 
-The dashboard privacy URL and the Settings link point to the maintained repository policy, which carries the 2.2.0 text once this branch is merged and pushed. The website copies at `https://magrathean.uk/solutions/foldnex/privacy/` and `/terms/` live in the Magrathean site repository and still carry the 2.0.0 text; update them before pointing the dashboard there.
+The published item links to the repository policy. The Magrathean site maintains separate privacy and terms pages. Keep transitional wording accurate for 2.0.0 while it is delivered by the Store, and verify any replacement policy URL before changing it in the dashboard.
 
 The existing [Terms](../legal/terms.md) contain legal and distribution statements. Keep their factual descriptions aligned with the submitted package and preserve the licence grants and other legal provisions. See [Licensing](../legal/licensing.md) and [Privacy](../legal/privacy.md).

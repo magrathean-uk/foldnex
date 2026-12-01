@@ -1,6 +1,6 @@
 # Using Foldnex
 
-Foldnex removes conservative duplicate pages and organises the remaining tabs in the current Chrome window into tab groups. Cleanup closes redundant tabs. **Ungroup current window** removes groups where Chrome allows, but does not restore closed tabs or the original tab order. **Close all groups** closes every tab group in the current window together with its tabs, after you confirm the count; ungrouped and pinned tabs and other windows stay, and the closed tabs are not restored by Foldnex. It is unavailable while the window has no groups.
+Foldnex removes conservative duplicate pages and organises the remaining tabs in the current Chrome window into tab groups. Cleanup closes redundant tabs. **Ungroup current window** removes groups where Chrome allows, but does not restore closed tabs or the original tab order.
 
 ## Start
 
@@ -13,7 +13,7 @@ A new install starts on Offline smart mode with **By task**. The setup card stay
 
 ![The popup before and after a cleanup](../store-assets/screenshots/01-popup.png)
 
-Duplicate cleanup prefers a pinned survivor, then the active tab, then the leftmost copy. It preserves query differences and routes in URL fragments, while ignoring ordinary document anchors. A small allowlist of stateless Chrome pages can also be deduplicated. Pinned and browser-internal tabs stay outside grouping.
+Duplicate cleanup keeps pinned and audible tabs, prefers the active copy where possible and checks for a matching live copy before each removal. It preserves query differences and routes in URL fragments, while ignoring ordinary document anchors. A small allowlist of stateless Chrome pages can also be deduplicated. Pinned and browser-internal tabs stay outside grouping.
 
 ## Gemini Nano has moved to Offline smart mode
 

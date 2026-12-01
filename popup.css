@@ -109,28 +109,6 @@ body { width: 400px; font-size: var(--text-sm); }
 }
 .quiet-btn:hover { border-color: transparent; color: var(--ink); background: var(--surface-hover); }
 .quiet-btn:disabled:hover { color: var(--muted); background: transparent; }
-.action-hint { margin: calc(var(--space-1) * -1) 0 0; color: var(--quiet); font-size: var(--text-xs); }
-
-/* Close all groups: the confirm line that replaces the secondary row */
-.close-confirm {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
-  border: 1px solid var(--danger-line);
-  border-radius: var(--radius);
-  color: var(--ink);
-  background: var(--danger-soft);
-  font-size: var(--text-xs);
-  line-height: 1.45;
-  animation: reveal var(--duration) var(--ease);
-}
-.close-confirm-text { min-width: 0; margin: 0; }
-.close-confirm-actions { display: flex; flex: none; gap: var(--space-2); }
-.danger-btn { border-color: var(--danger); color: var(--on-danger); background: var(--danger); }
-.danger-btn:hover { border-color: var(--danger); color: var(--on-danger); background: var(--danger); filter: brightness(1.08); }
-
 /* Status line inside the tray */
 .status-box {
   display: flex;

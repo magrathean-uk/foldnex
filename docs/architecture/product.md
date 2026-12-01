@@ -22,7 +22,7 @@ Foldnex is a practical tab-organisation utility, not an AI showcase. It combines
 
 ## Primary surfaces
 
-- **Popup:** groupable-tab count, cleanup action, ungroup action, **Close all groups** (disabled with a reason when the window has no groups; an in-popup confirm with fresh group and tab counts, Cancel focused; on **Close** only the counted groups' tabs in the popup's window close, a window left empty first gets one new tab, the window's late plan and offer end, and nothing is stored), a late-plan offer with **Apply**, a first-run setup card until an engine choice is saved, grouping strategy, active task engine, local-memory summary, and direct-toolbar preference.
+- **Popup:** groupable-tab count, cleanup action, ungroup action, a late-plan offer with **Apply**, a first-run setup card until an engine choice is saved, grouping strategy, active task engine, local-memory summary, and direct-toolbar preference.
 - **Options:** three sections, **Grouping engines**, **Rules & memory**, and **Behaviour**. Engines uses a reversible compact chooser, one vertical provider list, shared configuration panels with model catalogs and connection tests, an Offline smart mode panel, and for Ollama on a loopback address a **Model memory** setting. Rules manages explicit URL rules and grouping memory. Behaviour includes strategy, toolbar mode, Auto-group, collapse preference, last-cleanup diagnostics, provider-request totals and keyboard shortcuts.
 - **Toolbar and commands:** progress/result badge plus group and ungroup keyboard shortcuts.
 
@@ -84,8 +84,8 @@ The budget bounds waiting for the model; Chrome API calls and storage can extend
 - Ignore ordinary document anchors but preserve route-like fragments.
 - Keep HTTP and HTTPS identities distinct.
 - Retain query keys, values, order, host, port, and path.
-- Prefer a pinned survivor, then the active tab, then the leftmost copy. A redundant pinned copy can close when the survivor is still pinned.
-- Recheck the survivor once per duplicate set and each candidate immediately before removing it.
+- Keep pinned and audible tabs. Prefer the active copy where possible.
+- Check each candidate and a distinct survivor in the initiating window immediately before each individual removal. Both must still match the duplicate identity. Chrome does not provide an atomic conditional removal.
 - Deduplicate exact URLs for a short allowlist of stateless Chrome pages; preserve other non-HTTP(S) pages.
 
 ## Grouping contract
@@ -150,7 +150,6 @@ These are checks for a behaviour change, not a record that the current build pas
 - Every surviving groupable tab is placed at most once and Foldnex's own By task result never exceeds ten groups apart from locked rule and Socials groups, whatever the model returns.
 - A cloud or Ollama cleanup sends at most one request per window (Anthropic alone repeats it once after an HTTP 400 that rejects its thinking or effort setting; the per-run panel counts plans, usage totals count HTTP requests); a repeat click on an unchanged window after an applied plan and an upkeep click send none; manual-rule and Socials tabs are never in the request.
 - A late plan is offered and applied only by **Apply** on an unchanged window.
-- **Close all groups** sends nothing until **Close**, closes only the tabs of the groups it counted in the popup's window, keeps ungrouped and pinned tabs and other windows, and keeps a fully grouped window open with one new tab.
 - A private window sends nothing on any engine and gets the Offline smart mode result.
 - A provider failure applies the local result and says so.
 - Offline smart mode, By site category, Auto-group and the background send nothing.

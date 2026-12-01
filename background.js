@@ -3,7 +3,7 @@
  * Handles toolbar clicks, keyboard shortcuts, background grouping, and continuous learning.
  */
 
-import { applyPlanOffer, cancelPlanWork, closeAllGroups, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
+import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
 import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore } from './src/cache-engine.js';
 import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
 import { createBackgroundClassifier } from './src/background-classifier.js';
@@ -141,6 +141,7 @@ async function pauseAndSettleAttaches() {
  * Core execution trigger with badge animation and re-entrancy mutex
  */
 async function triggerOneClickGrouping(windowId) {
+  if (!Number.isInteger(windowId) || windowId < 0) throw new Error('No target window');
   if (isGroupingActive) {
     console.warn('[Foldnex] Grouping already in progress. Ignoring duplicate trigger.');
     return { success: false, error: 'Grouping already in progress' };
@@ -180,6 +181,7 @@ async function triggerOneClickGrouping(windowId) {
  * same lock as cleanup and Apply, so none of them interleave.
  */
 async function ungroupWindow(windowId) {
+  if (!Number.isInteger(windowId) || windowId < 0) throw new Error('No target window');
   if (isGroupingActive) throw new Error('Grouping already in progress');
   isGroupingActive = true;
   try {
@@ -187,22 +189,6 @@ async function ungroupWindow(windowId) {
     const result = await ungroupAllTabs(windowId);
     await backgroundClassifier.noteWindowUngrouped(windowId);
     return result;
-  } finally {
-    isGroupingActive = false;
-    backgroundClassifier.resume();
-  }
-}
-
-/**
- * Close the counted groups of a window and their tabs, under the same lock
- * and pause as Ungroup, so no attach moves a tab into a group being closed.
- */
-async function closeGroupsInWindow(windowId, groupIds) {
-  if (isGroupingActive) throw new Error('Grouping already in progress');
-  isGroupingActive = true;
-  try {
-    await pauseAndSettleAttaches();
-    return await closeAllGroups(windowId, groupIds);
   } finally {
     isGroupingActive = false;
     backgroundClassifier.resume();
@@ -248,15 +234,14 @@ chrome.action.onClicked.addListener(async (tab) => {
 /**
  * Handle Keyboard Shortcut (e.g. Alt+G / Cmd+Shift+G)
  */
-chrome.commands.onCommand.addListener(async (command) => {
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (!tab) return;
   console.log('[Foldnex] Shortcut received:', command);
   if (command === 'group-tabs') {
-    const [currentTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    await triggerOneClickGrouping(currentTab?.windowId);
+    await triggerOneClickGrouping(tab?.windowId);
   } else if (command === 'ungroup-tabs') {
     try {
-      const [currentTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      const res = await ungroupWindow(currentTab?.windowId);
+      const res = await ungroupWindow(tab?.windowId);
       setBadgeSuccess(res.ungroupedCount);
     } catch (err) {
       console.error('[Foldnex] Ungroup shortcut failed:', err);
@@ -460,12 +445,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'TRIGGER_GROUPING') {
     (async () => {
       try {
-        let targetWindowId = message.windowId;
-        if (!targetWindowId) {
-          const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-          targetWindowId = tab?.windowId;
-        }
-        const result = await triggerOneClickGrouping(targetWindowId);
+        const result = await triggerOneClickGrouping(message.windowId);
         // A refused run (one already in progress) is an error for the popup,
         // not a result with no group count.
         if (result?.success === false) sendResponse({ success: false, error: result.error || result.message || 'Grouping failed' });
@@ -519,21 +499,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'UNGROUP_ALL') {
     (async () => {
       try {
-        const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-        const result = await ungroupWindow(tab?.windowId);
-        sendResponse({ success: true, result });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
-      }
-    })();
-    return true;
-  }
-
-  if (message.type === 'CLOSE_ALL_GROUPS') {
-    (async () => {
-      try {
-        // The popup always names its own window; never guess another one to close in.
-        const result = await closeGroupsInWindow(message.windowId, message.groupIds);
+        const result = await ungroupWindow(message.windowId);
         sendResponse({ success: true, result });
       } catch (err) {
         sendResponse({ success: false, error: err.message });

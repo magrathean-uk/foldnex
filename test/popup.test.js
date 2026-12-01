@@ -109,7 +109,7 @@ function makeArea(store, areaName, listeners) {
 let popupInstance = 0;
 
 /** Load a fresh popup instance over the given storage; every touch of Chrome's Prompt API is counted. */
-async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = null, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null } = {}) {
+async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null } = {}) {
   const root = parsePopup(POPUP_HTML);
   const documentListeners = {};
   globalThis.document = {
@@ -761,153 +761,15 @@ test('a refusal or a cut-off answer in the last run gets its own plain explanati
   }
 });
 
-/** A window of `spec` tabs: [groupId, ...] per tab, -1 for ungrouped; window 41. */
-function closeGroupsWindow(groupIdsByTab) {
-  const windowTabs = groupIdsByTab.map((groupId, index) => ({ id: 100 + index, windowId: 41, groupId, pinned: false, url: `https://site-${index}.example/` }));
-  const groups = [...new Set(groupIdsByTab.filter(id => id !== -1))].map(id => ({ id, windowId: 41 }));
-  return { windowTabs, groups };
-}
-
-test('Close all groups is disabled with its reason when the window has no groups', async () => {
-  const popup = await openPopup({ activeWindowId: 41, ...closeGroupsWindow([-1, -1]) });
-  const button = popup.byId('btnCloseGroups');
-  assert.equal(button.textContent, 'Close all groups');
-  assert.equal(button.disabled, true);
-  assert.equal(popup.byId('closeGroupsHint').classList.contains('hidden'), false);
-  assert.equal(popup.byId('closeGroupsHint').textContent, 'No tab groups in this window');
-  assert.equal(button.getAttribute('aria-describedby'), 'closeGroupsHint');
-  await button.click();
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true);
-
-  const grouped = await openPopup({ activeWindowId: 41, ...closeGroupsWindow([7, -1]) });
-  assert.equal(grouped.byId('btnCloseGroups').disabled, false);
-  assert.equal(grouped.byId('closeGroupsHint').classList.contains('hidden'), true);
-  assert.equal(grouped.byId('btnCloseGroups').getAttribute('aria-describedby'), null);
-});
-
-test('Close all groups asks first with fresh counts; Cancel and Escape send nothing and return focus', async () => {
-  const window = closeGroupsWindow([7, 7, 8, -1]);
-  const popup = await openPopup({ activeWindowId: 41, ...window });
-  const button = popup.byId('btnCloseGroups');
-  // A group made after the popup opened is counted at click time.
-  window.windowTabs.push({ id: 200, windowId: 41, groupId: 9, pinned: false, url: 'https://late.example/' });
-  window.groups.push({ id: 9, windowId: 41 });
-  await button.click();
-  assert.equal(popup.byId('groupActions').classList.contains('hidden'), true);
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), false);
-  assert.equal(popup.byId('closeConfirmText').textContent, 'Close 3 groups and 4 tabs? This cannot be undone.');
-  assert.equal(popup.byId('closeConfirmText').getAttribute('role'), 'alert');
-  assert.equal(globalThis.document.activeElement, popup.byId('btnCloseCancel'));
-  assert.ok(!popup.sent.some(message => message.type === 'CLOSE_ALL_GROUPS'), 'the first click sends nothing');
-
-  await popup.byId('btnCloseCancel').click();
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true);
-  assert.equal(popup.byId('groupActions').classList.contains('hidden'), false);
-  assert.equal(globalThis.document.activeElement, button);
-
-  await button.click();
-  popup.byId('closeConfirm').listeners.keydown.forEach(listener => listener({ key: 'Escape', preventDefault() {}, stopPropagation() {} }));
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true);
-  assert.equal(globalThis.document.activeElement, button);
-  assert.ok(!popup.sent.some(message => message.type === 'CLOSE_ALL_GROUPS'), 'Cancel and Escape send nothing');
-
-  const single = await openPopup({ activeWindowId: 41, ...closeGroupsWindow([7, -1]) });
-  await single.byId('btnCloseGroups').click();
-  assert.equal(single.byId('closeConfirmText').textContent, 'Close 1 group and 1 tab? This cannot be undone.');
-});
-
-test('Close sends one message with the counted window and groups, then reports and refreshes', async () => {
-  const window = closeGroupsWindow([7, 7, 8, -1]);
-  let reply = { success: true, result: { closedGroups: 2, closedTabs: 3 } };
-  const popup = await openPopup({
-    activeWindowId: 41,
-    ...window,
-    reply: message => {
-      if (message.type !== 'CLOSE_ALL_GROUPS') return undefined;
-      // The background closes them; the popup then reads a window without groups.
-      if (reply.success) {
-        window.windowTabs.splice(0, 3);
-        window.groups.splice(0);
-      }
-      return reply;
-    }
-  });
-  await popup.byId('btnCloseGroups').click();
-  await popup.byId('btnCloseConfirm').click();
-  const sent = popup.sent.filter(message => message.type === 'CLOSE_ALL_GROUPS');
-  assert.deepEqual(sent, [{ type: 'CLOSE_ALL_GROUPS', windowId: 41, groupIds: [7, 8] }]);
-  assert.equal(popup.byId('statusMessage').textContent, 'Closed 2 groups and 3 tabs');
-  assert.equal(popup.byId('statusBox').className, 'status-box success');
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true);
-  assert.equal(popup.byId('btnCloseGroups').disabled, true, 'the counts refresh after the close');
-  assert.equal(popup.byId('closeGroupsHint').classList.contains('hidden'), false);
-  assert.equal(popup.byId('tabCountLabel').children.at(-2).textContent, '1', 'the tab count refreshes too');
-
-  reply = { success: false, error: 'Grouping already in progress' };
-  const failing = await openPopup({ activeWindowId: 41, ...closeGroupsWindow([7, -1]), reply: message => (message.type === 'CLOSE_ALL_GROUPS' ? reply : undefined) });
-  await failing.byId('btnCloseGroups').click();
-  await failing.byId('btnCloseConfirm').click();
-  assert.equal(failing.byId('statusMessage').textContent, 'Grouping already in progress');
-  assert.equal(failing.byId('statusBox').className, 'status-box error');
-  assert.equal(failing.byId('btnCloseGroups').disabled, false);
-
-  reply = { success: true, result: { closedGroups: 1, closedTabs: 1 } };
-  const one = await openPopup({ activeWindowId: 41, ...closeGroupsWindow([7, -1]), reply: message => (message.type === 'CLOSE_ALL_GROUPS' ? reply : undefined) });
-  await one.byId('btnCloseGroups').click();
-  await one.byId('btnCloseConfirm').click();
-  assert.equal(one.byId('statusMessage').textContent, 'Closed 1 group and 1 tab');
-});
-
-test('a running cleanup withdraws the Close all groups confirm and keeps the button off until it ends', async () => {
-  const window = closeGroupsWindow([7, 7, -1]);
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  const popup = await openPopup({
-    activeWindowId: 41,
-    ...window,
-    reply: async message => {
-      if (message.type !== 'TRIGGER_GROUPING') return undefined;
-      await gate;
-      return { success: true, groupsCreated: 1, source: 'offline', provider: 'offline', qualityCodes: [] };
-    }
-  });
-  await popup.byId('btnCloseGroups').click();
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), false);
-
-  const cleanup = popup.byId('btnGroupTabs').click();
-  await sleep(5);
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true, 'the counted prompt is withdrawn, its counts may be stale');
-  assert.equal(popup.byId('btnCloseGroups').disabled, true);
-  await popup.byId('btnCloseGroups').click();
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true, 'no new confirm while the cleanup runs');
-
-  release();
-  await cleanup;
-  await sleep(5);
-  assert.equal(popup.byId('btnCloseGroups').disabled, false, 'the button comes back with fresh counts');
-  assert.ok(!popup.sent.some(message => message.type === 'CLOSE_ALL_GROUPS'));
-});
-
-test('Escape does not hide the Close all groups confirm once Close was pressed', async () => {
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  const popup = await openPopup({
-    activeWindowId: 41,
-    ...closeGroupsWindow([7, -1]),
-    reply: async message => {
-      if (message.type !== 'CLOSE_ALL_GROUPS') return undefined;
-      await gate;
-      return { success: true, result: { closedGroups: 1, closedTabs: 1 } };
-    }
-  });
-  await popup.byId('btnCloseGroups').click();
-  const closing = popup.byId('btnCloseConfirm').click();
-  await sleep(5);
-  popup.byId('closeConfirm').listeners.keydown.forEach(listener => listener({ key: 'Escape', preventDefault() {}, stopPropagation() {} }));
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), false, 'the confirm stays until the reply');
-  release();
-  await closing;
-  await sleep(5);
-  assert.equal(popup.byId('closeConfirm').classList.contains('hidden'), true);
-  assert.equal(popup.sent.filter(message => message.type === 'CLOSE_ALL_GROUPS').length, 1);
+test('cleanup and ungroup target the popup window, and missing windows fail closed', async () => {
+  const popup = await openPopup({ activeWindowId: 41, groupingResult: { groupsCreated: 0 } });
+  await popup.byId('btnGroupTabs').click();
+  await popup.byId('btnUngroup').click();
+  assert.equal(popup.sent.find(item => item.type === 'TRIGGER_GROUPING')?.windowId, 41);
+  assert.equal(popup.sent.find(item => item.type === 'UNGROUP_ALL')?.windowId, 41);
+  const missing = await openPopup({ activeWindowId: null });
+  await missing.byId('btnGroupTabs').click();
+  await missing.byId('btnUngroup').click();
+  assert.equal(missing.sent.some(item => item.type === 'TRIGGER_GROUPING' || item.type === 'UNGROUP_ALL'), false);
+  assert.equal(missing.byId('statusMessage').textContent, 'No target window');
 });

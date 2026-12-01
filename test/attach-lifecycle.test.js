@@ -110,7 +110,7 @@ for (const action of ['cleanup', 'apply', 'ungroup']) {
         });
         reply = await setup.message({ type: 'APPLY_PLAN_OFFER', windowId });
       } else {
-        reply = await setup.message({ type: 'UNGROUP_ALL' });
+        reply = await setup.message({ type: 'UNGROUP_ALL', windowId });
       }
       assert.equal(reply.response.success, true);
       assert.equal(reply.settled, true, 'the issued group call settled before the action answered');
