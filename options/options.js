@@ -84,6 +84,8 @@ const btnTestCompatible = document.getElementById('btnTestCompatible');
 // Rules elements
 const rulesTableBody = document.getElementById('rulesTableBody');
 const noRulesMsg = document.getElementById('noRulesMsg');
+const noRuleMatches = document.getElementById('noRuleMatches');
+const btnClearRulesSearch = document.getElementById('btnClearRulesSearch');
 const searchRulesInput = document.getElementById('searchRulesInput');
 const newRulePattern = document.getElementById('newRulePattern');
 const newRuleCategory = document.getElementById('newRuleCategory');
@@ -901,8 +903,24 @@ async function loadRunDiagnostics() {
       : didModelWork ? 'Provider usage not reported' : 'Local or cache result';
   diagLatency.textContent = run.latencyMs ? `${run.latencyMs} ms total` : '—';
   diagQuality.textContent = run.qualityFlags?.length ? run.qualityFlags.join(' · ') : 'Passed';
-  // The class and its fixed detail (an HTTP status at most; never provider wording).
-  diagFallback.textContent = [run.fallbackCode, run.fallbackDetail].filter(Boolean).join(' · ') || 'None';
+  // Older records may contain arbitrary text. Display only known classes and details.
+  const fallbackCodes = new Set(['permission', 'refusal', 'max_tokens', 'timeout', 'quota', 'auth', 'network', 'rejected', 'provider_error']);
+  const fixedDetails = new Set([
+    'Host access for this engine is not allowed in Chrome',
+    'The provider declined this window',
+    'The answer was cut off at its output limit',
+    'Provider timed out',
+    'Provider quota or rate limit reached',
+    'Provider authentication failed',
+    'Provider request could not be sent',
+    'Provider answer could not be used',
+    'Provider request failed'
+  ]);
+  const code = fallbackCodes.has(run.fallbackCode) ? run.fallbackCode : null;
+  const detail = typeof run.fallbackDetail === 'string' &&
+    (/^Provider returned HTTP [1-5]\d{2}$/.test(run.fallbackDetail) || fixedDetails.has(run.fallbackDetail))
+    ? run.fallbackDetail : null;
+  diagFallback.textContent = code ? [code, detail].filter(Boolean).join(' · ') : 'None';
   const inferredOffline = run.strategy === 'site' || ['offline', 'offline-fallback'].includes(run.source);
   // Reuse, upkeep and Apply send no new request.
   const cachedWithoutModelWork = ['exact-cache', 'label-cache', 'stored-plan', 'plan-upkeep', 'plan-offer'].includes(run.source) && !didModelWork;
@@ -1192,7 +1210,7 @@ btnTestCompatible.addEventListener('click', async () => {
  */
 async function loadLearnedRules() {
   cachedRules = await LearningCache.getRules();
-  renderRules(cachedRules);
+  filterRules();
 }
 
 /**
@@ -1201,11 +1219,9 @@ async function loadLearnedRules() {
 function renderRules(rules) {
   rulesTableBody.innerHTML = '';
 
-  if (!rules || rules.length === 0) {
-    noRulesMsg.classList.remove('hidden');
-    return;
-  }
-  noRulesMsg.classList.add('hidden');
+  noRulesMsg.classList.toggle('hidden', cachedRules.length !== 0);
+  noRuleMatches.classList.toggle('hidden', cachedRules.length === 0 || rules.length !== 0);
+  if (rules.length === 0) return;
 
   rules.forEach(rule => {
     const tr = document.createElement('tr');
@@ -1271,12 +1287,18 @@ function getChromeColorHex(color) {
 }
 
 // Search / Filter rules
-searchRulesInput.addEventListener('input', (e) => {
-  const q = e.target.value.toLowerCase();
-  const filtered = cachedRules.filter(r =>
-    r.pattern.toLowerCase().includes(q) || r.category.toLowerCase().includes(q)
-  );
-  renderRules(filtered);
+function filterRules() {
+  const query = searchRulesInput.value.toLowerCase();
+  renderRules(cachedRules.filter(rule =>
+    rule.pattern.toLowerCase().includes(query) || rule.category.toLowerCase().includes(query)
+  ));
+}
+
+searchRulesInput.addEventListener('input', filterRules);
+btnClearRulesSearch.addEventListener('click', () => {
+  searchRulesInput.value = '';
+  filterRules();
+  searchRulesInput.focus();
 });
 
 /**
@@ -1584,6 +1606,11 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
  * without switching to it until a key is saved.
  */
 async function openEngineSection() {
+  if (location.hash === '#rules') {
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+    activateSettingsTab(document.getElementById('nav-learning'));
+    return;
+  }
   if (location.hash !== '#engine') return;
   history.replaceState(null, '', `${location.pathname}${location.search}`);
   activateSettingsTab(document.getElementById('nav-providers'));

@@ -49,12 +49,13 @@ class FakeElement {
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   toggleAttribute(name, force) { if (force) this.setAttribute(name, ''); else this.attributes.delete(name); }
   append(...nodes) { this.children.push(...nodes); }
+  appendChild(node) { this.children.push(node); return node; }
   addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
   async fire(type) {
     await Promise.all((this.listeners[type] || []).map(listener => listener({ target: this, preventDefault() {} })));
     await flush();
   }
-  focus() {}
+  focus() { this.focused = true; }
   scrollIntoView() {}
   descendants() { return this.children.flatMap(child => child instanceof FakeElement ? [child, ...child.descendants()] : []); }
   matches(selector) {
@@ -89,12 +90,14 @@ async function openOptions({
   sync = { provider: 'openai' }, run = null, usage = {},
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
-  permissions = undefined
+  permissions = undefined, rules = [], initialHash = ''
 } = {}) {
   const root = parseOptions();
   const local = { ...storedLocal, ...(run ? { foldnex_last_run: run } : {}) };
   const storageListeners = [];
   const documentListeners = {};
+  const windowListeners = {};
+  const location = { hash: initialHash, pathname: '/options/options.html', search: '' };
   const requests = [];
   const catalogRequests = [];
   let settingsReads = 0;
@@ -144,7 +147,7 @@ async function openOptions({
       if (catalogError) throw new Error(catalogError);
       return models;
     },
-    LearningCache: { getRules: async () => [], STORAGE_KEY: 'rules' },
+    LearningCache: { getRules: async () => rules, STORAGE_KEY: 'rules' },
     ExactResultCache: { clear: async () => {} },
     chrome: {
       storage: { sync: syncArea, local: makeArea(local, 'local'), onChanged: { addListener: listener => storageListeners.push(listener) } },
@@ -156,10 +159,16 @@ async function openOptions({
       querySelectorAll: selector => root.querySelectorAll(selector),
       querySelector: selector => root.querySelector(selector),
       createElement: tag => new FakeElement(tag),
+      createTextNode: text => ({ textContent: text }),
       addEventListener(type, listener) { (documentListeners[type] ||= []).push(listener); }
     },
-    window: { matchMedia: () => ({ matches: true }), addEventListener() {}, scrollTo() {} },
-    location: { hash: '' },
+    window: {
+      matchMedia: () => ({ matches: true }),
+      addEventListener(type, listener) { (windowListeners[type] ||= []).push(listener); },
+      scrollTo() {}
+    },
+    location,
+    history: { replaceState() { location.hash = ''; } },
     requestAnimationFrame: callback => callback(),
     setTimeout: () => 0,
     clearTimeout() {},
@@ -174,6 +183,13 @@ async function openOptions({
   return {
     root, sync, local, requests, catalogRequests,
     byId: id => context.document.getElementById(id),
+    async navigateHash(hash) {
+      if (location.hash === hash) return;
+      location.hash = hash;
+      for (const listener of windowListeners.hashchange || []) listener();
+      await flush();
+      await flush();
+    },
     async updateRun(value) { local.foldnex_last_run = value; await emitStorage('foldnex_last_run', value, 'local'); },
     async updateUsage(value) { summary = value; await emitStorage(PROVIDER_USAGE_KEY, value, 'local'); },
     async selectProvider(provider) {
@@ -684,4 +700,68 @@ test('diagnostics show the fallback class with its fixed detail: the HTTP status
   assert.equal(options.byId('diagFallback').textContent, 'network · Provider request could not be sent');
   await options.updateRun({ ...run, source: 'cloud-plan', fallbackCode: null, fallbackDetail: null });
   assert.equal(options.byId('diagFallback').textContent, 'None');
+});
+
+test('rule search distinguishes no rules from no matches and restores focus when cleared', async () => {
+  const empty = await openOptions();
+  assert.equal(empty.byId('noRulesMsg').classList.contains('hidden'), false);
+  const options = await openOptions({ rules: [{ pattern: 'example.com', category: 'Work', color: 'blue' }] });
+  assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), true);
+  const search = options.byId('searchRulesInput');
+  search.value = 'no match';
+  await search.fire('input');
+  assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), true);
+  assert.equal(options.byId('noRuleMatches').classList.contains('hidden'), false);
+  await options.byId('btnClearRulesSearch').fire('click');
+  assert.equal(search.value, '');
+  assert.equal(search.focused, true);
+  assert.equal(options.byId('noRuleMatches').classList.contains('hidden'), true);
+  assert.equal(options.byId('rulesTableBody').children.length, 1);
+});
+
+test('run diagnostics reject unrecognised stored fallback text', async () => {
+  const options = await openOptions({ run: { fallbackCode: 'provider_error', fallbackDetail: 'private vendor text' } });
+  assert.doesNotMatch(options.byId('diagFallback').textContent, /private vendor text/);
+});
+
+test('Rules deep link selects the Rules and memory section', async () => {
+  const options = await openOptions({ initialHash: '#rules' });
+  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
+  assert.equal(options.byId('tab-learning').classList.contains('active'), true);
+  assert.equal(options.byId('nav-providers').getAttribute('aria-selected'), 'false');
+});
+
+test('clearing run history removes the latest and retained runs but leaves provider usage', async () => {
+  const options = await openOptions({
+    run: { source: 'offline', strategy: 'task' },
+    storedLocal: {
+      foldnex_run_history_v1: [{ source: 'offline' }],
+      foldnex_provider_usage_v1: { calls: 2 }
+    }
+  });
+  await options.byId('btnClearDiagnostics').fire('click');
+  assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false);
+  assert.equal(Object.hasOwn(options.local, 'foldnex_run_history_v1'), false);
+  assert.equal(options.local.foldnex_provider_usage_v1.calls, 2);
+  assert.equal(options.byId('diagEngine').textContent, 'No run recorded');
+});
+
+test('links route a Settings tab that is already open, including repeat visits', async () => {
+  const options = await openOptions();
+  await options.byId('nav-behavior').fire('click');
+  assert.equal(options.byId('nav-behavior').getAttribute('aria-selected'), 'true');
+
+  await options.navigateHash('#rules');
+  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
+  assert.equal(options.byId('tab-learning').classList.contains('active'), true);
+
+  await options.navigateHash('#engine');
+  assert.equal(options.byId('nav-providers').getAttribute('aria-selected'), 'true');
+  assert.equal(options.byId('tab-providers').classList.contains('active'), true);
+
+  await options.navigateHash('#rules');
+  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
+  await options.byId('nav-behavior').fire('click');
+  await options.navigateHash('#rules');
+  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
 });

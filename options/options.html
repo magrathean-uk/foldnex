@@ -299,6 +299,7 @@
             </table>
           </div>
           <div id="noRulesMsg" class="empty-state hidden">No custom URL rules yet. Foldnex still remembers unchanged windows and scoped group renames.</div>
+          <div id="noRuleMatches" class="empty-state hidden" aria-live="polite">No rules match this filter. <button id="btnClearRulesSearch" class="secondary-btn small-btn" type="button">Clear filter</button></div>
 
           <div class="group-footer danger-zone">
             <p>Clearing removes every rule and the grouping memory kept on this device.</p>
@@ -393,7 +394,7 @@
         <section class="group diagnostics-group" aria-labelledby="lastCleanupTitle">
           <div class="group-head">
             <h3 id="lastCleanupTitle">Last cleanup</h3>
-            <p class="group-help">Recent run details. Titles, URLs, prompts and provider responses are not stored here, but group names can contain words from them.</p>
+            <p class="group-help">The latest non-private cleanup on this device. Current records omit titles, URLs, prompts, provider responses and group names.</p>
           </div>
           <dl class="diagnostics-grid" aria-live="polite">
             <div><dt>Engine</dt><dd id="diagEngine">No run recorded</dd></div>
@@ -407,7 +408,7 @@
             <div><dt>Reasoning tokens</dt><dd id="diagReasoningTokens">—</dd></div>
           </dl>
           <div class="group-footer danger-zone diagnostics-actions">
-            <p>Clears the last cleanup and the run history.</p>
+            <p>Clears the latest cleanup and up to 20 retained non-private run records on this device.</p>
             <button id="btnClearDiagnostics" class="danger-btn small-btn" type="button">Clear run history</button>
           </div>
         </section>

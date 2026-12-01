@@ -211,7 +211,7 @@ function renderConfiguredProvider(config, lastRun, provider, model) {
     permission: ['warning', 'Last run: access needed', 'Last cleanup ran locally because Chrome has not allowed access to this engine. Allow it in Settings.'],
     refusal: ['warning', 'Last run: declined', 'Last cleanup ran offline because the provider declined this window. Try again or choose another model.'],
     max_tokens: ['warning', 'Last run: cut off', 'Last cleanup ran offline because the answer was cut off at its output limit. Try again or choose another model.'],
-    rejected: ['danger', 'Last run: rejected', 'Last cleanup ran offline because the provider rejected the request. Settings > Diagnostics shows the HTTP status.'],
+    rejected: ['danger', 'Last run: rejected', 'Last cleanup ran offline because the provider rejected the request. Settings > Behaviour > Last cleanup shows the HTTP status.'],
     network: ['warning', 'Last run: unreachable', 'Last cleanup ran offline because the provider could not be reached. Check the network connection and try again.'],
     provider_error: ['danger', 'Last run: failed', 'Last cleanup ran offline because the provider request failed. Check the connection in Settings.']
   };
@@ -424,9 +424,9 @@ async function refreshSetupCard() {
   setupCard.classList.remove('hidden');
 }
 
-/** Open Settings at the engine section, reusing an open Settings tab. */
-async function openEngineSettings() {
-  const url = chrome.runtime.getURL('options/options.html#engine');
+/** Open a Settings section, reusing an open Settings tab. */
+async function openSettingsSection(section) {
+  const url = chrome.runtime.getURL(`options/options.html#${section}`);
   try {
     const [existing] = await chrome.tabs.query({ url: chrome.runtime.getURL('options/options.html') });
     if (existing?.id !== undefined) {
@@ -477,7 +477,7 @@ async function chooseCloudSetup() {
       // not granted it and the gesture is spent: Settings asks from a new click.
       loadedSettings = secrets;
       finishSetup(`${PROVIDER_CATALOG[keyed].name} selected with your saved key. Allow its access in Settings; until then cleanups run locally.`);
-      await openEngineSettings();
+      await openSettingsSection('engine');
       return;
     }
     finishSetup(keyed !== guess || await access
@@ -487,7 +487,7 @@ async function chooseCloudSetup() {
   }
   await saveEngineChoice({ setupChoice: 'cloud' });
   finishSetup('Add an API key in Settings to finish.');
-  await openEngineSettings();
+  await openSettingsSection('engine');
 }
 
 async function chooseSetup(choice) {
@@ -603,9 +603,10 @@ btnGroupTabs.addEventListener('click', async () => {
     const unplacedNote = unplaced > 0
       ? ` ${unplaced === 1 ? '1 tab' : `${unplaced} tabs`} left ungrouped.`
       : '';
+    const groupCount = `${res.groupsCreated} ${res.groupsCreated === 1 ? 'group' : 'groups'}`;
     if (res.planReviewOnly) {
       // A valid answer, not a provider failure: the model filed everything under Review Later.
-      showStatus(`No usable task group survived validation, only Review Later. Created ${res.groupsCreated} groups locally.${duplicateSummary}`, 'warning');
+      showStatus(`No usable task group survived validation, only Review Later. Created ${groupCount} locally.${duplicateSummary}`, 'warning');
     } else if (res.fallbackUsed) {
       // The fixed detail carries at most an HTTP status (never provider wording).
       const httpStatus = /^Provider returned HTTP (\d{3})$/.exec(String(res.fallbackReason || ''))?.[1];
@@ -627,7 +628,7 @@ btnGroupTabs.addEventListener('click', async () => {
       } else if (res.fallbackCode === 'network') {
         reasonSnippet = 'could not reach the provider';
       }
-      showStatus(`Created ${res.groupsCreated} groups offline (${reasonSnippet}).${duplicateSummary}`, 'warning');
+      showStatus(`Created ${groupCount} offline (${reasonSnippet}).${duplicateSummary}`, 'warning');
     } else {
       const notes = unplacedNote
         + (res.planPending ? ' The model is still answering; its grouping will be offered here.' : '');
@@ -635,7 +636,7 @@ btnGroupTabs.addEventListener('click', async () => {
       // 'oversized' alone is a diagnostic, not something to review.
       const review = (res.qualityCodes || []).some(code => REVIEW_CODES.has(code));
       showStatus(
-        `Created ${res.groupsCreated} groups${review ? '; review recommended' : ''}.${duplicateSummary}${notes}`,
+        `Created ${groupCount}${review ? '; review recommended' : ''}.${duplicateSummary}${notes}`,
         review ? 'warning' : 'success'
       );
     }
@@ -749,7 +750,7 @@ toggleOneClickMode.addEventListener('change', async (e) => {
 btnOptions.addEventListener('click', () => chrome.runtime.openOptionsPage());
 linkManageRules.addEventListener('click', (e) => {
   e.preventDefault();
-  chrome.runtime.openOptionsPage();
+  openSettingsSection('rules').catch(() => chrome.runtime.openOptionsPage());
 });
 
 // Reactive Storage Synchronization across windows/popups

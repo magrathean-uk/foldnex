@@ -755,7 +755,7 @@ test('N3: a stale snapshot that newly resolves to Anthropic does not send the us
 });
 
 test('a refusal or a cut-off answer in the last run gets its own plain explanation', async () => {
-  for (const [code, pattern] of [['refusal', /declined this window/], ['max_tokens', /cut off/], ['rejected', /rejected the request\. Settings > Diagnostics shows the HTTP status/], ['network', /could not be reached/]]) {
+  for (const [code, pattern] of [['refusal', /declined this window/], ['max_tokens', /cut off/], ['rejected', /rejected the request\. Settings > Behaviour > Last cleanup shows the HTTP status/], ['network', /could not be reached/]]) {
     const popup = await openPopup({
       sync: { provider: 'anthropic', setupChoice: 'cloud' },
       local: {
@@ -780,4 +780,22 @@ test('cleanup and ungroup target the popup window, and missing windows fail clos
   await missing.byId('btnUngroup').click();
   assert.equal(missing.sent.some(item => item.type === 'TRIGGER_GROUPING' || item.type === 'UNGROUP_ALL'), false);
   assert.equal(missing.byId('statusMessage').textContent, 'No target window');
+});
+
+test('one created group uses singular in each cleanup outcome', async () => {
+  for (const result of [
+    { groupsCreated: 1 },
+    { groupsCreated: 1, fallbackUsed: true, fallbackCode: 'timeout' },
+    { groupsCreated: 1, planReviewOnly: true }
+  ]) {
+    const popup = await openPopup({ activeWindowId: 41, groupingResult: result });
+    await popup.byId('btnGroupTabs').click();
+    assert.match(popup.byId('statusMessage').textContent, /Created 1 group(?:[ .;(])/);
+  }
+});
+
+test('Manage rules opens the Rules section', async () => {
+  const popup = await openPopup({ activeWindowId: 41 });
+  await popup.byId('linkManageRules').click();
+  assert.ok(popup.opened.some(url => url.endsWith('options/options.html#rules')));
 });
