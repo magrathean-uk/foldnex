@@ -311,6 +311,13 @@ test('matching cloud authentication failure is historical, actionable, and never
   assert.match(popup.byId('engineHint').textContent, /Check the API key in Settings/);
   assert.ok(!allText(popup.root).includes('synthetic-secret'));
 
+  await chrome.storage.local.set({ foldnex_last_run: {
+    provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'auth',
+    fallbackDetail: 'Provider returned HTTP 401'
+  } });
+  await sleep(20);
+  assert.match(popup.byId('engineHint').textContent, /HTTP 401\. See Settings > Behaviour > Last cleanup/);
+
   await chrome.storage.sync.set({ openaiModel: 'another-model' });
   await sleep(20);
   assert.equal(popup.byId('engineBadge').textContent, 'OpenAI configured');
@@ -655,6 +662,8 @@ test('Anthropic without its host permission: the popup says access must be allow
 
   // A rejected request and an unreachable provider each say what happened.
   for (const [code, detail, words] of [
+    ['auth', 'Provider returned HTTP 401', /offline \(API key missing or rejected, HTTP 401\)\.$/],
+    ['quota', 'Provider returned HTTP 429', /offline \(AI quota exceeded, HTTP 429\)\.$/],
     ['rejected', 'Provider returned HTTP 400', /offline \(the provider rejected the request, HTTP 400\)\.$/],
     ['rejected', 'Provider returned HTTP 404', /offline \(the provider rejected the request, HTTP 404\)\.$/],
     ['network', 'Provider request could not be sent', /offline \(could not reach the provider\)\.$/],

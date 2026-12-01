@@ -202,6 +202,10 @@ function renderProviderSelect() {
   providerSelect.append(advanced, legacy);
 }
 
+function fallbackHttpStatus(detail) {
+  if (typeof detail === 'string') return /^Provider returned HTTP ([1-5]\d{2})$/.exec(detail)?.[1];
+}
+
 // A saved credential means configured, not authenticated. Only show a past
 // failure for the selected provider/model; never echo provider error bodies.
 function renderConfiguredProvider(config, lastRun, provider, model) {
@@ -225,6 +229,10 @@ function renderConfiguredProvider(config, lastRun, provider, model) {
   engineBadge.className = `badge ${failure[0]}`;
   engineBadge.textContent = failure[1];
   engineHint.textContent += ` ${failure[2]}`;
+  const httpStatus = fallbackHttpStatus(lastRun.fallbackDetail ?? lastRun.fallbackReason);
+  if (httpStatus) {
+    engineHint.textContent += ` HTTP ${httpStatus}.${lastRun.fallbackCode === 'rejected' ? '' : ' See Settings > Behaviour > Last cleanup.'}`;
+  }
 }
 
 // The settings the status last showed: the setup click asks Chrome for host
@@ -616,8 +624,8 @@ btnGroupTabs.addEventListener('click', async () => {
       showStatus(`No usable task group survived validation, only Review Later. Created ${groupCount} locally.${duplicateSummary}`, 'warning');
     } else if (res.fallbackUsed) {
       // The fixed detail carries at most an HTTP status (never provider wording).
-      const httpStatus = /^Provider returned HTTP (\d{3})$/.exec(String(res.fallbackReason || ''))?.[1];
-      let reasonSnippet = httpStatus ? `AI unavailable, HTTP ${httpStatus}` : 'AI unavailable';
+      const httpStatus = fallbackHttpStatus(res.fallbackReason);
+      let reasonSnippet = 'AI unavailable';
       if (res.fallbackCode === 'quota') {
         reasonSnippet = 'AI quota exceeded';
       } else if (res.fallbackCode === 'auth') {
@@ -631,11 +639,12 @@ btnGroupTabs.addEventListener('click', async () => {
       } else if (res.fallbackCode === 'max_tokens') {
         reasonSnippet = 'the answer was cut off';
       } else if (res.fallbackCode === 'rejected') {
-        reasonSnippet = `the provider rejected the request${httpStatus ? `, HTTP ${httpStatus}` : ''}`;
+        reasonSnippet = 'the provider rejected the request';
       } else if (res.fallbackCode === 'network') {
         reasonSnippet = 'could not reach the provider';
       }
-      showStatus(`Created ${groupCount} offline (${reasonSnippet}).${duplicateSummary}`, 'warning');
+      const statusDetail = httpStatus ? `, HTTP ${httpStatus}` : '';
+      showStatus(`Created ${groupCount} offline (${reasonSnippet}${statusDetail}).${duplicateSummary}`, 'warning');
     } else {
       const notes = unplacedNote
         + (res.planPending ? ' The model is still answering; its grouping will be offered here.' : '');
