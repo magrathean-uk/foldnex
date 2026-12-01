@@ -6,7 +6,7 @@ Foldnex removes conservative duplicate pages and organises the remaining tabs in
 
 1. Open Foldnex from Chrome's toolbar.
 2. In the setup card choose **Offline smart mode** to group on this computer, or **Cloud AI** to use a provider with your own API key.
-3. Select **Clean up and group**.
+3. Select **Tidy tabs**.
 4. Use **Rules and settings** to change engines, add rules or inspect the cleanup report.
 
 A new install starts on Offline smart mode with **By task**. The setup card stays until you answer it, but never blocks a cleanup.
@@ -102,7 +102,7 @@ In **Behaviour**, **Run from toolbar** runs cleanup directly when you click Fold
 
 | Action | Windows/Linux | macOS |
 | --- | --- | --- |
-| Clean up and group | Alt+G | Command+Shift+G |
+| Tidy tabs | Alt+G | Command+Shift+G |
 | Ungroup current window | Alt+U | Command+Shift+U |
 
 These are suggested shortcuts and work while Chrome is focused. Check or change the current assignments at `chrome://extensions/shortcuts`.
@@ -120,7 +120,7 @@ Private (Incognito) windows send nothing, whatever engine is selected: By task u
 ## Troubleshooting
 
 - **Cloud fallback** appears under **Rules and settings → Behaviour → Last cleanup**. Check the engine, fallback reason and HTTP status if one is shown. For a support report, share the Foldnex version, engine, fixed status and whether grouping fell back to Offline. Use synthetic tabs for an example.
-- **Refresh models** fetches the provider's catalogue. **Test connection** sends two made-up tabs to check the selected model and credential. **Clean up and group** can send eligible tabs from the current regular window when a configured provider is selected in By task. If Anthropic rejects the thinking or effort setting with HTTP 400, Foldnex repeats that request once with the setting omitted.
+- **Refresh models** fetches the provider's catalogue. **Test connection** sends two made-up tabs to check the selected model and credential. **Tidy tabs** can send eligible tabs from the current regular window when a configured provider is selected in By task. If Anthropic rejects the thinking or effort setting with HTTP 400, Foldnex repeats that request once with the setting omitted.
 - **The popup offers a late grouping:** the model answered after the cleanup. Select **Apply** to use it, or ignore it. If you changed the window meanwhile, run a cleanup again.
 - **Nothing was sent after new tabs:** at most 10% of the tabs were new or changed since the last model plan, so Foldnex added them locally. Add more tabs, or clear rules to start fresh, to get a new plan.
 - **Tab remains outside a group:** pinned and internal tabs are excluded; when the group slots are used up or Chrome refuses a placement, some tabs stay ungrouped; Auto-group leaves a tab alone when no group matches.

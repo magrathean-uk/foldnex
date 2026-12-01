@@ -28,7 +28,7 @@ Foldnex is a practical tab-organisation utility, not an AI showcase. It combines
 
 ## First-run setup
 
-- On install the service worker saves Offline smart mode and By task when no engine is saved. The popup shows a setup card until `setupChoice` (`cloud` or `offline`) is saved in sync storage. With **Run from toolbar** on, the toolbar icon keeps opening the popup until it is saved. The card never blocks **Clean up and group**.
+- On install the service worker saves Offline smart mode and By task when no engine is saved. The popup shows setup choices until `setupChoice` (`cloud` or `offline`) is saved in sync storage. With **Run from toolbar** on, the toolbar icon keeps opening the popup until a choice is saved. **Tidy tabs** is available before setup.
 - **Cloud AI** (badge "Recommended") selects the first cloud engine with a saved credential: the current engine, then OpenAI, then the rest in catalog order. It checks only that a credential exists in local storage and never shows it. When the engine it selects is Anthropic, the click also asks Chrome for Anthropic's host. Without one it saves only `setupChoice` and opens Settings at `#engine`; the saved engine stays in use until a key is saved for the previewed engine. Its copy says page titles and a short site hint are sent to the provider.
 - **Offline smart mode** selects the local engine.
 - When Ollama is the saved engine, **Keep Ollama** leaves it and saves `offline` for a loopback address, otherwise `cloud`. For a non-loopback address its copy says titles and a short site hint are sent to that server.

@@ -15,21 +15,25 @@ Foldnex is a Manifest V3 Chrome extension that removes conservative exact duplic
 
 Start with the [user guide](docs/user-guide.md) for setup, engine choices, rules, memory controls, and troubleshooting. The [changelog](CHANGELOG.md) records source versions. The Chrome Web Store delivers version 2.0.0 as of 1 December 2026. The extension is free; optional cloud providers may charge for API use.
 
-## What's new in 2.3
+## Source release history
+
+The [2.4.1 changelog](CHANGELOG.md#241) describes the current corrective release and the held 2.4.0 build.
+
+### What's new in 2.3
 
 - **A calmer, clearer interface.** The popup puts the tab count and the cleanup button first, with results right under it. Settings is organised into titled groups, the engine chooser separates local engines from cloud providers, and clearing actions sit apart.
 - **Dark theme.** The popup and Settings follow Chrome's light or dark appearance.
 
 Behaviour, permissions and what is sent to providers are unchanged.
 
-## What's new in 2.2
+### What's new in 2.2
 
 - **Anthropic · Claude engine.** Plans a window in one request to Anthropic's Messages API (`https://api.anthropic.com/v1`, fixed), like the other cloud engines. The default model is `claude-opus-5-5` at low effort; the model list comes from Anthropic's Models API.
 - **Optional host access.** `api.anthropic.com` is an optional host permission, not an install-time one: Chrome asks for it when you choose or save Anthropic, or run its Test connection, in Settings, in the popup's engine list or in the setup card. Until it is allowed, cleanups with Anthropic run locally, send nothing and say so.
 
 On the twelve evaluation windows the shipped request scored 0.88 (all tabs) in 3.28 s median and 3.58 s p90 over 24 requests (windows of 69 to 200 tabs had a p90 of 5.77 s) for about 2.2 US cents per window ([results](eval/results/provider/phase1-engines/report.md)).
 
-## What's new in 2.1
+### What's new in 2.1
 
 - **At most one request per window.** With a cloud engine or Ollama, a cleanup sends at most one request for the window and the model returns named groups. The one exception is Anthropic: if it rejects the thinking or effort setting with HTTP 400, Foldnex repeats the same request once without that setting. Foldnex checks and repairs the answer locally and applies it. The 2.0 per-tab labels, their batches, naming and consolidation requests are gone.
 - **A local engine for everything else.** Offline smart mode and a failed or late request use a local engine that clusters tab titles and address words with a small word table built into the extension (potion-base-4M, MIT). It sends nothing.
@@ -96,7 +100,7 @@ The manifest declares Chrome 120 as the minimum Chrome version. Store listing an
 ## Use Foldnex
 
 - The first time you open the popup a setup card asks how Foldnex should sort your tabs: **Cloud AI** or **Offline smart mode**, or **Keep Ollama** when Ollama is already your engine. **Cloud AI** uses an engine you already saved a key for, or opens Settings so you can add one; your current engine stays in use until you save it. The card never blocks a cleanup.
-- Open the popup and choose **Clean up and group**, or use the suggested shortcut `Alt+G` (Windows, Linux) or `Command+Shift+G` (macOS) while Chrome is focused. `Alt+U` or `Command+Shift+U` ungroups the current window. Check current assignments at `chrome://extensions/shortcuts`.
+- Open the popup and choose **Tidy tabs**, or use the suggested shortcut `Alt+G` (Windows, Linux) or `Command+Shift+G` (macOS) while Chrome is focused. `Alt+U` or `Command+Shift+U` ungroups the current window. Check current assignments at `chrome://extensions/shortcuts`.
 - Choose **By task** or **By site category**.
 - In Behaviour settings, enable direct toolbar execution, **Auto-group new tabs**, or collapsed groups.
 
