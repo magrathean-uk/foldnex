@@ -37,10 +37,10 @@ Product links use `https://magrathean.uk/solutions/foldnex/` (and `/privacy/`, `
 
 The repository is public, so the passover, decisions log and run ledger live in `~/dev/records/foldnex/` (PASSOVER.md, DECISIONS.md, runs.tsv). Release tags are annotated `vX.Y.Z`; push only those to origin. No GitHub Releases.
 
-## Production autopilot
+## Chrome Web Store release
 
-Authority is limited to the verified Foldnex 2.4.1 archive for the existing Chrome Web Store item `iidmcfmbpmklepkklmjiaknjjjjajfjf`. The release decision and exact archive are in `~/dev/records/foldnex/release/2.4.1/`.
+G submits the verified Foldnex 2.4.1 archive to the existing Chrome Web Store item `iidmcfmbpmklepkklmjiaknjjjjajfjf`. The lead prepares and verifies the archive, artwork, versioned policy and receipt under `~/dev/records/foldnex/release/2.4.1/`.
 
-- Deploy. Check the archived digest with `shasum -a 256 -c foldnex-2.4.1.zip.sha256` and use the existing item only. Read the signed-in dashboard, including its Package and Status pages, before any write. Preserve unrelated drafts or submissions. With a linked service account, use `GET :fetchStatus`, `POST :upload`, then `POST :publish` with `DEFAULT_PUBLISH`, `skipReview: false` and `blockOnWarnings: true`. The signed-in dashboard is the fallback. Select publication on Google approval. See [commands and dashboard steps](docs/development/chromewebstore.md).
-- Readback. Record upload and review state separately. After publication, verify the signed-in status, anonymous UK listing and Google-served CRX version. Record the exact CRX digest and verify the linked policy. An asynchronous review gets one resume action in the passover.
-- Recovery. Confirm the item's revision and preserve unrelated drafts. Cancel this candidate's active bad submission with `POST :cancelSubmission` or **Cancel review** in the dashboard. After publication use the documented Store rollback only after checking the previous published runtime, storage compatibility and pending revisions. Retail 2.0.0 has known private-window behaviour, so a higher-version correction is preferred if rollback would reintroduce it.
+- Before submission, check the archived digest with `shasum -a 256 -c foldnex-2.4.1.zip.sha256`. The publisher uses the existing item and checks Package and Status for unrelated work. Use mandatory Google review. See [publisher and recovery steps](docs/development/chromewebstore.md).
+- After publication, check the anonymous UK listing, linked policy and manifest version in the Google-served CRX. Record the ZIP and CRX digests separately.
+- Recovery uses the existing item. Confirm the revision and preserve unrelated drafts. The publisher can cancel a bad active submission through the dashboard or `POST :cancelSubmission`. A live rollback needs the previous published runtime and storage checked first. Prefer a higher-version correction if rollback would restore 2.0.0's private-window behaviour.
