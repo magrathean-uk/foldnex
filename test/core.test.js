@@ -1337,14 +1337,14 @@ test('the store package lists every statically imported source file', async () =
   for (const file of seen) assert.ok(packaged.has(file), `${file} is imported but not packaged`);
 });
 
-test('the setup card and unload setting offer exactly the stored preference values', async () => {
+test('setup offers Offline first and the preferences retain their stored values', async () => {
   const root = new URL('../', import.meta.url);
   const popup = await readFile(new URL('popup.html', root), 'utf8');
   const options = await readFile(new URL('options/options.html', root), 'utf8');
 
   // setupChoice is 'cloud' | 'offline'; 'keep' saves one of those for Ollama.
   const choices = [...popup.matchAll(/<button type="button"[^>]*class="setup-choice[^"]*"[^>]*data-choice="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(choices, ['cloud', 'offline', 'keep']);
+  assert.deepEqual(choices, ['offline', 'cloud', 'keep']);
 
   const select = options.match(/<select id="prefModelUnloadAfter"[\s\S]*?<\/select>/)?.[0] || '';
   const values = [...select.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)];
