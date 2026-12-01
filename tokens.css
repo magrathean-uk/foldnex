@@ -213,5 +213,6 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   .slider::before { background: ButtonText; }
   .switch input:checked + .slider { background: Highlight; }
   .switch input:checked + .slider::before { background: HighlightText; }
-  .strategy-choice input:checked + span { outline: 1px solid Highlight; }
+  .strategy-choice input:checked + span { border-color: Highlight; }
+  .strategy-choice input:focus-visible + span { outline: var(--focus-width) solid CanvasText; outline-offset: var(--focus-offset); }
 }

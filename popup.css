@@ -16,7 +16,7 @@ body { width: var(--popup-width); font-size: var(--fs-body); line-height: var(--
 .action-note { margin: 0; color: var(--text-2); }
 .primary-btn, .link-btn { min-height: var(--target); padding: var(--space-2) var(--space-4); border: 1px solid transparent; font-weight: var(--weight-semibold); cursor: pointer; }
 .primary-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--on-accent); background: var(--accent); }
-.primary-btn:hover { opacity: .8; }
+.primary-btn:hover:not(:disabled) { text-decoration: underline; }
 .primary-btn:disabled, .link-btn:disabled { cursor: default; opacity: .6; }
 .link-btn { color: var(--text); background: transparent; }
 .link-btn:hover:not(:disabled) { background: var(--tint-hover); border-radius: var(--radius-hover); }
