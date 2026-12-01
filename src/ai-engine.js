@@ -27,6 +27,9 @@ export const ANTHROPIC_API_VERSION = '2026-10-21';
 /** Catalog modes that send tab titles to a cloud provider; the one list every page uses. */
 export const CLOUD_PROVIDER_MODES = Object.freeze(['gemini', 'compatible', 'anthropic']);
 
+// Kept available for existing configurations and deliberately chosen setups.
+export const LEGACY_PROVIDERS = Object.freeze(['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+
 export const PROVIDER_CATALOG = Object.freeze({
   offline: {
     name: 'Offline smart mode',
@@ -64,7 +67,7 @@ export const PROVIDER_CATALOG = Object.freeze({
   },
   groq: {
     name: 'Groq',
-    description: 'Fast, high-accuracy structured grouping',
+    description: 'Groq API',
     mode: 'compatible',
     baseUrl: 'https://api.groq.com/openai/v1',
     defaultModel: 'qwen/qwen3.8-27b'
@@ -93,7 +96,7 @@ export const PROVIDER_CATALOG = Object.freeze({
   },
   ollama: {
     name: 'Ollama',
-    description: 'Local OpenAI-compatible server',
+    description: 'OpenAI-compatible server',
     mode: 'compatible',
     local: true,
     baseUrl: 'http://localhost:11434/v1',

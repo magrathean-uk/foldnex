@@ -7,6 +7,8 @@ import {
   CHROME_GROUP_COLORS,
   DEFAULT_PROVIDER,
   PROVIDER_CATALOG,
+  LEGACY_PROVIDERS,
+  isLoopbackUrl,
   getEffectiveReasoningEffort,
   getReasoningEffortOptions,
   isOpenAIResponsesOnlyModel,
@@ -197,15 +199,16 @@ navItems.forEach((item, index) => {
   });
 });
 
-// The chooser has three labelled sections in catalogue order (Offline smart mode,
-// cloud providers, Ollama) so one radio group keeps the arrow-key order of 2.2.0.
+// The native disclosure keeps existing providers reachable in the same radio group.
 const PROVIDER_GROUPS = [
   { id: 'providerGroupLocal', title: 'On this device', section: 'device' },
-  { id: 'providerGroupCloud', title: 'Cloud providers', section: 'cloud' },
-  { id: 'providerGroupServer', title: 'Your own server', section: 'server' }
+  { id: 'providerGroupCloud', title: 'Advanced cloud providers', section: 'cloud' },
+  { id: 'providerGroupServer', title: 'Advanced · your own server', section: 'server' },
+  { id: 'providerGroupLegacy', title: 'Legacy engines', section: 'legacy' }
 ];
 
-function providerSection(provider) {
+function providerSection(id, provider) {
+  if (LEGACY_PROVIDERS.includes(id)) return 'legacy';
   if (provider.mode === 'local') return 'device';
   return provider.local ? 'server' : 'cloud';
 }
@@ -213,11 +216,13 @@ function providerSection(provider) {
 function renderProviderList() {
   providerList.textContent = '';
   for (const group of PROVIDER_GROUPS) {
-    const section = document.createElement('div');
+    const legacy = group.section === 'legacy';
+    const section = document.createElement(legacy ? 'details' : 'div');
     section.className = 'provider-group';
-    section.setAttribute('role', 'group');
+    if (legacy) section.id = 'providerLegacy';
+    else section.setAttribute('role', 'group');
     section.setAttribute('aria-labelledby', group.id);
-    const heading = document.createElement('span');
+    const heading = document.createElement(legacy ? 'summary' : 'span');
     heading.className = 'provider-group-title';
     heading.id = group.id;
     heading.textContent = group.title;
@@ -225,7 +230,7 @@ function renderProviderList() {
     rows.className = 'provider-group-rows';
 
     Object.entries(PROVIDER_CATALOG).forEach(([id, provider]) => {
-      if (providerSection(provider) !== group.section) return;
+      if (providerSection(id, provider) !== group.section) return;
       const isLocal = provider.mode === 'local' || Boolean(provider.local);
       const label = document.createElement('label');
       label.className = 'provider-row';
@@ -278,7 +283,8 @@ function syncProviderSelector(provider) {
   providerSelectorDescription.textContent = config.description;
   providerSelectorName.title = config.name;
   providerSelectorDescription.title = config.description;
-  providerSelectorMode.textContent = config.mode === 'local' ? 'Local' : config.local ? 'Your server' : 'Cloud';
+  providerSelectorMode.textContent = LEGACY_PROVIDERS.includes(provider) || (provider === 'ollama' && !onDeviceProvider(provider))
+    ? 'Legacy' : config.mode === 'local' ? 'Local' : config.local ? 'Your server' : 'Advanced';
 }
 
 function setProviderPickerA11y(collapsed) {
@@ -402,6 +408,7 @@ async function expandProviderPicker() {
   const transitionId = ++providerTransitionId;
   setProviderPickerA11y(false);
   providerPicker.classList.remove('is-collapsed');
+  if (LEGACY_PROVIDERS.includes(selectedProvider)) document.getElementById('providerLegacy').open = true;
 
   let animations = [];
   if (!reducedMotion.matches) {
@@ -453,18 +460,21 @@ function providerEndpoint(provider, saved) {
   return provider === 'ollama' ? String(saved || '').trim() || config.baseUrl : config.baseUrl || '';
 }
 
-/** A saved Ollama address the resolver refuses is shown as not used. */
+/** Describe remote or refused Ollama addresses without changing their settings. */
 function renderEndpointNote(provider) {
-  let refused = false;
+  let endpoint;
   try {
-    resolveProviderEndpoint(provider, compatibleBaseUrl.value);
+    endpoint = resolveProviderEndpoint(provider, compatibleBaseUrl.value);
   } catch {
-    refused = true;
+    compatibleBaseUrlNote.textContent = 'This saved address is not used: Ollama needs HTTPS, or HTTP on this device, with no credentials, query or fragment. Cleanup runs locally with Offline smart mode.';
+    compatibleBaseUrlNote.classList.remove('hidden');
+    return;
   }
-  compatibleBaseUrlNote.textContent = refused
-    ? 'This saved address is not used: Ollama needs HTTPS, or HTTP on this device, with no credentials, query or fragment. Cleanup runs locally with Offline smart mode.'
+  const remote = provider === 'ollama' && !isLoopbackUrl(endpoint);
+  compatibleBaseUrlNote.textContent = remote
+    ? `Legacy remote Ollama sends eligible tab titles and a short site hint to ${new URL(endpoint).host} during By task cleanup in regular windows.`
     : '';
-  compatibleBaseUrlNote.classList.toggle('hidden', !refused);
+  compatibleBaseUrlNote.classList.toggle('hidden', !remote);
 }
 
 // These request snapshots stay in this page's memory. Credentials never enter
@@ -1579,6 +1589,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     if (changes[OLLAMA_BASE_URL_KEY] !== undefined) {
       savedOllamaBaseUrl = changes[OLLAMA_BASE_URL_KEY].newValue || '';
       renderOnDeviceSettings();
+      if (selectedProvider === 'ollama') syncProviderSelector('ollama');
     }
     if (changes.groupingStrategy) {
       const strategy = changes.groupingStrategy.newValue === 'site' ? 'site' : 'task';

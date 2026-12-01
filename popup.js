@@ -7,6 +7,7 @@ import {
   ANTHROPIC_HOST,
   CLOUD_PROVIDER_MODES,
   PROVIDER_CATALOG,
+  LEGACY_PROVIDERS,
   getEffectiveReasoningEffort,
   getReasoningEffortOptions,
   hasProviderHostAccess,
@@ -186,15 +187,19 @@ const PRIVATE_WINDOW_HINT = 'Private windows always use Offline smart mode: noth
 
 function renderProviderSelect() {
   providerSelect.textContent = '';
+  const advanced = document.createElement('optgroup');
+  advanced.label = 'Advanced';
+  const legacy = document.createElement('optgroup');
+  legacy.label = 'Legacy';
   Object.entries(PROVIDER_CATALOG).forEach(([id, provider]) => {
     const option = document.createElement('option');
     option.value = id;
-    // Ollama can be on this device or another server, so it carries no suffix.
-    option.textContent = provider.mode === 'local'
-      ? `${provider.name} · local`
-      : provider.name;
-    providerSelect.append(option);
+    option.textContent = provider.mode === 'local' ? `${provider.name} · local` : provider.name;
+    if (id === 'offline') providerSelect.append(option);
+    else if (LEGACY_PROVIDERS.includes(id)) legacy.append(option);
+    else advanced.append(option);
   });
+  providerSelect.append(advanced, legacy);
 }
 
 // A saved credential means configured, not authenticated. Only show a past
@@ -334,7 +339,9 @@ async function refreshEngineStatus() {
     // Only Ollama keeps a saved address; a fixed provider is named alone.
     engineHint.textContent = isLoopbackUrl(endpoint)
       ? 'Sends tab titles and host/path hints to the Ollama server on this device when you group. That server can itself run cloud models.'
-      : `Cloud mode sends tab titles (up to 160 characters) and host/path hints to ${config.name}${provider === 'ollama' ? ` at ${new URL(endpoint).host}` : ''} when you group.`;
+      : provider === 'ollama'
+        ? `Legacy remote Ollama sends eligible tab titles (up to 160 characters) and host/path hints to Ollama at ${new URL(endpoint).host} during By task cleanup in regular windows.`
+        : `Cloud mode sends tab titles (up to 160 characters) and host/path hints to ${config.name} when you group.`;
     const apiKey = secrets[providerSettingKey(provider, 'apiKey')];
     const hasAuth = Boolean(apiKey || (provider === 'openai' && secrets.openaiOAuthToken));
     if (provider === 'openai' && isOpenAIResponsesOnlyModel(syncSettings.openaiModel || config.defaultModel)) {
@@ -419,7 +426,7 @@ async function refreshSetupCard() {
   setupKeepCopy.textContent = current !== 'keep' || (ollamaEndpoint && isLoopbackUrl(ollamaEndpoint))
     ? 'Runs through the Ollama server on this device, which can itself run cloud models.'
     : ollamaEndpoint
-      ? 'Runs through your Ollama server at another address. Page titles and a short site hint are sent to it when you group.'
+      ? `Runs through your Ollama server at another address (${new URL(ollamaEndpoint).host}). Eligible page titles and a short site hint are sent during By task cleanup in regular windows.`
       : OLLAMA_REFUSED_HINT;
   setupCard.classList.remove('hidden');
 }

@@ -185,7 +185,7 @@ test('the setup card marks the saved engine Current and says where Ollama runs',
   const remote = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
   assert.equal(remote.choice('keep').classList.contains('hidden'), false);
   assert.doesNotMatch(remote.byId('setupKeepCopy').textContent, /on this device/);
-  assert.match(remote.byId('setupKeepCopy').textContent, /another address/);
+  assert.match(remote.byId('setupKeepCopy').textContent, /another address \(ollama\.example\.com\).*Eligible.*By task cleanup in regular windows/);
 
   // A saved address the resolver refuses is not named as a recipient.
   const refused = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://192.168.1.20:11434/v1' } });
@@ -352,7 +352,7 @@ test('stored cleanup failure changes refresh the badge and remote Ollama copy id
   });
   assert.equal(popup.byId('engineBadge').textContent, 'Ollama configured');
   assert.doesNotMatch(popup.byId('engineHint').textContent, /on this device/);
-  assert.match(popup.byId('engineHint').textContent, /sends tab titles \(up to 160 characters\) and host\/path hints to Ollama/);
+  assert.match(popup.byId('engineHint').textContent, /sends eligible tab titles \(up to 160 characters\) and host\/path hints to Ollama/);
   await chrome.storage.local.set({ foldnex_last_run: {
     provider: 'ollama', model: 'selected-model', strategy: 'task', fallbackCode: 'timeout'
   } });
@@ -596,7 +596,7 @@ test('the popup names only the endpoint a request would use: no legacy override,
   assert.match(groq.byId('engineHint').textContent, /hints to Groq when you group/);
 
   const remote = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.match(remote.byId('engineHint').textContent, /to Ollama at ollama\.example\.com when you group/);
+  assert.match(remote.byId('engineHint').textContent, /to Ollama at ollama\.example\.com during By task cleanup in regular windows/);
 
   for (const ollamaBaseUrl of [
     'http://192.168.1.20:11434/v1',
@@ -798,4 +798,14 @@ test('Manage rules opens the Rules section', async () => {
   const popup = await openPopup({ activeWindowId: 41 });
   await popup.byId('linkManageRules').click();
   assert.ok(popup.opened.some(url => url.endsWith('options/options.html#rules')));
+});
+
+test('the popup groups legacy providers separately while retaining saved choices', async () => {
+  const popup = await openPopup({ sync: { provider: 'groq', setupChoice: 'cloud' }, local: { groqApiKey: 'synthetic-key' } });
+  const select = popup.byId('providerSelect');
+  const groups = select.children.filter(node => node.tagName === 'OPTGROUP');
+  assert.deepEqual(groups.map(group => group.label), ['Advanced', 'Legacy']);
+  assert.deepEqual(groups[1].children.map(option => option.value), ['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+  assert.equal(select.value, 'groq');
+  assert.equal(popup.local.groqApiKey, 'synthetic-key');
 });

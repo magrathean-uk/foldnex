@@ -21,6 +21,7 @@ class FakeElement {
     this.value = attributes.value || '';
     this.checked = 'checked' in attributes;
     this.disabled = false;
+    this.open = false;
     this.children = [];
     this.listeners = {};
     this.dataset = Object.fromEntries(Object.entries(attributes).filter(([name]) => name.startsWith('data-'))
@@ -117,6 +118,7 @@ async function openOptions({
   const syncArea = makeArea(sync, 'sync');
   const context = vm.createContext({
     ...ai,
+    URL,
     isLocalOllama,
     // The page's own chrome lives in this context, not in the test's realm.
     requestProviderHostAccess: provider => ai.requestProviderHostAccess(provider, permissions),
@@ -307,20 +309,42 @@ test('provider usage updates after late replies independently of Last cleanup an
   assert.equal(options.byId('diagSource').textContent, sourceBefore);
 });
 
-test('the engine chooser lists radios in catalogue order under three labelled sections, as one radio group', async () => {
+test('the engine chooser keeps legacy providers behind a native disclosure', async () => {
   const options = await openOptions({ sync: { provider: 'offline' } });
   const list = options.byId('providerList');
   const radios = list.descendants().filter(node => node.tagName === 'INPUT' && node.name === 'providerSelect');
-  assert.deepEqual(radios.map(radio => radio.value), Object.keys(ai.PROVIDER_CATALOG), 'DOM order equals the catalogue order');
-  assert.equal(radios[0].value, 'offline');
-  assert.equal(radios.at(-1).value, 'ollama');
-  const groups = list.children.filter(node => node.getAttribute('role') === 'group');
-  assert.deepEqual(groups.map(group => options.byId(group.getAttribute('aria-labelledby')).textContent),
-    ['On this device', 'Cloud providers', 'Your own server']);
-  const perGroup = groups.map(group => group.descendants().filter(node => node.name === 'providerSelect').map(radio => radio.value));
-  assert.deepEqual(perGroup[0], ['offline']);
-  assert.deepEqual(perGroup[2], ['ollama']);
-  assert.equal(perGroup[1].length, radios.length - 2);
+  assert.deepEqual(radios.map(radio => radio.value), ['offline', 'anthropic', 'openai', 'ollama', 'gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+  const legacy = options.byId('providerLegacy');
+  assert.equal(legacy.tagName, 'DETAILS');
+  assert.equal(legacy.open, false);
+  assert.equal(legacy.children[0].tagName, 'SUMMARY');
+  assert.match(legacy.children[0].textContent, /Legacy/);
+  assert.deepEqual(legacy.descendants().filter(node => node.name === 'providerSelect').map(radio => radio.value),
+    ['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+});
+
+test('a saved legacy engine stays selected and can be changed from the keyboard-accessible picker', async () => {
+  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' } });
+  assert.equal(options.byId('providerSelectorName').textContent, 'Groq');
+  assert.match(options.byId('providerSelectorMode').textContent, /Legacy/);
+  await options.byId('providerSelector').fire('click');
+  assert.equal(options.byId('providerLegacy').open, true);
+  assert.equal(options.byId('providerSelector').getAttribute('aria-expanded'), 'true');
+  assert.equal(options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'groq').focused, true);
+  const radio = options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'xai');
+  radio.checked = true;
+  await radio.fire('change');
+  assert.equal(options.sync.provider, 'xai');
+  assert.equal(options.local.groqApiKey, 'synthetic-key');
+});
+
+test('a saved remote Ollama endpoint is identified as legacy with its destination', async () => {
+  const options = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
+  assert.match(options.byId('compatibleBaseUrlNote').textContent, /Legacy.*eligible.*ollama\.example\.com.*By task cleanup in regular windows/);
+  assert.equal(options.byId('providerSelectorMode').textContent, 'Legacy');
+  assert.doesNotMatch(options.byId('providerSelectorDescription').textContent, /Local/);
+  assert.equal(options.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
+  assert.equal(options.sync.ollamaBaseUrl, 'https://ollama.example.com/v1');
 });
 
 test('Settings offers no Gemini Nano engine, describes Offline smart mode plainly and keeps the model memory setting for Ollama', async () => {
@@ -564,8 +588,8 @@ test('Settings marks a saved Ollama address the resolver refuses as not used', a
   assert.equal(refused.byId('compatibleBaseUrl').value, 'http://192.168.1.20:11434/v1');
   assert.match(refused.byId('compatibleBaseUrlNote').textContent, /not used.*runs locally/i);
   assert.equal(refused.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
-  const valid = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.equal(valid.byId('compatibleBaseUrlNote').classList.contains('hidden'), true);
+  const local = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://localhost:11434/v1' } });
+  assert.equal(local.byId('compatibleBaseUrlNote').classList.contains('hidden'), true);
 });
 
 test('Anthropic: choosing it, Save and Test connection each ask Chrome for its host, and a refusal sends nothing', async () => {
