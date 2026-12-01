@@ -809,3 +809,23 @@ test('the popup groups legacy providers separately while retaining saved choices
   assert.equal(select.value, 'groq');
   assert.equal(popup.local.groqApiKey, 'synthetic-key');
 });
+
+test('fresh OpenAI dropdown opens its setup without changing the active engine', async () => {
+  const popup = await openPopup({ sync: { provider: 'offline' } });
+  const select = popup.byId('providerSelect');
+  select.value = 'openai';
+  await Promise.all(select.listeners.change.map(listener => listener({ target: select })));
+  assert.equal(popup.sync.provider, 'offline');
+  assert.equal(select.value, 'offline');
+  assert.ok(popup.opened.some(url => url.endsWith('options/options.html#openai')));
+});
+
+test('saved or explicitly cleared OpenAI configurations select immediately', async () => {
+  for (const local of [{ openaiApiKey: '' }, { openaiOAuthToken: '' }, { openaiApiKey: 'synthetic-key' }]) {
+    const popup = await openPopup({ sync: { provider: 'offline' }, local });
+    const select = popup.byId('providerSelect');
+    select.value = 'openai';
+    await Promise.all(select.listeners.change.map(listener => listener({ target: select })));
+    assert.equal(popup.sync.provider, 'openai');
+  }
+});

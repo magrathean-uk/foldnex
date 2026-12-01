@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as ai from '../src/ai-engine.js';
+import { hasOpenaiProfile } from '../src/settings.js';
 import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
 
@@ -119,6 +120,7 @@ async function openOptions({
   const syncArea = makeArea(sync, 'sync');
   const context = vm.createContext({
     ...ai,
+    hasOpenaiProfile,
     URL,
     isLocalOllama,
     // The page's own chrome lives in this context, not in the test's realm.
@@ -858,15 +860,18 @@ test('a new draft keeps historical priority when existing configuration arrives 
   }
 });
 
-test('saving a new draft without credentials retains historical priority semantics', async () => {
+test('keyless Save retains the pending OpenAI draft without saving model or credentials', async () => {
   const options = await openOptions({ sync: { provider: 'offline' } });
   await options.selectProvider('openai');
   await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
-  assert.equal(options.byId('prefOpenaiPriority').checked, true);
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(Object.hasOwn(options.sync, 'openaiModel'), false);
+  assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false);
+  assert.equal(options.byId('prefOpenaiPriority').checked, false);
+  assert.match(options.byId('toast').textContent, /key|credential|token/i);
 });
 
-test('extra priority provenance read failures preserve the credential Save', async () => {
+test('failed provenance reads preserve the pending engine and draft for retry', async () => {
   for (const failure of ['settings', 'priority']) {
     let fail = false;
     const options = await openOptions({
@@ -882,16 +887,60 @@ test('extra priority provenance read failures preserve the credential Save', asy
       }
     });
     await options.selectProvider('openai');
-    assert.equal(options.byId('prefOpenaiPriority').checked, false);
     options.byId('compatibleApiKey').value = 'synthetic-key';
     fail = true;
     await options.byId('btnSaveCompatible').fire('click');
-    assert.equal(options.local.openaiApiKey, 'synthetic-key');
-    assert.equal(options.sync.openaiModel, 'gpt-6-luna');
+    assert.equal(options.sync.provider, 'offline');
     assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
-    assert.equal(options.byId('prefOpenaiPriority').checked, true);
-    assert.match(options.byId('toast').textContent, /Priority could not be confirmed/);
+    assert.equal(options.byId('prefOpenaiPriority').checked, false);
+    assert.match(options.byId('toast').textContent, /retry|try again/i);
+    fail = false;
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.sync.provider, 'openai');
+    assert.equal(options.sync.openaiPriority, false);
   }
+});
+
+test('a pending Save rejects concurrent saves and preserves the committed priority in its control', async () => {
+  const gate = deferred();
+  let saves = 0;
+  const options = await openOptions({ sync: { provider: 'offline' }, saveSecretsResponse: async () => { saves++; await gate.promise; } });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  options.byId('prefOpenaiPriority').checked = true;
+  await options.byId('prefOpenaiPriority').fire('change');
+  const saving = options.byId('btnSaveCompatible').fire('click');
+  await flush();
+  assert.equal(options.byId('prefOpenaiPriority').disabled, true);
+  options.byId('prefOpenaiPriority').checked = false;
+  await options.byId('prefOpenaiPriority').fire('change');
+  const second = options.byId('btnSaveCompatible').fire('click');
+  gate.resolve();
+  await Promise.all([saving, second]);
+  assert.equal(saves, 1);
+  assert.equal(options.sync.openaiPriority, true);
+  assert.equal(options.byId('prefOpenaiPriority').checked, true);
+});
+
+test('a synced provider-only OpenAI profile retains historical priority', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  await options.updateSync({ provider: 'openai' });
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+  assert.equal(options.byId('prefOpenaiPriority').checked, true);
+});
+
+test('pending OpenAI remains selected when returning from Rules to engine', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  await options.navigateHash('#rules');
+  await options.navigateHash('#engine');
+  assert.equal(options.byId('providerSelectorName').textContent, 'OpenAI');
+  const checked = options.root.querySelectorAll('input[name="providerSelect"]').filter(radio => radio.checked);
+  assert.equal(checked.length, 1);
+  assert.equal(checked[0].value, 'openai');
 });
 
 test('a synced OpenAI selection does not start an interactive draft', async () => {
@@ -950,4 +999,39 @@ test('a new OpenAI draft preserves a configured working engine and switching els
   await options.selectProvider('xai');
   assert.equal(options.sync.provider, 'xai');
   assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+});
+
+test('a failure after saving credentials keeps them and the draft available for retry', async () => {
+  let reads = 0;
+  let failed = false;
+  const options = await openOptions({
+    sync: { provider: 'offline' },
+    syncGetHook: async keys => {
+      if (Array.isArray(keys) && keys.includes('openaiPriority') && ++reads === 2 && !failed) {
+        failed = true;
+        throw new Error('read failed');
+      }
+    }
+  });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.local.openaiApiKey, 'synthetic-key');
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+  assert.match(options.byId('toast').textContent, /saved.*Try again/i);
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.provider, 'openai');
+  assert.equal(options.sync.openaiPriority, false);
+});
+
+test('a synced provider and explicit Standard choice remains Standard', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  await options.updateSync({ openaiPriority: false });
+  await options.updateSync({ provider: 'openai' });
+  assert.equal(options.byId('prefOpenaiPriority').checked, false);
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.openaiPriority, false);
 });

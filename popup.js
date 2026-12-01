@@ -21,7 +21,7 @@ import {
   resolveProviderEndpoint
 } from './src/ai-engine.js';
 import { isLocalOllama } from './src/background-classifier.js';
-import { loadSettings, saveEngineChoice } from './src/settings.js';
+import { hasOpenaiProfile, loadSettings, saveEngineChoice } from './src/settings.js';
 
 // DOM elements
 const tabCountLabel = document.getElementById('tabCountLabel');
@@ -737,6 +737,19 @@ providerSelect.addEventListener('change', async (e) => {
   const newProvider = e.target.value;
   // First, while the change is still the user's gesture (D48).
   const access = requestProviderHostAccess(newProvider);
+  if (newProvider === 'openai') {
+    const settings = await loadSettings().catch(() => null);
+    if (!settings) {
+      providerSelect.value = resolveProvider(loadedSettings?.provider);
+      showStatus('Could not check saved OpenAI settings. Try again.', 'error');
+      return;
+    }
+    if (settings.provider !== 'openai' && !hasOpenaiProfile(settings)) {
+      await refreshEngineStatus();
+      await openSettingsSection('openai');
+      return;
+    }
+  }
   await saveEngineChoice({ provider: newProvider });
   await access;
   await refreshEngineStatus();

@@ -28,7 +28,7 @@ import {
 } from '../src/ai-engine.js';
 import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
-import { loadSettings as loadSavedSettings, saveEngineChoice, saveProviderSecrets } from '../src/settings.js';
+import { hasOpenaiProfile, loadSettings as loadSavedSettings, saveEngineChoice, saveProviderSecrets } from '../src/settings.js';
 import { PROVIDER_USAGE_KEY, readProviderUsageSummary, clearProviderUsage } from '../src/provider-usage.js';
 
 // DOM elements - Navigation
@@ -155,8 +155,8 @@ let compatibleLoadRevision = 0;
 let canStartOpenaiDraft = false;
 let openaiDraftRequested = false;
 let openaiPriorityDraft = null;
-const OPENAI_PROFILE_KEYS = ['openaiApiKey', 'openaiOAuthToken', 'openaiModel', 'openaiReasoningEffort', 'openaiPriority'];
-const hasOpenaiProfile = settings => OPENAI_PROFILE_KEYS.some(key => Object.hasOwn(settings, key));
+let compatibleSaving = false;
+let savingPriority = null;
 const MODEL_UNLOAD_VALUES = ['immediately', '2m', '5m', '15m', '60m', 'never'];
 const OLLAMA_BASE_URL_KEY = providerSettingKey('ollama', 'baseUrl');
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -1135,6 +1135,7 @@ btnTestGemini.addEventListener('click', async () => {
 
 /** Save the selected compatible provider without syncing its secret. */
 btnSaveCompatible.addEventListener('click', async () => {
+  if (compatibleSaving) return;
   const provider = selectedCompatibleProvider;
   const config = PROVIDER_CATALOG[provider];
   const apiKeyName = providerSettingKey(provider, 'apiKey');
@@ -1158,6 +1159,15 @@ btnSaveCompatible.addEventListener('click', async () => {
     ...(provider === 'ollama' ? { [baseUrlName]: providerEndpoint(provider, compatibleBaseUrl.value) } : {})
   };
   const hasAuth = Boolean(secrets[apiKeyName] || (provider === 'openai' && secrets.openaiOAuthToken));
+  if (provider === 'openai' && pendingCloudProvider === 'openai' && !hasAuth) {
+    showToast('Enter an OpenAI API key or bearer token, then save.', 'error');
+    return;
+  }
+  compatibleSaving = true;
+  savingPriority = prefOpenaiPriority.checked;
+  prefOpenaiPriority.disabled = true;
+  btnSaveCompatible.disabled = true;
+  try {
   // Saving Anthropic with a key asks for its host on this click (D48), after the
   // checks above and before any await so the gesture still counts. The save
   // goes on either way.
@@ -1168,24 +1178,42 @@ btnSaveCompatible.addEventListener('click', async () => {
   // Re-read before writing a new draft: another device may have configured
   // OpenAI while the page was open.
   let currentSettings = null;
-  let priorityUnconfirmed = false;
+  let latest = null;
   if (priorityDraft && hasAuth) {
-    currentSettings = await loadSavedSettings().catch(() => null);
+    try {
+      currentSettings = await loadSavedSettings();
+      latest = await chrome.storage.sync.get(['provider', 'openaiPriority', 'openaiModel', 'openaiReasoningEffort']);
+    } catch {
+      showToast('Could not check saved OpenAI settings. Try again.', 'error');
+      return;
+    }
   }
+  const previouslySavedSecrets = priorityDraft?.savedSecrets;
   await saveProviderSecrets(secrets);
-  if (priorityDraft) {
-    const latest = await chrome.storage.sync.get(['openaiPriority', 'openaiModel', 'openaiReasoningEffort']).catch(() => null);
-    const known = Boolean(currentSettings && latest);
-    priorityUnconfirmed = hasAuth && !known;
-    const stillNew = known && !Object.hasOwn(latest, 'openaiPriority') &&
+  if (priorityDraft && hasAuth) {
+    priorityDraft.savedSecrets = secrets;
+    // A second check catches Sync changes while the credential was written.
+    try {
+      latest = await chrome.storage.sync.get(['provider', 'openaiPriority', 'openaiModel', 'openaiReasoningEffort']);
+    } catch {
+      showToast('Credentials were saved, but OpenAI settings could not be checked. Try again.', 'error');
+      return;
+    }
+    const prior = { ...currentSettings };
+    if (previouslySavedSecrets) {
+      for (const key of ['openaiApiKey', 'openaiOAuthToken']) {
+        if (prior[key] === previouslySavedSecrets[key]) delete prior[key];
+      }
+    }
+    const stillNew = latest.provider !== 'openai' && currentSettings.provider !== 'openai' &&
+      !Object.hasOwn(latest, 'openaiPriority') &&
       !Object.hasOwn(latest, 'openaiModel') &&
       !Object.hasOwn(latest, 'openaiReasoningEffort') &&
-      !hasOpenaiProfile(currentSettings);
-    if (hasAuth && known && (priorityTouched || stillNew)) {
+      !hasOpenaiProfile(prior);
+    if (priorityTouched || stillNew) {
       preferences.openaiPriority = priorityChoice;
-    } else if ((!priorityTouched || !hasAuth || !known) &&
-               selectedCompatibleProvider === 'openai' && openaiPriorityDraft === priorityDraft) {
-      prefOpenaiPriority.checked = latest?.openaiPriority !== false;
+    } else if (selectedCompatibleProvider === 'openai' && openaiPriorityDraft === priorityDraft) {
+      prefOpenaiPriority.checked = latest.openaiPriority !== false;
     }
   }
   await chrome.storage.sync.set(preferences);
@@ -1199,13 +1227,19 @@ btnSaveCompatible.addEventListener('click', async () => {
   const granted = await access;
   if (pendingCloudProvider === provider && hasAuth) {
     await activatePendingProvider(provider);
-    const message = `${config.name} saved and selected.`;
-    showToast(granted ? `${message}${priorityUnconfirmed ? ' Priority could not be confirmed; check the setting.' : ''}` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
+    showToast(granted ? `${config.name} saved and selected.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
   } else {
-    const message = `${config.name} settings saved.`;
-    showToast(granted ? `${message}${priorityUnconfirmed ? ' Priority could not be confirmed; check the setting.' : ''}` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
+    showToast(granted ? `${config.name} settings saved.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
   }
   await refreshModelCatalog(provider);
+  } finally {
+    compatibleSaving = false;
+    savingPriority = null;
+    if (selectedCompatibleProvider === provider) {
+      prefOpenaiPriority.disabled = false;
+      renderReasoningControl(provider, compatibleModel.value, compatibleReasoningEffort, compatibleReasoningHelp);
+    }
+  }
 });
 
 /** Test the actual grouping request with two synthetic tabs. */
@@ -1591,6 +1625,10 @@ prefOneClickMode.addEventListener('change', async (e) => {
 });
 
 prefOpenaiPriority.addEventListener('change', async (e) => {
+  if (compatibleSaving) {
+    e.target.checked = savingPriority;
+    return;
+  }
   if (openaiPriorityDraft && selectedCompatibleProvider === 'openai') {
     openaiPriorityDraft.checked = e.target.checked;
     openaiPriorityDraft.touched = true;
@@ -1623,6 +1661,11 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     if (changes.provider) {
       const newProv = resolveProvider(changes.provider.newValue);
       savedProvider = newProv;
+      if (newProv === 'openai' && openaiPriorityDraft && !openaiPriorityDraft.touched) {
+        prefOpenaiPriority.checked = openaiPriorityDraft.syncedPriority ?? true;
+        openaiPriorityDraft = null;
+        canStartOpenaiDraft = false;
+      }
       pendingCloudProvider = null;
       pendingDirectOpenai = false;
       renderPendingNote();
@@ -1640,7 +1683,11 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     }
     if (changes.openaiPriority !== undefined && !openaiPriorityDraft?.touched) {
       prefOpenaiPriority.checked = changes.openaiPriority.newValue !== false;
-      if (openaiPriorityDraft) openaiPriorityDraft.checked = prefOpenaiPriority.checked;
+      if (openaiPriorityDraft) {
+        openaiPriorityDraft.checked = prefOpenaiPriority.checked;
+        openaiPriorityDraft.syncedPriority = typeof changes.openaiPriority.newValue === 'boolean'
+          ? changes.openaiPriority.newValue : undefined;
+      }
     }
     if (changes.modelUnloadAfter !== undefined) {
       const value = changes.modelUnloadAfter.newValue;
@@ -1682,16 +1729,17 @@ async function openEngineSection() {
     activateSettingsTab(document.getElementById('nav-learning'));
     return;
   }
-  if (location.hash !== '#engine') return;
+  if (location.hash !== '#engine' && location.hash !== '#openai') return;
+  const openaiRequested = location.hash === '#openai';
   history.replaceState(null, '', `${location.pathname}${location.search}`);
   activateSettingsTab(document.getElementById('nav-providers'));
   const { provider, setupChoice } = await chrome.storage.sync.get(['provider', 'setupChoice']);
   const current = resolveProvider(provider);
-  if (setupChoice === 'cloud' && !isCloudProvider(current)) {
+  if (pendingCloudProvider === 'openai' || (openaiRequested && current !== 'openai') || (setupChoice === 'cloud' && !isCloudProvider(current))) {
     pendingCloudProvider = 'openai';
     if (canStartOpenaiDraft) openaiDraftRequested = true;
-    const radio = document.querySelector('input[name="providerSelect"][value="openai"]');
-    if (radio) radio.checked = true;
+    const radios = getProviderRadios();
+    radios.forEach(radio => { radio.checked = radio.value === 'openai'; });
     updateProviderPanels('openai');
     renderPendingNote();
     await collapseProviderPicker('openai', { focusDetails: true });

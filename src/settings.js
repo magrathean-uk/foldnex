@@ -6,6 +6,12 @@ export const PROVIDER_SECRET_KEYS = Object.freeze([
   'groqApiKey', 'openrouterApiKey', 'deepseekApiKey', 'cerebrasApiKey', 'ollamaApiKey'
 ]);
 const secretKeys = new Set(PROVIDER_SECRET_KEYS);
+const OPENAI_PROFILE_KEYS = ['openaiApiKey', 'openaiOAuthToken', 'openaiModel', 'openaiReasoningEffort', 'openaiPriority'];
+
+/** Existing values include explicit credential clears. */
+export function hasOpenaiProfile(settings) {
+  return OPENAI_PROFILE_KEYS.some(key => Object.hasOwn(settings, key));
+}
 let writes = Promise.resolve();
 
 function withSecretLock(task) {
