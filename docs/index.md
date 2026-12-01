@@ -1,6 +1,6 @@
 # Documentation
 
-Foldnex's documentation, beyond the [README](../README.md). The README lists [what's new in 2.2](../README.md#whats-new-in-22) and [in 2.1](../README.md#whats-new-in-21).
+Foldnex's documentation complements the [README](../README.md). Use the [changelog](../CHANGELOG.md) to find source changes and the published Store version.
 
 ## Using Foldnex
 
@@ -16,11 +16,13 @@ Foldnex's documentation, beyond the [README](../README.md). The README lists [wh
 ## Development
 
 - [Chrome Web Store preparation](development/chromewebstore.md)
-- [Grouping fix plan](development/grouping-fix-plan.md): the evaluation and phase record behind 2.1
 - [Contributing and validation](../.github/CONTRIBUTING.md)
 - [Security reporting](../.github/SECURITY.md)
 
-The [historical design review](development/archive/design-qa.md) records an earlier inspection. It is not evidence of current browser behaviour or accessibility checks.
+### Historical records
+
+- [Grouping fix plan](development/grouping-fix-plan.md) retains the evaluation and phase record behind 2.1.
+- [Design review](development/archive/design-qa.md) records an earlier inspection of browser behaviour and accessibility.
 
 ## Legal
 
