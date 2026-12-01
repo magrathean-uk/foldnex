@@ -49,25 +49,23 @@
 
     <!-- First-run choice, shown until setupChoice is saved. Clean up stays usable. -->
     <section id="setupCard" class="card setup-card hidden" aria-labelledby="setupTitle">
-      <h2 id="setupTitle" class="setup-title">Choose how Foldnex sorts your tabs</h2>
-      <p class="setup-intro">You can change this later in Settings.</p>
+      <h2 id="setupTitle" class="setup-title">Choose a task engine</h2>
+      <p class="setup-intro">You can clean up now and choose an engine later in Settings.</p>
       <div class="setup-choices">
-        <button type="button" class="setup-choice" data-choice="cloud" aria-labelledby="setupCloudName setupCloudBadge" aria-describedby="setupCloudCopy setupCloudDetail">
-          <span class="setup-choice-head">
-            <span id="setupCloudName" class="setup-choice-name">Cloud AI</span>
-            <span id="setupCloudBadge" class="setup-pill">Recommended</span>
-            <span class="setup-pill current hidden">Current</span>
-          </span>
-          <span id="setupCloudCopy" class="setup-choice-copy">Uses your own API key for OpenAI, Anthropic Claude, Google Gemini, Groq and others.</span>
-          <span id="setupCloudDetail" class="setup-choice-detail">Page titles and a short site hint are sent to that provider when you group. Your provider may charge for requests.</span>
-        </button>
-        <button type="button" class="setup-choice" data-choice="offline" aria-labelledby="setupOfflineName setupOfflineBadge" aria-describedby="setupOfflineCopy">
+        <button type="button" class="setup-choice" data-choice="offline" aria-labelledby="setupOfflineName" aria-describedby="setupOfflineCopy">
           <span class="setup-choice-head">
             <span id="setupOfflineName" class="setup-choice-name">Offline smart mode</span>
-            <span id="setupOfflineBadge" class="setup-pill">Free, private</span>
             <span class="setup-pill current hidden">Current</span>
           </span>
-          <span id="setupOfflineCopy" class="setup-choice-copy">Groups tabs on this computer from their titles, words from their addresses and a small word table built into Foldnex. Nothing is sent.</span>
+          <span id="setupOfflineCopy" class="setup-choice-copy">Suggests task groups from tab titles and addresses on this device. No API key is needed. Nothing is sent.</span>
+        </button>
+        <button type="button" class="setup-choice" data-choice="cloud" aria-labelledby="setupCloudName" aria-describedby="setupCloudCopy setupCloudDetail">
+          <span class="setup-choice-head">
+            <span id="setupCloudName" class="setup-choice-name">Cloud AI</span>
+            <span class="setup-pill current hidden">Current</span>
+          </span>
+          <span id="setupCloudCopy" class="setup-choice-copy">Use your own API key to connect to a cloud provider.</span>
+          <span id="setupCloudDetail" class="setup-choice-detail">In regular windows, By task can send page titles and short site hints to your provider. Your provider may charge for requests.</span>
         </button>
         <button type="button" id="setupKeepChoice" class="setup-choice hidden" data-choice="keep" aria-labelledby="setupKeepName" aria-describedby="setupKeepCopy" aria-current="true">
           <span class="setup-choice-head">

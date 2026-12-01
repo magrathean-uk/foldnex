@@ -220,14 +220,22 @@ test('Cloud setup without a saved key keeps the engine and opens Settings; with 
   assert.ok(!allText(keyed.root).includes('gsk-secret-value'));
 });
 
-test('the setup card offers cloud and Offline smart mode only, and an old Nano profile shows Offline as current', async () => {
-  const fresh = await openPopup({ sync: {} });
+test('first-use cleanup needs no engine choice, and the setup card puts Offline first', async () => {
+  const fresh = await openPopup({ groupingResult: { source: 'offline', groupsCreated: 2 } });
   const offered = fresh.root.querySelectorAll('.setup-choice').filter(element => !element.classList.contains('hidden'));
-  assert.deepEqual(offered.map(element => element.dataset.choice), ['cloud', 'offline']);
+  assert.deepEqual(offered.map(element => element.dataset.choice), ['offline', 'cloud']);
+  const readingOrder = fresh.root.descendants();
+  assert.ok(readingOrder.indexOf(fresh.byId('btnGroupTabs')) < readingOrder.indexOf(offered[0]));
+  assert.equal(fresh.choice('offline').getAttribute('aria-describedby'), 'setupOfflineCopy');
   const card = allText(fresh.byId('setupCard'));
-  assert.doesNotMatch(card, /Nano|Gemini Nano|3 GB|model download|first load/);
-  assert.match(fresh.byId('setupOfflineCopy').textContent, /^Groups tabs on this computer from their titles, words from their addresses and a small word table built into Foldnex\. Nothing is sent\.$/);
+  assert.doesNotMatch(card, /Nano|Gemini Nano|3 GB|model download|first load|Recommended/);
+  assert.match(fresh.byId('setupOfflineCopy').textContent, /Suggests task groups.*on this device.*No API key.*Nothing is sent/);
   assert.doesNotMatch(card, /\u2014/, 'no em dashes');
+
+  await fresh.byId('btnGroupTabs').click();
+  assert.equal(fresh.sent.find(message => message.type === 'TRIGGER_GROUPING')?.windowId, 1);
+  assert.match(fresh.byId('statusMessage').textContent, /Created 2 groups/);
+  assert.equal(fresh.sync.setupChoice, undefined);
 
   await fresh.choice('offline').click();
   await sleep(10);
