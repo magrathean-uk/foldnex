@@ -2,7 +2,7 @@
 
 This file contains proposed store metadata, privacy answers, permission justifications, reviewer instructions, and packaging steps. Check them against the package being submitted. The existing [Chrome Web Store item](https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB) delivers 2.0.0 as of 1 December 2026. This guide describes proposed 2.4.1 metadata. Use the existing item ID and check the public version before changing the linked notice.
 
-The Foldnex owner will submit the verified 2.4.1 archive from the existing item’s dashboard. The API procedure below documents the equivalent steps for a separately authorised release.
+The Foldnex owner will submit the verified 2.4.1 archive and its matching artwork from the existing item’s dashboard. Both are in the 2.4.1 publisher packet kept with the release records. The API procedure below documents the equivalent steps for a separately authorised release.
 
 ## Proposed listing
 
@@ -45,8 +45,13 @@ The popup and settings page include a user-initiated Donate link to `https://mag
 
 ## Store assets
 
-- Store icon: `store-assets/store-icon-128.png`
-- Prepared screenshots (upload these derived images in this order):
+Submit the four 1280 × 800 screenshots listed in the 2.4.1 publisher packet. They show the native popup after a real synthetic cleanup and the three Settings sections. The packet includes the verified 1400 × 560 marquee as optional artwork. The existing Store icon is `store-assets/store-icon-128.png`.
+
+### Historical 2.3.0 assets
+
+The screenshots and promotional tiles in this repository document the 25 November 2026 capture of 2.3.0. Keep them for visual history and use the versioned packet for current uploads.
+
+- Historical screenshots:
   1. `store-assets/screenshots/01-popup.png`: the popup before and after a cleanup
   2. `store-assets/screenshots/02-grouping-engines.png`: engine chooser, on-device, cloud and own-server engines in three labelled sections
   3. `store-assets/screenshots/03-provider-settings.png`: Ollama configuration with its model list
@@ -56,7 +61,7 @@ The popup and settings page include a user-initiated Donate link to `https://mag
 - Marquee promotional tile: `store-assets/marquee-promo-1400x560.png`
 - Asset provenance: `store-assets/manifest.json`
 
-All five screenshots are automated headless captures of the unpacked 2.3.0 extension in the light theme, taken on 25 November 2026. 01 places two real popup captures side by side (`scripts/compose-popup-screenshot.py`); its result line comes from a stubbed reply, so no tabs moved. 03 shows a model list answered by a loopback stand-in; no model ran. 04 shows example rules. Source captures are retained in `store-assets/source-captures/`; upload the prepared `screenshots/` images (1280 × 800, RGB, full bleed, following Google's [store-image guidance](https://developer.chrome.com/docs/webstore/images)). Both promotional tiles are rendered from the HTML templates in `store-assets/promo-src/` with `scripts/render-promo-tiles.sh`; the marquee shows the real 2.3.0 popup capture. Their presence in the repository does not establish that they have been uploaded to the dashboard.
+The five headless captures used the light theme. Screenshot 01 places two popup captures side by side (`scripts/compose-popup-screenshot.py`) and displays a stubbed cleanup reply. Screenshot 03 shows a model list from a loopback stand-in. Screenshot 04 shows example rules. Source captures are retained in `store-assets/source-captures/`. The HTML templates in `store-assets/promo-src/` render both historical promotional tiles, including the 2.3.0 popup inset in the marquee. See [Google's store-image guidance](https://developer.chrome.com/docs/webstore/images) for current asset requirements.
 
 To regenerate the prepared images from the source captures, run the artwork helper with Pillow available:
 
@@ -65,7 +70,7 @@ python3 scripts/compose-popup-screenshot.py POPUP_READY.png POPUP_RESULT.png sto
 python3 scripts/prepare-store-screenshots.py store-assets/source-captures/*.png
 ```
 
-The five numbered captures sort into the required input order. Pillow is only an artwork-tool dependency; it is not used by the extension runtime. Upload screenshot and listing changes through the Developer Dashboard; the ZIP upload/publish API flow below does not upload images or edit listing metadata.
+The five numbered captures sort into the recorded order. Pillow is required for the artwork helper. Apply screenshot and listing changes through the Developer Dashboard.
 
 ## Single purpose
 
@@ -141,11 +146,13 @@ Cloud providers are optional and require reviewer-supplied credentials. Choosing
 
 ## Package and submission checklist
 
+For the existing 2.4.1 submission, use the prepared archive and evidence in the publisher packet. Steps 1–4 describe how to prepare a future candidate.
+
 1. Run `npm test` and the `node --check` syntax checks documented in [Contributing](../../.github/CONTRIBUTING.md).
 2. Run `npm run package:store`.
 3. Confirm `dist/foldnex-<manifest-version>.zip` passes ZIP integrity checks and its runtime file list matches `scripts/package-store.sh`, including Foldnex's own `LICENSE` and the font and word-table licences. ZIP integrity does not establish browser acceptance.
 4. Load the ZIP's extracted contents as an unpacked extension and exercise the reviewer path in a current Chrome release.
-5. Verify the store artwork and listing copy above, and update the listing's description and screenshots in the dashboard.
+5. Verify the versioned artwork and listing copy for the package, and update the listing's description and screenshots in the dashboard.
 6. In the existing item's Developer Dashboard, inspect Package and Status before uploading. Keep the current listing, privacy and distribution settings unless the candidate requires a factual correction. Submit for mandatory review with publication on approval when authorised.
 
 ### Chrome Web Store API v2 with a service account
