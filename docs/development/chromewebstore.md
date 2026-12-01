@@ -2,6 +2,8 @@
 
 This file contains proposed store metadata, privacy answers, permission justifications, reviewer instructions, and packaging steps. Check them against the package being submitted. The existing [Chrome Web Store item](https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB) delivers 2.0.0 as of 1 December 2026. This guide describes proposed 2.4.1 metadata. Use the existing item ID and check the public version before changing the linked notice.
 
+The Foldnex owner will submit the verified 2.4.1 archive from the existing item’s dashboard. The API procedure below documents the equivalent steps for a separately authorised release.
+
 ## Proposed listing
 
 - **Product name:** Foldnex - Tab Organizer
