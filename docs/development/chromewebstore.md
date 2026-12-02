@@ -24,6 +24,8 @@ Remove exact duplicate tabs and organise the current window into clear groups, o
 
 Foldnex removes duplicate tabs and organises the current Chrome window into clear, coloured Chrome tab groups.
 
+One click closes duplicate tabs and auto-groups the rest of the window by task or by site. Foldnex works on the tabs you have open; it never moves them into a saved list, so there is no hidden tab archive to lose. The grouping engine runs on your device by default; a cloud model is optional and uses your own key.
+
 - Removes conservative, exact-page duplicates in the current window. Keeps pinned and audible tabs, prefers the active copy where possible and checks for a matching copy before each removal.
 - Groups tabs by task with Offline smart mode, which runs on your device with a small word table built into Foldnex: no account, no key, nothing sent.
 - Or groups by task with a cloud model you choose (Google Gemini, Anthropic Claude, OpenAI, xAI, Groq, OpenRouter, DeepSeek, Cerebras) or your own Ollama server: at most one request per cleanup (Anthropic: one identical repeat without the thinking or effort setting if Anthropic rejects it with HTTP 400), and the model returns named groups that Foldnex checks before applying.
