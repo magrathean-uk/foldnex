@@ -6,5 +6,27 @@
   "buildDirs": [
     "dist"
   ],
-  "depDirs": []
+  "depDirs": [],
+  "lanes": {
+    "unit-tests": {
+      "host": "linux",
+      "cmd": "npm test",
+      "reason": "node --test; chrome APIs are mocked, no browser needed; proven on Hostman 2 Dec 2026 (416 pass)"
+    },
+    "syntax-check": {
+      "host": "linux",
+      "cmd": "for file in background.js popup.js options/options.js src/*.js; do node --check \"$file\" || exit 1; done",
+      "reason": "pure node syntax check"
+    },
+    "diff-check": {
+      "host": "mac",
+      "cmd": "git diff --check",
+      "reason": "needs the local .git index; hostman-run and win-run copy the tree without .git, so the check would see nothing"
+    },
+    "package-store": {
+      "host": "linux",
+      "cmd": "npm run package:store",
+      "reason": "bash zip packaging of the Chrome Web Store archive"
+    }
+  }
 }
