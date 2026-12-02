@@ -46,7 +46,9 @@ h1, h2, h3, p { margin: 0; }
   gap: var(--space-2);
   padding: 0 var(--space-4);
 }
-.brand-logo { width: 20px; height: 20px; flex: none; }
+.brand-mark { width: 20px; height: 20px; flex: none; }
+.brand-mark-tile { fill: var(--accent); }
+.brand-mark-lines { fill: none; stroke: var(--on-accent); stroke-width: 2.6; stroke-linecap: round; }
 .brand-name { font-weight: var(--weight-semibold); letter-spacing: -.01em; }
 
 .kicker {

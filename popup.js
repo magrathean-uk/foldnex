@@ -194,7 +194,7 @@ async function refreshTabCount() {
     number.className = 'tab-count-number';
     number.textContent = String(groupable.length);
     const noun = document.createElement('span');
-    noun.textContent = ` ${groupable.length === 1 ? 'tab' : 'tabs'}`;
+    noun.textContent = ` ${groupable.length === 1 ? 'groupable tab' : 'groupable tabs'}`;
     tabCountLabel.textContent = '';
     tabCountLabel.append(number, noun);
     tabCountLabel.title = 'Unpinned web pages in this window that Foldnex can group';

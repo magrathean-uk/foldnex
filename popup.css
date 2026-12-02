@@ -50,7 +50,8 @@ p { margin: 0; }
 .quiet-btn { margin-left: calc(-1 * var(--space-3)); color: var(--text-2); }
 .quiet-btn:hover:not(:disabled) { color: var(--text); }
 .act-quiet { justify-content: space-between; padding-top: var(--space-1); padding-bottom: var(--space-1); border-top: .5px solid var(--hairline); }
-.shortcut { color: var(--text-2); font: var(--weight-regular) var(--fs-caption)/var(--lh-caption) var(--font); }
+.shortcut { font: var(--weight-regular) var(--fs-caption)/var(--lh-caption) var(--font); opacity: .85; }
+.primary-btn .btn-text { flex: 1; }
 
 /* Washed notes: engine problems, the private window, the late plan */
 .note { padding: var(--space-3) var(--space-4); border-top: .5px solid var(--hairline); color: var(--text-2); overflow-wrap: anywhere; }
@@ -123,13 +124,10 @@ p { margin: 0; }
 .st-ok { color: var(--success); }
 .st-info { color: var(--info); }
 
-/* Switch: square magra track and thumb */
+/* Switch: the 44 px target wraps the shared track and thumb in tokens.css */
 .switch { display: grid; width: var(--target); height: var(--target); flex: none; place-items: center; margin-right: calc(-1 * var(--space-1)); cursor: pointer; }
 .switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.switch .slider { position: relative; inset: auto; width: 36px; height: 20px; background: var(--track); box-shadow: inset 0 0 0 1px var(--control-border); }
-.switch .slider::before { top: 4px; left: 4px; width: 12px; height: 12px; background: var(--control-border); }
-.switch input:checked + .slider { background: var(--accent); box-shadow: none; }
-.switch input:checked + .slider::before { top: 2px; width: 16px; height: 16px; background: var(--on-accent); transform: translateX(14px); }
+.switch .slider { position: relative; inset: auto; width: 40px; height: 24px; }
 
 /* Footer */
 .footer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: 0 var(--space-2) 0 var(--space-4); border-top: 1px solid var(--rule); color: var(--text-2); background: var(--frame); font-size: var(--fs-caption); line-height: var(--lh-caption); }

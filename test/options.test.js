@@ -1095,6 +1095,21 @@ test('a synced provider and explicit Standard choice remains Standard', async ()
   assert.equal(options.sync.openaiPriority, false);
 });
 
+test('selected Ollama is Configured only when the endpoint resolver accepts its saved address', async () => {
+  const statusOf = (options, provider) => options.byId('providerList').descendants()
+    .find(node => node.tagName === 'LABEL' && node.children.some(child => child.name === 'providerSelect' && child.value === provider))
+    .children.find(child => child.classList.contains('status'));
+  const refused = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://192.168.1.20:11434/v1' } });
+  assert.equal(statusOf(refused, 'ollama').textContent, 'Address refused');
+  assert.equal(statusOf(refused, 'ollama').classList.contains('st-warn'), true);
+  assert.equal(statusOf(refused, 'ollama').classList.contains('st-ok'), false);
+  const local = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://localhost:11434/v1' } });
+  assert.equal(statusOf(local, 'ollama').textContent, 'Configured');
+  assert.equal(statusOf(local, 'ollama').classList.contains('st-ok'), true);
+  const remote = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
+  assert.equal(statusOf(remote, 'ollama').textContent, 'Configured');
+});
+
 test('the engine register shows a status word per engine and the bands show figures from saved data', async () => {
   const options = await openOptions({
     sync: { provider: 'openai', oneClickIconMode: true, groupingStrategy: 'site' },

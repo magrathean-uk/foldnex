@@ -864,6 +864,20 @@ test('the facts line counts only duplicates a cleanup would close, and a private
   assert.equal(regular.byId('windowKicker').textContent, 'This window');
 });
 
+test('the big count is labelled as groupable tabs and leaves out pinned and browser pages', async () => {
+  const page = (id, url, extra = {}) => ({ id, index: id, windowId: 1, url, ...extra });
+  const windowTabs = [
+    page(1, 'https://example.com/a', { active: true }),
+    page(2, 'https://example.com/b'),
+    page(3, 'https://example.com/c', { pinned: true }),
+    page(4, 'chrome://settings/')
+  ];
+  const many = await openPopup({ windowTabs });
+  assert.deepEqual(many.byId('tabCountLabel').children.map(child => child.textContent), ['2', ' groupable tabs']);
+  const one = await openPopup({ windowTabs: windowTabs.slice(0, 1) });
+  assert.deepEqual(one.byId('tabCountLabel').children.map(child => child.textContent), ['1', ' groupable tab']);
+});
+
 test('a cleanup lists the window\'s groups in tab order with Chrome colours, and Ungroup clears the list', async () => {
   const windowTabs = [
     { id: 1, index: 0, windowId: 1, url: 'https://a.example/', groupId: 9 },

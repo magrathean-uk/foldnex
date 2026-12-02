@@ -163,24 +163,24 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   position: absolute;
   inset: 0;
   border-radius: var(--radius);
-  background: var(--toggle-off);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--control-border);
   cursor: pointer;
-  transition: background-color var(--duration) var(--ease);
+  transition: background-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
 }
 .slider::before {
   content: "";
   position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 18px;
-  height: 18px;
+  top: 4px;
+  left: 4px;
+  width: 16px;
+  height: 16px;
   border-radius: var(--radius-sm);
-  background: var(--toggle-thumb);
-  box-shadow: var(--shadow-thumb);
-  transition: transform var(--duration) var(--ease);
+  background: var(--control-border);
+  transition: transform var(--duration) var(--ease), background-color var(--duration) var(--ease);
 }
-.switch input:checked + .slider { background: var(--accent); }
-.switch input:checked + .slider::before { transform: translateX(16px); }
+.switch input:checked + .slider { background: var(--accent); box-shadow: none; }
+.switch input:checked + .slider::before { background: var(--on-accent); transform: translateX(16px); }
 .switch input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset: 2px; }
 .switch input:disabled + .slider { cursor: not-allowed; opacity: .5; }
 

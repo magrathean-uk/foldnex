@@ -337,6 +337,10 @@ async function refreshEngineStatuses() {
     else if (config.keyOptional) {
       status = hasKey || savedProvider === id || (id === 'ollama' && savedOllamaBaseUrl)
         ? { word: 'Configured', tone: 'st-ok' } : { word: 'Not set up', tone: 'st-n' };
+      // The same resolver the popup and the request path use: a refused address is not used.
+      if (id === 'ollama' && status.tone === 'st-ok' && !ollamaAddressAccepted(savedOllamaBaseUrl)) {
+        status = { word: 'Address refused', tone: 'st-warn' };
+      }
     } else if (!hasKey) status = { word: 'Not set up', tone: 'st-n' };
     else if (providerHostPermission(id) && !anthropicAccess) status = { word: 'Access needed', tone: 'st-warn' };
     else status = { word: 'Configured', tone: 'st-ok' };
@@ -344,6 +348,16 @@ async function refreshEngineStatuses() {
   }
   for (const [id, element] of engineStatusElements) setStatusWord(element, engineStatuses[id]);
   renderFigures();
+}
+
+/** True when the endpoint resolver accepts the saved Ollama address (an empty one means the default). */
+function ollamaAddressAccepted(savedBaseUrl) {
+  try {
+    resolveProviderEndpoint('ollama', savedBaseUrl);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 let lastRunAt = null;
