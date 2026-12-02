@@ -19,6 +19,7 @@ import {
   publishAnthropicCatalogProfiles,
   CLOUD_PROVIDER_MODES,
   providerHostPermission,
+  hasProviderHostAccess,
   requestProviderHostAccess,
   listProviderModels,
   planWindowWithCloud,
@@ -37,12 +38,9 @@ const tabPanels = document.querySelectorAll('.tab-panel');
 const toast = document.getElementById('toast');
 
 // Provider elements
-const providerPicker = document.getElementById('providerPicker');
-const providerSelector = document.getElementById('providerSelector');
 const providerSelectorName = document.getElementById('providerSelectorName');
 const providerSelectorDescription = document.getElementById('providerSelectorDescription');
 const providerSelectorMode = document.getElementById('providerSelectorMode');
-const providerSelectorAction = document.getElementById('providerSelectorAction');
 const providerList = document.getElementById('providerList');
 const panelGeminiDetails = document.getElementById('panel-gemini-details');
 const panelCompatibleDetails = document.getElementById('panel-compatible-details');
@@ -221,8 +219,13 @@ function providerSection(id, provider) {
   return provider.local ? 'server' : 'cloud';
 }
 
+const engineStatusElements = new Map();
+// Status words per engine, from the saved credentials and Chrome's host access.
+const engineStatuses = {};
+
 function renderProviderList() {
   providerList.textContent = '';
+  engineStatusElements.clear();
   for (const group of PROVIDER_GROUPS) {
     const legacy = group.section === 'legacy';
     const section = document.createElement(legacy ? 'details' : 'div');
@@ -239,7 +242,6 @@ function renderProviderList() {
 
     Object.entries(PROVIDER_CATALOG).forEach(([id, provider]) => {
       if (providerSection(id, provider) !== group.section) return;
-      const isLocal = provider.mode === 'local' || Boolean(provider.local);
       const label = document.createElement('label');
       label.className = 'provider-row';
 
@@ -247,6 +249,7 @@ function renderProviderList() {
       radio.type = 'radio';
       radio.name = 'providerSelect';
       radio.value = id;
+      radio.className = 'provider-radio';
 
       const copy = document.createElement('span');
       copy.className = 'provider-row-copy';
@@ -255,15 +258,11 @@ function renderProviderList() {
       const description = document.createElement('span');
       description.textContent = provider.description;
       copy.append(name, description);
-      label.append(radio, copy);
-
-      // Cloud rows sit under the cloud heading; only local rows say where they run.
-      if (isLocal) {
-        const mode = document.createElement('span');
-        mode.className = 'status-pill';
-        mode.textContent = provider.mode === 'local' ? 'Local' : 'Your server';
-        label.append(mode);
-      }
+      // Each row ends in its status word (Ready, Configured, Access needed, Not set up).
+      const status = document.createElement('span');
+      status.className = 'status st-n';
+      engineStatusElements.set(id, status);
+      label.append(radio, copy, status);
       rows.append(label);
     });
     section.append(heading, rows);
@@ -295,72 +294,105 @@ function syncProviderSelector(provider) {
     ? 'Legacy' : config.mode === 'local' ? 'Local' : config.local ? 'Your server' : 'Advanced';
 }
 
-function setProviderPickerA11y(collapsed) {
-  providerSelector.setAttribute('aria-expanded', String(!collapsed));
-  providerSelectorAction.textContent = collapsed ? 'Change' : 'Close';
-  providerList.toggleAttribute('inert', collapsed);
-  providerList.setAttribute('aria-hidden', String(collapsed));
+/** The storage key that holds an engine's API key. */
+function apiKeyStorageKey(provider) {
+  return provider === 'gemini_api' ? 'geminiApiKey' : providerSettingKey(provider, 'apiKey');
 }
 
-function waitForMotion(duration) {
-  return new Promise(resolve => setTimeout(resolve, duration));
+const STATUS_CLASSES = ['st-ok', 'st-warn', 'st-n'];
+function setStatusWord(element, status) {
+  if (!element) return;
+  element.textContent = status?.word || 'Unavailable';
+  STATUS_CLASSES.forEach(name => element.classList.remove(name));
+  element.classList.add(status?.tone || 'st-n');
 }
 
-function animateProviderRowsIntoSelector(provider) {
-  const target = providerSelector.getBoundingClientRect();
-  const targetX = target.left + Math.min(target.width * .56, 320);
-  const targetY = target.top + target.height / 2;
-  return [...providerList.querySelectorAll('.provider-row')].map((row, index) => {
-    const rect = row.getBoundingClientRect();
-    const dx = targetX - (rect.left + rect.width / 2);
-    const dy = targetY - (rect.top + rect.height / 2);
-    const isSelected = row.querySelector('input')?.value === provider;
-    return row.animate([
-      {
-        transform: 'translate(0, 0) scale(1)',
-        opacity: 1,
-        filter: 'blur(0)',
-        clipPath: 'inset(0 round 10px)'
-      },
-      {
-        offset: .7,
-        transform: `translate(${dx * .7}px, ${dy * .72}px) scale(${isSelected ? .94 : .88}, .52)`,
-        opacity: isSelected ? .82 : .38,
-        filter: 'blur(.5px)',
-        clipPath: 'inset(18% 4% round 10px)'
-      },
-      {
-        transform: `translate(${dx}px, ${dy}px) scale(.7, .12)`,
-        opacity: 0,
-        filter: 'blur(1.5px)',
-        clipPath: 'inset(46% 10% round 10px)'
-      }
-    ], {
-      duration: isSelected ? 320 : 260,
-      delay: Math.min(index * 16, 128),
-      easing: 'cubic-bezier(.16, 1, .3, 1)',
-      fill: 'forwards'
-    });
-  });
-}
-
-function animateProviderRowsOutOfSelector() {
-  return [...providerList.querySelectorAll('.provider-row')].map((row, index) => row.animate([
-    {
-      transform: 'translateY(-12px) scale(.985)',
-      opacity: 0,
-      clipPath: 'inset(42% 7% round 10px)'
-    },
-    {
-      transform: 'translateY(0) scale(1)',
-      opacity: 1,
-      clipPath: 'inset(0 round 10px)'
+/**
+ * Work out each engine's status word from what is saved on this device:
+ * Offline is always ready, keyed engines are configured once a key is saved,
+ * and Anthropic also needs Chrome's host access.
+ */
+async function refreshEngineStatuses() {
+  const keyNames = Object.keys(PROVIDER_CATALOG).map(apiKeyStorageKey);
+  let stored = null;
+  try {
+    stored = await chrome.storage.local.get([...keyNames, 'openaiOAuthToken']);
+  } catch {
+    stored = null;
+  }
+  let anthropicAccess = false;
+  try {
+    anthropicAccess = await hasProviderHostAccess('anthropic');
+  } catch {
+    anthropicAccess = false;
+  }
+  for (const [id, config] of Object.entries(PROVIDER_CATALOG)) {
+    if (!stored) {
+      engineStatuses[id] = null;
+      continue;
     }
-  ], {
-    duration: 240,
-    delay: Math.min(index * 14, 112),
-    easing: 'cubic-bezier(.16, 1, .3, 1)'
-  }));
+    const hasKey = Boolean(stored[apiKeyStorageKey(id)]) || (id === 'openai' && Boolean(stored.openaiOAuthToken));
+    let status;
+    if (config.mode === 'local') status = { word: 'Ready', tone: 'st-ok' };
+    else if (config.keyOptional) {
+      status = hasKey || savedProvider === id || (id === 'ollama' && savedOllamaBaseUrl)
+        ? { word: 'Configured', tone: 'st-ok' } : { word: 'Not set up', tone: 'st-n' };
+    } else if (!hasKey) status = { word: 'Not set up', tone: 'st-n' };
+    else if (providerHostPermission(id) && !anthropicAccess) status = { word: 'Access needed', tone: 'st-warn' };
+    else status = { word: 'Configured', tone: 'st-ok' };
+    engineStatuses[id] = status;
+  }
+  for (const [id, element] of engineStatusElements) setStatusWord(element, engineStatuses[id]);
+  renderFigures();
+}
+
+let lastRunAt = null;
+let providerUsageCalls = null;
+let rulesLoaded = false;
+
+function formatRunDate(timestamp) {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
+  try {
+    return new Date(timestamp).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  } catch {
+    return null;
+  }
+}
+
+function setFigure(id, text, unitId, unit) {
+  const element = document.getElementById(id);
+  if (element) element.textContent = text;
+  const unitElement = unitId ? document.getElementById(unitId) : null;
+  if (unitElement) {
+    unitElement.textContent = unit || '';
+    unitElement.classList.toggle('hidden', !unit);
+  }
+}
+
+/** The four band figures on each section, from the same data the page shows below them. */
+function renderFigures() {
+  const engine = PROVIDER_CATALOG[resolveProvider(savedProvider)];
+  setFigure('figEngine', engine?.name || 'Unavailable');
+  setStatusWord(document.getElementById('figEngineStatus'), engineStatuses[resolveProvider(savedProvider)]);
+  const calls = providerUsageCalls;
+  setFigure('figRequests', calls === null ? 'Unavailable' : calls.toLocaleString(), 'figRequestsUnit',
+    calls === null ? '' : calls === 1 ? 'request' : 'requests');
+  const runDate = lastRunAt === null ? 'Unavailable' : formatRunDate(lastRunAt) || 'None';
+  setFigure('figEngineLastRun', runDate);
+  setFigure('figBehaviourLastRun', runDate);
+
+  const ruleCount = rulesLoaded ? cachedRules.length : null;
+  const matchTotal = rulesLoaded
+    ? cachedRules.reduce((total, rule) => total + Math.max(0, Number(rule.matchCount ?? 1) || 0), 0) : null;
+  setFigure('figRulesSaved', ruleCount === null ? 'Unavailable' : ruleCount.toLocaleString(), 'figRulesSavedUnit',
+    ruleCount === null ? '' : ruleCount === 1 ? 'rule' : 'rules');
+  setFigure('figRulesMatches', matchTotal === null ? 'Unavailable' : matchTotal.toLocaleString(), 'figRulesMatchesUnit',
+    matchTotal === null ? '' : matchTotal === 1 ? 'match' : 'matches');
+
+  const strategy = Array.from(groupingStrategyInputs).find(input => input.checked)?.value;
+  setFigure('figStrategy', strategy === 'site' ? 'By site' : strategy === 'task' ? 'By task' : 'Unavailable');
+  setFigure('figToolbar', prefOneClickMode.checked ? 'On' : 'Off');
+  setFigure('figAutoGroup', prefAutoGroup.checked ? 'On' : 'Off');
 }
 
 function focusProviderDetails(provider) {
@@ -381,54 +413,19 @@ function focusProviderDetails(provider) {
   });
 }
 
-async function collapseProviderPicker(provider, { animate = false, focusDetails = false } = {}) {
-  const transitionId = ++providerTransitionId;
+/**
+ * The register stays open: mark the chosen engine in the band and the detail
+ * head, open the Legacy disclosure when it holds that engine, and optionally
+ * move focus to its settings (deep links from the popup).
+ */
+function showSelectedEngine(provider, { focusDetails = false } = {}) {
   syncProviderSelector(provider);
-  setProviderPickerA11y(true);
-
-  const shouldAnimate = animate && !reducedMotion.matches && !providerPicker.classList.contains('is-collapsed');
-  providerPicker.classList.add('is-animating');
-  providerSelector.disabled = true;
-  const animations = shouldAnimate ? animateProviderRowsIntoSelector(provider) : [];
-
-  if (shouldAnimate) {
-    requestAnimationFrame(() => providerPicker.classList.add('is-collapsed'));
-  } else {
-    providerPicker.classList.add('is-collapsed');
+  if (LEGACY_PROVIDERS.includes(provider)) {
+    const legacy = document.getElementById('providerLegacy');
+    if (legacy) legacy.open = true;
   }
-  if (shouldAnimate) {
-    await Promise.all([
-      ...animations.map(animation => animation.finished.catch(() => undefined)),
-      waitForMotion(360)
-    ]);
-  }
-
-  if (transitionId !== providerTransitionId) return;
-  animations.forEach(animation => animation.cancel());
-  providerPicker.classList.remove('is-animating');
-  providerPicker.classList.add('is-ready');
-  providerSelector.disabled = false;
+  renderFigures();
   if (focusDetails) focusProviderDetails(provider);
-}
-
-async function expandProviderPicker() {
-  if (!providerPicker.classList.contains('is-collapsed')) return;
-  const transitionId = ++providerTransitionId;
-  setProviderPickerA11y(false);
-  providerPicker.classList.remove('is-collapsed');
-  if (LEGACY_PROVIDERS.includes(selectedProvider)) document.getElementById('providerLegacy').open = true;
-
-  let animations = [];
-  if (!reducedMotion.matches) {
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    animations = animateProviderRowsOutOfSelector();
-    await Promise.all(animations.map(animation => animation.finished.catch(() => undefined)));
-  }
-
-  if (transitionId !== providerTransitionId) return;
-  animations.forEach(animation => animation.cancel());
-  const selectedRadio = document.querySelector(`input[name="providerSelect"][value="${selectedProvider}"]`);
-  selectedRadio?.focus({ preventScroll: true });
 }
 
 function modelUi(provider) {
@@ -797,13 +794,6 @@ async function activatePendingProvider(provider) {
 }
 
 renderProviderList();
-providerSelector.addEventListener('click', () => {
-  if (providerPicker.classList.contains('is-collapsed')) {
-    expandProviderPicker();
-  } else {
-    collapseProviderPicker(selectedProvider, { animate: true });
-  }
-});
 
 getProviderRadios().forEach(radio => {
   radio.addEventListener('change', async (e) => {
@@ -829,7 +819,7 @@ getProviderRadios().forEach(radio => {
       pendingCloudProvider = provider;
       updateProviderPanels(provider);
       renderPendingNote();
-      await collapseProviderPicker(provider, { animate: true, focusDetails: true });
+      showSelectedEngine(provider);
       return;
     }
     pendingCloudProvider = null;
@@ -846,7 +836,7 @@ getProviderRadios().forEach(radio => {
       saveError = error;
       savePromise = Promise.resolve();
     }
-    await collapseProviderPicker(provider, { animate: true, focusDetails: true });
+    showSelectedEngine(provider);
     await savePromise;
     if (!saveError) {
       showToast(`${PROVIDER_CATALOG[provider].name} selected.`);
@@ -877,7 +867,7 @@ async function loadSettings() {
   renderReasoningControl('gemini_api', geminiModel.value, geminiReasoningEffort, geminiReasoningHelp);
 
   updateProviderPanels(currentProvider);
-  await collapseProviderPicker(currentProvider);
+  showSelectedEngine(currentProvider);
 
   prefOneClickMode.checked = Boolean(syncData.oneClickIconMode);
   prefCollapseGroups.checked = Boolean(syncData.collapseGroupsOnCreation);
@@ -889,15 +879,18 @@ async function loadSettings() {
   await loadLearnedRules();
   await loadRunDiagnostics();
   await loadProviderUsage();
+  await refreshEngineStatuses();
 }
 
 async function loadRunDiagnostics() {
   if (!diagEngine) return;
   const { foldnex_last_run: run } = await chrome.storage.local.get('foldnex_last_run');
+  lastRunAt = Number(run?.timestamp) || 0;
+  renderFigures();
   if (!run) {
     diagEngine.textContent = 'No run recorded';
     for (const field of [diagSource, diagOutcome, diagTokens, diagLatency, diagQuality, diagFallback, diagReasoning, diagReasoningTokens]) {
-      field.textContent = '—';
+      field.textContent = 'None';
     }
     return;
   }
@@ -933,7 +926,7 @@ async function loadRunDiagnostics() {
     ? `${run.promptTokens || 0} in · ${run.completionTokens || 0} out · ${run.cachedTokens || 0} cached`
     : sharedCloudResult ? 'No new request tokens · shared result'
       : didModelWork ? 'Provider usage not reported' : 'Local or cache result';
-  diagLatency.textContent = run.latencyMs ? `${run.latencyMs} ms total` : '—';
+  diagLatency.textContent = run.latencyMs ? `${run.latencyMs} ms total` : 'Not recorded';
   diagQuality.textContent = run.qualityFlags?.length ? run.qualityFlags.join(' · ') : 'Passed';
   // Older records may contain arbitrary text. Display only known classes and details.
   const fallbackCodes = new Set(['permission', 'refusal', 'max_tokens', 'timeout', 'quota', 'auth', 'network', 'rejected', 'provider_error']);
@@ -984,6 +977,7 @@ async function loadProviderUsage() {
     const summary = await readProviderUsageSummary();
     const count = value => Math.max(0, Number(value) || 0).toLocaleString();
     usageRequests.textContent = count(summary.calls);
+    providerUsageCalls = Math.max(0, Number(summary.calls) || 0);
     usageTokens.textContent = `${count(summary.promptTokens)} in · ${count(summary.completionTokens)} out · ${count(summary.totalTokens)} total`;
     usageCache.textContent = `${count(summary.cachedTokens)} read · ${count(summary.cacheWriteTokens)} written`;
     usageReasoning.textContent = count(summary.reasoningTokens);
@@ -997,7 +991,9 @@ async function loadProviderUsage() {
       : summary.calls > 0 ? 'Token usage reported for all requests' : 'No requests recorded';
   } catch {
     fields.forEach(field => { field.textContent = 'Unavailable'; });
+    providerUsageCalls = null;
   }
+  renderFigures();
 }
 
 btnClearDiagnostics.addEventListener('click', async () => {
@@ -1295,7 +1291,9 @@ btnTestCompatible.addEventListener('click', async () => {
  */
 async function loadLearnedRules() {
   cachedRules = await LearningCache.getRules();
+  rulesLoaded = true;
   filterRules();
+  renderFigures();
 }
 
 /**
@@ -1306,6 +1304,7 @@ function renderRules(rules) {
 
   noRulesMsg.classList.toggle('hidden', cachedRules.length !== 0);
   noRuleMatches.classList.toggle('hidden', cachedRules.length === 0 || rules.length !== 0);
+  document.getElementById('rulesTable')?.classList.toggle('hidden', rules.length === 0);
   if (rules.length === 0) return;
 
   rules.forEach(rule => {
@@ -1313,40 +1312,49 @@ function renderRules(rules) {
 
     // Pattern (safe code element)
     const tdPattern = document.createElement('td');
+    tdPattern.className = 'rule-pattern';
+    tdPattern.setAttribute('data-label', 'Pattern');
     const codeElem = document.createElement('code');
     codeElem.textContent = String(rule.pattern ?? '');
     tdPattern.appendChild(codeElem);
 
-    // Category
+    // Group: Chrome's colour as a square, then the name
     const tdCategory = document.createElement('td');
-    tdCategory.textContent = String(rule.category ?? '');
-    tdCategory.style.fontWeight = '600';
-
-    // Color
-    const tdColor = document.createElement('td');
-    const colorPill = document.createElement('span');
-    colorPill.className = 'color-badge';
-    colorPill.style.backgroundColor = getChromeColorHex(rule.color);
-    tdColor.appendChild(colorPill);
-    tdColor.appendChild(document.createTextNode(rule.color || 'blue'));
+    tdCategory.setAttribute('data-label', 'Group');
+    const group = document.createElement('span');
+    group.className = 'rule-group';
+    const colorMark = document.createElement('span');
+    colorMark.className = 'gmark';
+    colorMark.style.backgroundColor = getChromeColorHex(rule.color);
+    colorMark.setAttribute('aria-hidden', 'true');
+    const groupName = document.createElement('span');
+    groupName.textContent = String(rule.category ?? '');
+    const colorName = document.createElement('span');
+    colorName.className = 'visually-hidden';
+    colorName.textContent = `, ${rule.color || 'blue'}`;
+    group.append(colorMark, groupName, colorName);
+    tdCategory.appendChild(group);
 
     // Confidence
     const tdConf = document.createElement('td');
+    tdConf.className = 'num';
+    tdConf.setAttribute('data-label', 'Confidence');
     tdConf.textContent = `${Math.round((rule.confidence ?? 0.8) * 100)}%`;
 
     // Matches
     const tdMatches = document.createElement('td');
+    tdMatches.className = 'num';
+    tdMatches.setAttribute('data-label', 'Matches');
     tdMatches.textContent = String(rule.matchCount ?? 1);
 
     // Action
     const tdAction = document.createElement('td');
+    tdAction.className = 'num rule-action';
     const btnDelete = document.createElement('button');
-    btnDelete.className = 'danger-btn small-btn';
-    const deleteIcon = document.createElement('span');
-    deleteIcon.className = 'material-symbols-rounded';
-    deleteIcon.setAttribute('aria-hidden', 'true');
-    deleteIcon.textContent = 'delete';
-    btnDelete.append(deleteIcon, document.createTextNode('Delete'));
+    btnDelete.type = 'button';
+    btnDelete.className = 'lnk lnk-quiet';
+    btnDelete.textContent = 'Remove';
+    btnDelete.setAttribute('aria-label', `Remove rule for ${String(rule.pattern ?? '')}`);
     btnDelete.addEventListener('click', async () => {
       await LearningCache.deleteRule(rule.pattern);
       showToast(`Deleted rule for ${rule.pattern}`);
@@ -1356,7 +1364,6 @@ function renderRules(rules) {
 
     tr.appendChild(tdPattern);
     tr.appendChild(tdCategory);
-    tr.appendChild(tdColor);
     tr.appendChild(tdConf);
     tr.appendChild(tdMatches);
     tr.appendChild(tdAction);
@@ -1380,6 +1387,13 @@ function filterRules() {
 }
 
 searchRulesInput.addEventListener('input', filterRules);
+
+const newRuleColorMark = document.getElementById('newRuleColorMark');
+function renderNewRuleColor() {
+  if (newRuleColorMark) newRuleColorMark.style.backgroundColor = getChromeColorHex(newRuleColor.value);
+}
+newRuleColor.addEventListener('change', renderNewRuleColor);
+renderNewRuleColor();
 btnClearRulesSearch.addEventListener('click', () => {
   searchRulesInput.value = '';
   filterRules();
@@ -1600,6 +1614,7 @@ if (btnImportRules && importFileInput) {
 groupingStrategyInputs.forEach(input => {
   input.addEventListener('change', async (e) => {
     if (!e.target.checked) return;
+    renderFigures();
     await chrome.storage.sync.set({ groupingStrategy: e.target.value });
     showToast(e.target.value === 'site'
       ? 'Site-category grouping selected.'
@@ -1608,6 +1623,7 @@ groupingStrategyInputs.forEach(input => {
 });
 
 prefOneClickMode.addEventListener('change', async (e) => {
+  renderFigures();
   await chrome.storage.sync.set({ oneClickIconMode: e.target.checked });
   showToast(e.target.checked ? '1-Click icon mode enabled!' : 'Popup menu mode enabled.');
 });
@@ -1627,6 +1643,7 @@ prefOpenaiPriority.addEventListener('change', async (e) => {
 });
 
 prefAutoGroup.addEventListener('change', async (e) => {
+  renderFigures();
   await chrome.storage.sync.set({ autoGroupNewTabs: e.target.checked });
   showToast(e.target.checked ? 'New tabs will join matching groups.' : 'Auto-grouping off.');
 });
@@ -1661,13 +1678,14 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       if (matchingRadio && !matchingRadio.checked) {
         matchingRadio.checked = true;
         updateProviderPanels(newProv);
-        collapseProviderPicker(newProv);
+        showSelectedEngine(newProv);
       } else {
         renderOnDeviceSettings();
       }
     }
     if (changes.autoGroupNewTabs !== undefined) {
       prefAutoGroup.checked = Boolean(changes.autoGroupNewTabs.newValue);
+      renderFigures();
     }
     if (changes.openaiPriority !== undefined && !openaiPriorityDraft?.touched) {
       prefOpenaiPriority.checked = changes.openaiPriority.newValue !== false;
@@ -1690,9 +1708,11 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       const strategy = changes.groupingStrategy.newValue === 'site' ? 'site' : 'task';
       const strategyInput = document.querySelector(`input[name="groupingStrategy"][value="${strategy}"]`);
       if (strategyInput) strategyInput.checked = true;
+      renderFigures();
     }
     if (changes.oneClickIconMode !== undefined) {
       prefOneClickMode.checked = Boolean(changes.oneClickIconMode.newValue);
+      renderFigures();
     }
     if (changes.collapseGroupsOnCreation !== undefined) {
       prefCollapseGroups.checked = Boolean(changes.collapseGroupsOnCreation.newValue);
@@ -1702,8 +1722,17 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     if (changes[LearningCache.STORAGE_KEY]) loadLearnedRules();
     if (changes.foldnex_last_run) loadRunDiagnostics();
     if (changes[PROVIDER_USAGE_KEY]) loadProviderUsage();
+    const credentialKeys = [...Object.keys(PROVIDER_CATALOG).map(apiKeyStorageKey), 'openaiOAuthToken'];
+    if (credentialKeys.some(key => changes[key])) refreshEngineStatuses();
   }
+  if (areaName === 'sync' && (changes.provider || changes[OLLAMA_BASE_URL_KEY])) refreshEngineStatuses();
   });
+}
+
+// Anthropic's status word follows Chrome's host access as it is granted or removed.
+for (const event of ['onAdded', 'onRemoved']) {
+  const target = typeof chrome !== 'undefined' ? chrome.permissions?.[event] : null;
+  if (typeof target?.addListener === 'function') target.addListener(() => { refreshEngineStatuses(); });
 }
 
 /**
@@ -1730,9 +1759,9 @@ async function openEngineSection() {
     radios.forEach(radio => { radio.checked = radio.value === 'openai'; });
     updateProviderPanels('openai');
     renderPendingNote();
-    await collapseProviderPicker('openai', { focusDetails: true });
+    showSelectedEngine('openai', { focusDetails: true });
   } else {
-    await collapseProviderPicker(current, { focusDetails: true });
+    showSelectedEngine(current, { focusDetails: true });
   }
 }
 window.addEventListener('hashchange', () => {
@@ -1751,9 +1780,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     console.warn('[Foldnex] Settings could not be loaded; keeping the engine chooser available.', error);
     const firstRadio = getProviderRadios()[0];
     if (firstRadio) firstRadio.checked = true;
-    syncProviderSelector(firstRadio?.value || DEFAULT_PROVIDER);
-    providerPicker.classList.add('is-ready');
-    await expandProviderPicker();
+    showSelectedEngine(firstRadio?.value || DEFAULT_PROVIDER);
     return;
   }
   await openEngineSection().catch(error => console.warn('[Foldnex] Could not open the engine section.', error));

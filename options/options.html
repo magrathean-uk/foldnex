@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-GB">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -9,428 +9,493 @@
   <link rel="stylesheet" href="options.css">
 </head>
 <body>
-  <div class="app-layout">
-    <aside class="sidebar">
-      <div class="sidebar-brand">
-        <img src="../icons/icon32.png" alt="" class="brand-logo">
-        <span class="brand-copy">
-          <span class="brand-name">Foldnex</span>
-          <span class="brand-sub">Settings</span>
-        </span>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brandrow">
+        <img src="../icons/icon32.png" alt="" class="brand-logo" width="20" height="20">
+        <span class="brand-name">Foldnex</span>
       </div>
-      <nav class="nav-menu" role="tablist" aria-label="Settings sections">
-        <button id="nav-providers" class="nav-item active" type="button" role="tab" aria-controls="tab-providers" aria-selected="true" tabindex="0" data-tab="providers">
-          <span class="material-symbols-rounded" aria-hidden="true">tune</span>
-          Grouping engines
-        </button>
-        <button id="nav-learning" class="nav-item" type="button" role="tab" aria-controls="tab-learning" aria-selected="false" tabindex="-1" data-tab="learning">
-          <span class="material-symbols-rounded" aria-hidden="true">rule</span>
-          Rules & memory
-        </button>
-        <button id="nav-behavior" class="nav-item" type="button" role="tab" aria-controls="tab-behavior" aria-selected="false" tabindex="-1" data-tab="behavior">
-          <span class="material-symbols-rounded" aria-hidden="true">settings</span>
-          Behaviour
-        </button>
-      </nav>
-      <div class="sidebar-footer">
-        <span class="version-label" id="appVersion">Foldnex v2.4.1</span>
-        <div class="sidebar-footer-links">
-          <a href="https://magrathean.uk/donate/" target="_blank" rel="noopener noreferrer">Donate</a>
-          <a href="https://github.com/magrathean-uk/foldnex/blob/main/docs/legal/privacy.md" target="_blank" rel="noopener noreferrer">Privacy policy</a>
+      <nav class="rail-nav" aria-label="Settings">
+        <div class="kicker rail-kicker" aria-hidden="true">Settings</div>
+        <div class="nav-menu" role="tablist" aria-label="Settings sections">
+          <button id="nav-providers" class="nav-item active" type="button" role="tab" aria-controls="tab-providers" aria-selected="true" tabindex="0" data-tab="providers">
+            <span class="material-symbols-rounded" aria-hidden="true">tune</span>
+            <span class="nav-label">Engines</span>
+          </button>
+          <button id="nav-learning" class="nav-item" type="button" role="tab" aria-controls="tab-learning" aria-selected="false" tabindex="-1" data-tab="learning">
+            <span class="material-symbols-rounded" aria-hidden="true">rule</span>
+            <span class="nav-label">Rules</span>
+          </button>
+          <button id="nav-behavior" class="nav-item" type="button" role="tab" aria-controls="tab-behavior" aria-selected="false" tabindex="-1" data-tab="behavior">
+            <span class="material-symbols-rounded" aria-hidden="true">settings</span>
+            <span class="nav-label">Behaviour</span>
+          </button>
         </div>
+      </nav>
+      <div class="rail-foot">
+        <span class="version-label" id="appVersion">Foldnex v2.4.1</span>
+        <a href="https://github.com/magrathean-uk/foldnex/blob/main/docs/legal/privacy.md" target="_blank" rel="noopener noreferrer">Privacy policy</a>
+        <a href="https://magrathean.uk/donate/" target="_blank" rel="noopener noreferrer">Donate</a>
       </div>
     </aside>
 
-    <main class="main-content">
+    <main class="main">
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-      <!-- Grouping engines -->
+      <!-- Engines -->
       <section id="tab-providers" class="tab-panel active" role="tabpanel" aria-labelledby="nav-providers">
-        <header id="engine" class="section-header">
-          <h2>Grouping engines</h2>
-          <p class="section-subtitle">Choose how Foldnex understands the tabs in your current window.</p>
+        <header id="engine" class="band">
+          <div class="band-head">
+            <div class="kicker kicker-accent">Settings</div>
+            <h1 class="band-title">Engines</h1>
+            <p class="band-desc">Choose what reads your tabs when you group by task. Grouping by site never uses an engine.</p>
+          </div>
+          <dl class="figs">
+            <div class="fig"><dt>Selected engine</dt><dd id="figEngine" class="fig-v">Unavailable</dd></div>
+            <div class="fig"><dt>Status</dt><dd id="figEngineStatus" class="fig-v fig-word">Unavailable</dd></div>
+            <div class="fig"><dt>Since last cleared</dt><dd class="fig-v"><span id="figRequests">Unavailable</span> <small id="figRequestsUnit">requests</small></dd></div>
+            <div class="fig"><dt>Last cleanup</dt><dd id="figEngineLastRun" class="fig-v fig-word">Unavailable</dd></div>
+          </dl>
         </header>
 
-        <section class="group engine-group" aria-labelledby="engineGroupTitle">
-          <div class="group-head">
-            <h3 id="engineGroupTitle">Engine</h3>
-            <p class="group-help">Offline smart mode groups on this device. Ollama uses the server you set, and that server may itself run cloud models. Cloud providers use your own credentials (OpenAI also takes a bearer token) and send page titles and a short site hint only for By task cleanups, never for tabs your rules keep back. Anthropic also needs Chrome access.</p>
-          </div>
-          <div id="providerPicker" class="provider-picker is-collapsed">
-            <button id="providerSelector" class="provider-selector" type="button" aria-expanded="false" aria-controls="providerList">
-              <span class="provider-selector-icon material-symbols-rounded" aria-hidden="true">tune</span>
-              <span class="provider-selector-copy">
-                <span class="provider-selector-label">Selected engine</span>
-                <strong id="providerSelectorName">Choose a grouping engine</strong>
-                <span id="providerSelectorDescription">Select an engine to configure it.</span>
-              </span>
-              <span id="providerSelectorMode" class="status-pill">Engine</span>
-              <span id="providerSelectorAction" class="provider-selector-action">Change</span>
-            </button>
-            <div id="providerOptionsShell" class="provider-options-shell">
-              <div class="provider-options-clip">
-                <div id="providerList" class="provider-list" role="group" aria-label="Grouping engine" aria-hidden="true" inert></div>
+        <div class="sheet">
+          <div class="sheet-main">
+            <section class="ssec engine-group" aria-labelledby="engineGroupTitle">
+              <div class="sechead">
+                <h2 id="engineGroupTitle" class="sectitle">Engine</h2>
+                <span id="engineCount" class="sechead-aside"></span>
               </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Shown while first-run Cloud setup waits for a key; the saved engine stays active until then. -->
-        <div id="pendingEngineNote" class="pending-engine-note hidden" role="status"></div>
-
-        <!-- Google Gemini -->
-        <div id="panel-gemini-details" class="provider-settings-box group hidden" tabindex="-1">
-          <div class="group-head">
-            <h3>Google Gemini configuration</h3>
-          </div>
-          <div class="form-group">
-            <label for="geminiApiKey">API key</label>
-            <div class="api-key-row">
-              <div class="input-with-action">
-                <input type="password" id="geminiApiKey" placeholder="AIzaSy...">
-                <button type="button" id="btnToggleGeminiKey" class="icon-input-btn" aria-label="Show Gemini API key" title="Show API key"><span class="material-symbols-rounded" aria-hidden="true">visibility</span></button>
+              <div id="providerPicker" class="provider-picker">
+                <div id="providerList" class="provider-list" role="group" aria-labelledby="engineGroupTitle"></div>
               </div>
-              <button id="btnTestGemini" class="secondary-btn" type="button">Test connection</button>
-            </div>
-            <span class="form-help">Get a key from <a href="https://aistudio.google.com/app/apikey" target="_blank">Google AI Studio</a>. Stored only in Chrome local storage on this device. The key you type is sent to Google to list models, even before you save.</span>
+            </section>
+
+            <!-- Shown while first-run Cloud setup waits for a key; the saved engine stays active until then. -->
+            <div id="pendingEngineNote" class="note wash-warn pending-engine-note hidden" role="status"></div>
+
+            <section class="ssec engine-detail" aria-labelledby="providerSelectorName">
+              <div class="sechead sechead-tall">
+                <span class="engine-head-copy">
+                  <h2 id="providerSelectorName" class="sectitle">Choose a grouping engine</h2>
+                  <span id="providerSelectorDescription" class="caption">Select an engine to configure it.</span>
+                </span>
+                <span id="providerSelectorMode" class="status st-n">Engine</span>
+              </div>
+
+              <!-- Google Gemini -->
+              <div id="panel-gemini-details" class="provider-settings-box hidden" tabindex="-1">
+                <h3 class="visually-hidden">Google Gemini configuration</h3>
+                <div class="form-group">
+                  <label for="geminiApiKey">API key</label>
+                  <div class="ctl">
+                    <div class="api-key-row">
+                      <div class="input-with-action">
+                        <input type="password" id="geminiApiKey" class="form-input" autocomplete="off" placeholder="AIzaSy...">
+                        <button type="button" id="btnToggleGeminiKey" class="icon-input-btn" aria-label="Show Gemini API key" title="Show API key"><span class="material-symbols-rounded" aria-hidden="true">visibility</span></button>
+                      </div>
+                      <button id="btnTestGemini" class="btn line" type="button">Test connection</button>
+                    </div>
+                    <span class="form-help">Get a key from <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. Stored only in Chrome local storage on this device. The key you type is sent to Google to list models, even before you save.</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="geminiModelOptions">Model</label>
+                  <div class="ctl">
+                    <div class="model-picker-row">
+                      <select id="geminiModelOptions" class="form-select" aria-describedby="geminiModelsStatus"><option value="">Custom model…</option></select>
+                      <button id="btnRefreshGeminiModels" class="btn line" type="button">Refresh models</button>
+                    </div>
+                    <div id="geminiCustomModel" class="custom-model-field">
+                      <label for="geminiModel">Custom model ID</label>
+                      <input type="text" id="geminiModel" class="form-input" autocomplete="off" placeholder="gemini-flash-lite-latest">
+                    </div>
+                    <span id="geminiModelsStatus" class="form-help" role="status" aria-live="polite">Enter an API key to load the live catalogue.</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="geminiReasoningEffort">Reasoning effort</label>
+                  <div class="ctl">
+                    <select id="geminiReasoningEffort" class="form-select" disabled>
+                      <option value="">Checking model support…</option>
+                    </select>
+                    <span id="geminiReasoningHelp" class="form-help" role="status">Reasoning options depend on the selected model.</span>
+                  </div>
+                </div>
+
+                <div class="act">
+                  <button id="btnSaveGemini" class="btn fill" type="button">Save Gemini settings</button>
+                </div>
+              </div>
+
+              <!-- OpenAI-compatible and Anthropic providers -->
+              <div id="panel-compatible-details" class="provider-settings-box hidden" tabindex="-1">
+                <h3 id="compatibleProviderTitle" class="visually-hidden">Provider configuration</h3>
+                <div class="form-group">
+                  <label for="compatibleApiKey" id="compatibleApiKeyLabel">API key</label>
+                  <div class="ctl">
+                    <div class="api-key-row">
+                      <div class="input-with-action">
+                        <input type="password" id="compatibleApiKey" class="form-input" autocomplete="off" placeholder="Paste provider key">
+                        <button type="button" id="btnToggleCompatibleKey" class="icon-input-btn" aria-label="Show API key" title="Show API key"><span class="material-symbols-rounded" aria-hidden="true">visibility</span></button>
+                      </div>
+                      <button id="btnTestCompatible" class="btn line" type="button">Test connection</button>
+                    </div>
+                    <span class="form-help">Stored only in Chrome local storage on this device. The key you type is sent to this provider’s address to list models, even before you save.</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="compatibleModelOptions">Model</label>
+                  <div class="ctl">
+                    <div class="model-picker-row">
+                      <select id="compatibleModelOptions" class="form-select" aria-describedby="compatibleModelsStatus"><option value="">Custom model…</option></select>
+                      <button id="btnRefreshCompatibleModels" class="btn line" type="button">Refresh models</button>
+                    </div>
+                    <div id="compatibleCustomModel" class="custom-model-field">
+                      <label for="compatibleModel">Custom model ID</label>
+                      <input type="text" id="compatibleModel" class="form-input" autocomplete="off">
+                    </div>
+                    <span id="compatibleModelsStatus" class="form-help" role="status" aria-live="polite">Add a key to load the provider’s live catalogue.</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="compatibleReasoningEffort">Reasoning effort</label>
+                  <div class="ctl">
+                    <select id="compatibleReasoningEffort" class="form-select" disabled>
+                      <option value="">Checking model support…</option>
+                    </select>
+                    <span id="compatibleReasoningHelp" class="form-help" role="status">Reasoning options depend on the selected model.</span>
+                  </div>
+                </div>
+
+                <div id="openaiPrioritySection" class="form-group form-switch hidden">
+                  <span class="form-label" id="openaiPriorityLabel">Priority processing</span>
+                  <div class="ctl ctl-switch">
+                    <label class="switch">
+                      <input type="checkbox" id="prefOpenaiPriority" aria-label="Use OpenAI priority processing">
+                      <span class="slider round"></span>
+                    </label>
+                    <span class="form-help">Off uses standard processing. Priority can cost more. For a new OpenAI setup, Save provider confirms this choice. Availability and speed are up to OpenAI.</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="compatibleBaseUrl">API base URL</label>
+                  <div class="ctl">
+                    <input type="text" id="compatibleBaseUrl" class="form-input" readonly>
+                    <span id="compatibleBaseUrlNote" class="form-help form-note hidden"></span>
+                  </div>
+                </div>
+
+                <div id="oauthSection" class="sub-section hidden">
+                  <div class="form-group">
+                    <label for="openaiOAuthToken">Bearer token</label>
+                    <div class="ctl">
+                      <input type="password" id="openaiOAuthToken" placeholder="Optional" class="form-input" autocomplete="off">
+                      <span class="form-help">Optional bearer token supplied by you and stored only in Chrome local storage on this device. An API key takes priority. To remove OpenAI authentication, clear both fields and save.</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="act">
+                  <button id="btnSaveCompatible" class="btn fill" type="button">Save provider</button>
+                </div>
+              </div>
+
+              <!-- Offline smart mode -->
+              <div id="panel-offline-details" class="provider-settings-box hidden" tabindex="-1">
+                <h3 class="visually-hidden">Offline smart mode</h3>
+                <div class="note">
+                  <div id="offlineSummary">Groups tabs on this device from their titles, words from their addresses and a small word table built into Foldnex. Nothing is sent.</div>
+                </div>
+                <div class="note"><b>Late or failed requests.</b> If a cloud or Ollama request fails or answers late, Foldnex applies this mode’s grouping; that request has already been sent.</div>
+                <div class="note"><b>Private windows.</b> Private windows always use this mode, whatever engine is selected: nothing is sent from them.</div>
+              </div>
+
+              <!-- Ollama on this device only: how long its model stays loaded -->
+              <section id="onDeviceSettings" class="provider-settings-box on-device-settings hidden" aria-labelledby="onDeviceHeading">
+                <div class="sechead">
+                  <h3 id="onDeviceHeading" class="sectitle">Model memory</h3>
+                </div>
+                <div id="modelUnloadRow" class="form-group">
+                  <label for="prefModelUnloadAfter">Unload the Ollama model</label>
+                  <div class="ctl">
+                    <select id="prefModelUnloadAfter" class="form-select" aria-describedby="modelUnloadHelp">
+                      <option value="immediately">Right after use</option>
+                      <option value="2m">After 2 minutes</option>
+                      <option value="5m">After 5 minutes (default)</option>
+                      <option value="15m">After 15 minutes</option>
+                      <option value="60m">After 1 hour</option>
+                      <option value="never">Keep loaded</option>
+                    </select>
+                    <span id="modelUnloadHelp" class="form-help">How long Ollama keeps the model loaded after a cleanup. Foldnex sends this to Ollama with each cleanup request; your Ollama server decides whether to honour it. The Ollama server on this device is the first hop: it can itself run cloud models.</span>
+                  </div>
+                </div>
+              </section>
+            </section>
           </div>
 
-          <div class="form-group">
-            <label for="geminiModelOptions">Model</label>
-            <div class="model-picker-row">
-              <select id="geminiModelOptions" class="form-select" aria-describedby="geminiModelsStatus"><option value="">Custom model…</option></select>
-              <button id="btnRefreshGeminiModels" class="secondary-btn" type="button">Refresh models</button>
-            </div>
-            <div id="geminiCustomModel" class="custom-model-field">
-              <label for="geminiModel">Custom model ID</label>
-              <input type="text" id="geminiModel" class="form-input" autocomplete="off" placeholder="gemini-flash-lite-latest">
-            </div>
-            <span id="geminiModelsStatus" class="form-help" role="status" aria-live="polite">Enter an API key to load the live catalog.</span>
-          </div>
+          <div class="sheet-side">
+            <section class="ssec" aria-labelledby="sentTitle">
+              <div class="sechead">
+                <h2 id="sentTitle" class="sectitle">What is sent</h2>
+              </div>
+              <div class="note"><b>Offline smart mode.</b> Groups on this device. Nothing is sent.</div>
+              <div class="note"><b>Cloud providers.</b> Use your own credentials (OpenAI also takes a bearer token) and receive page titles and a short site hint only for By task cleanups, never for tabs your rules keep back. Anthropic also needs Chrome access.</div>
+              <div class="note"><b>Ollama.</b> Uses the server you set, and that server may itself run cloud models.</div>
+            </section>
 
-          <div class="form-group">
-            <label for="geminiReasoningEffort">Reasoning effort</label>
-            <select id="geminiReasoningEffort" class="form-select" disabled>
-              <option value="">Checking model support…</option>
-            </select>
-            <span id="geminiReasoningHelp" class="form-help" role="status">Reasoning options depend on the selected model.</span>
-          </div>
-
-          <div class="action-buttons">
-            <button id="btnSaveGemini" class="primary-btn">Save Gemini settings</button>
+            <section class="ssec" aria-labelledby="usageTitle">
+              <div class="sechead">
+                <h2 id="usageTitle" class="sectitle">Provider request usage</h2>
+              </div>
+              <dl class="facts" aria-live="polite">
+                <div><dt>Requests</dt><dd id="usageRequests">0</dd></div>
+                <div><dt>Reported tokens</dt><dd id="usageTokens">None</dd></div>
+                <div><dt>Input cache tokens</dt><dd id="usageCache">None</dd></div>
+                <div><dt>Reasoning tokens</dt><dd id="usageReasoning">None</dd></div>
+                <div><dt>Providers</dt><dd id="usageProviders">No requests recorded</dd></div>
+                <div><dt>Usage coverage</dt><dd id="usageCoverage">No requests recorded</dd></div>
+              </dl>
+              <div class="note">Every cleanup and connection-test request Foldnex starts, including failed and late ones, with the tokens the provider reports. Model lists and Incognito cleanups are not counted. Totals accumulate until cleared. Titles, URLs, prompts and keys are never stored here.</div>
+              <div class="act act-quiet">
+                <button id="btnClearProviderUsage" class="lnk lnk-danger" type="button">Clear provider usage</button>
+              </div>
+            </section>
           </div>
         </div>
-
-        <!-- OpenAI-compatible and Anthropic providers -->
-        <div id="panel-compatible-details" class="provider-settings-box group hidden" tabindex="-1">
-          <div class="group-head">
-            <h3 id="compatibleProviderTitle">Provider configuration</h3>
-          </div>
-          <div class="form-group">
-            <label for="compatibleApiKey" id="compatibleApiKeyLabel">API key</label>
-            <div class="api-key-row">
-              <div class="input-with-action">
-                <input type="password" id="compatibleApiKey" autocomplete="off" placeholder="Paste provider key">
-                <button type="button" id="btnToggleCompatibleKey" class="icon-input-btn" aria-label="Show API key" title="Show API key"><span class="material-symbols-rounded" aria-hidden="true">visibility</span></button>
-              </div>
-              <button id="btnTestCompatible" class="secondary-btn" type="button">Test connection</button>
-            </div>
-            <span class="form-help">Stored only in Chrome local storage on this device. The key you type is sent to this provider’s address to list models, even before you save.</span>
-          </div>
-
-          <div class="form-group">
-            <label for="compatibleModelOptions">Model</label>
-            <div class="model-picker-row">
-              <select id="compatibleModelOptions" class="form-select" aria-describedby="compatibleModelsStatus"><option value="">Custom model…</option></select>
-              <button id="btnRefreshCompatibleModels" class="secondary-btn" type="button">Refresh models</button>
-            </div>
-            <div id="compatibleCustomModel" class="custom-model-field">
-              <label for="compatibleModel">Custom model ID</label>
-              <input type="text" id="compatibleModel" class="form-input" autocomplete="off">
-            </div>
-            <span id="compatibleModelsStatus" class="form-help" role="status" aria-live="polite">Add a key to load the provider’s live catalog.</span>
-          </div>
-
-          <div class="form-group">
-            <label for="compatibleReasoningEffort">Reasoning effort</label>
-            <select id="compatibleReasoningEffort" class="form-select" disabled>
-              <option value="">Checking model support…</option>
-            </select>
-            <span id="compatibleReasoningHelp" class="form-help" role="status">Reasoning options depend on the selected model.</span>
-          </div>
-
-          <div id="openaiPrioritySection" class="setting-item form-row-setting hidden">
-            <div class="setting-text">
-              <div class="setting-name">Priority processing</div>
-              <div class="setting-description">Off uses standard processing. Priority can cost more. For a new OpenAI setup, Save provider confirms this choice. Availability and speed are up to OpenAI.</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="prefOpenaiPriority" aria-label="Use OpenAI priority processing">
-              <span class="slider round"></span>
-            </label>
-          </div>
-
-          <div class="form-group">
-            <label for="compatibleBaseUrl">API base URL</label>
-            <input type="text" id="compatibleBaseUrl" class="form-input" readonly>
-            <span id="compatibleBaseUrlNote" class="form-help form-note hidden"></span>
-          </div>
-
-          <div id="oauthSection" class="sub-section hidden">
-            <h4>Bearer token (optional)</h4>
-            <div class="form-group">
-              <label for="openaiOAuthToken">OpenAI bearer token</label>
-              <input type="password" id="openaiOAuthToken" placeholder="eyJhbGciOi..." class="form-input">
-              <span class="form-help">Optional bearer token supplied by you and stored only in Chrome local storage on this device. An API key takes priority. To remove OpenAI authentication, clear both fields and save.</span>
-            </div>
-          </div>
-
-          <div class="action-buttons">
-            <button id="btnSaveCompatible" class="primary-btn">Save provider</button>
-          </div>
-        </div>
-
-        <!-- Offline smart mode -->
-        <div id="panel-offline-details" class="provider-settings-box group hidden" tabindex="-1">
-          <div class="group-head">
-            <h3>Offline smart mode</h3>
-          </div>
-          <div class="engine-status-banner">
-            <div id="offlineSummary">Groups tabs on this device from their titles, words from their addresses and a small word table built into Foldnex. Nothing is sent.</div>
-          </div>
-          <div class="setup-instructions">
-            <h4>How it works</h4>
-            <ul>
-              <li>If a cloud or Ollama request fails or answers late, Foldnex applies this mode’s grouping; that request has already been sent.</li>
-              <li>Private windows always use this mode, whatever engine is selected: nothing is sent from them.</li>
-            </ul>
-          </div>
-        </div>
-
-        <!-- Ollama on this device only: how long its model stays loaded -->
-        <section id="onDeviceSettings" class="provider-settings-box group on-device-settings hidden" aria-labelledby="onDeviceHeading">
-          <div class="group-head">
-            <h3 id="onDeviceHeading">Model memory</h3>
-          </div>
-          <div id="modelUnloadRow" class="setting-item stackable">
-            <div class="setting-text">
-              <label class="setting-name" for="prefModelUnloadAfter">Unload the Ollama model</label>
-              <div id="modelUnloadHelp" class="setting-description">How long Ollama keeps the model loaded after a cleanup. Foldnex sends this to Ollama with each cleanup request; your Ollama server decides whether to honour it. The Ollama server on this device is the first hop: it can itself run cloud models.</div>
-            </div>
-            <select id="prefModelUnloadAfter" class="form-select setting-select" aria-describedby="modelUnloadHelp">
-              <option value="immediately">Right after use</option>
-              <option value="2m">After 2 minutes</option>
-              <option value="5m">After 5 minutes (default)</option>
-              <option value="15m">After 15 minutes</option>
-              <option value="60m">After 1 hour</option>
-              <option value="never">Keep loaded</option>
-            </select>
-          </div>
-        </section>
       </section>
 
-      <!-- Rules and memory -->
+      <!-- Rules -->
       <section id="tab-learning" class="tab-panel" role="tabpanel" aria-labelledby="nav-learning">
-        <header class="section-header">
-          <h2>Rules & memory</h2>
-          <p class="section-subtitle">URL rules override grouping and their tabs are not sent to a model. Private windows always use Offline smart mode and do not read rules. An unchanged window’s result is reused for up to six hours.</p>
+        <header class="band">
+          <div class="band-head">
+            <div class="kicker kicker-accent">Settings</div>
+            <h1 class="band-title">Rules</h1>
+            <p class="band-desc">URL rules override grouping, and the tabs they match are not sent to a model.</p>
+          </div>
+          <dl class="figs">
+            <div class="fig"><dt>Saved</dt><dd class="fig-v"><span id="figRulesSaved">Unavailable</span> <small id="figRulesSavedUnit">rules</small></dd></div>
+            <div class="fig"><dt>All rules</dt><dd class="fig-v"><span id="figRulesMatches">Unavailable</span> <small id="figRulesMatchesUnit">matches</small></dd></div>
+            <div class="fig"><dt>Window memory</dt><dd class="fig-v">6 <small>hours</small></dd></div>
+            <div class="fig"><dt>In private windows</dt><dd class="fig-v fig-word">Not read</dd></div>
+          </dl>
         </header>
 
-        <section class="group add-rule-card" aria-labelledby="addRuleTitle">
-          <div class="group-head">
-            <h3 id="addRuleTitle">Add a rule</h3>
-            <p class="group-help">During cleanup in a regular window, eligible tabs that match this pattern go to this group. Start with the host, add a path if you need one, and use * as a wildcard.</p>
-          </div>
-          <div class="add-rule-grid">
-            <div class="form-group stacked">
-              <label for="newRulePattern">URL pattern</label>
-              <input type="text" id="newRulePattern" placeholder="github.com/my-org/*" class="form-input">
-            </div>
-            <div class="form-group stacked">
-              <label for="newRuleCategory">Group name</label>
-              <input type="text" id="newRuleCategory" placeholder="Work projects" class="form-input">
-            </div>
-            <div class="form-group stacked">
-              <label for="newRuleColor">Colour</label>
-              <select id="newRuleColor" class="form-select">
-                <option value="blue">Blue</option>
-                <option value="green">Green</option>
-                <option value="purple">Purple</option>
-                <option value="cyan">Cyan</option>
-                <option value="orange">Orange</option>
-                <option value="red">Red</option>
-                <option value="yellow">Yellow</option>
-                <option value="pink">Pink</option>
-                <option value="grey">Grey</option>
-              </select>
-            </div>
-            <div class="form-group stacked align-end">
-              <button id="btnAddRule" class="primary-btn"><span class="material-symbols-rounded" aria-hidden="true">add</span>Add rule</button>
-            </div>
-          </div>
-        </section>
+        <div class="sheet">
+          <div class="sheet-main">
+            <section class="ssec add-rule" aria-labelledby="addRuleTitle">
+              <div class="sechead">
+                <h2 id="addRuleTitle" class="sectitle">Add a rule</h2>
+              </div>
+              <div class="form-group">
+                <label for="newRulePattern">URL pattern</label>
+                <div class="ctl">
+                  <input type="text" id="newRulePattern" placeholder="github.com/my-org/*" class="form-input" aria-describedby="newRulePatternHelp">
+                  <span id="newRulePatternHelp" class="form-help">Start with the host, add a path if you need one, and use * as a wildcard.</span>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="newRuleCategory">Group name</label>
+                <div class="ctl">
+                  <div class="inline">
+                    <input type="text" id="newRuleCategory" placeholder="Work projects" class="form-input">
+                    <div class="color-field">
+                      <span id="newRuleColorMark" class="gmark" aria-hidden="true"></span>
+                      <select id="newRuleColor" class="form-select" aria-label="Colour">
+                        <option value="blue">Blue</option>
+                        <option value="green">Green</option>
+                        <option value="purple">Purple</option>
+                        <option value="cyan">Cyan</option>
+                        <option value="orange">Orange</option>
+                        <option value="red">Red</option>
+                        <option value="yellow">Yellow</option>
+                        <option value="pink">Pink</option>
+                        <option value="grey">Grey</option>
+                      </select>
+                    </div>
+                  </div>
+                  <span class="form-help">During cleanup in a regular window, eligible tabs that match this pattern go to this group.</span>
+                </div>
+              </div>
+              <div class="act">
+                <button id="btnAddRule" class="btn fill" type="button">Add rule</button>
+              </div>
+            </section>
 
-        <section class="group rules-table-container" aria-labelledby="rulesTitle">
-          <div class="group-head table-toolbar">
-            <h3 id="rulesTitle">Your rules</h3>
-            <div class="toolbar-actions">
-              <input type="text" id="searchRulesInput" placeholder="Filter patterns" aria-label="Filter URL rules" class="search-input">
-              <input type="file" id="importFileInput" accept=".json,application/json" class="hidden">
-              <button id="btnImportRules" class="secondary-btn small-btn"><span class="material-symbols-rounded" aria-hidden="true">upload_file</span>Import JSON</button>
-              <button id="btnExportRules" class="secondary-btn small-btn"><span class="material-symbols-rounded" aria-hidden="true">download</span>Export JSON</button>
+            <section class="ssec rules-table-container" aria-labelledby="rulesTitle">
+              <div class="sechead sechead-wrap">
+                <h2 id="rulesTitle" class="sectitle">Your rules</h2>
+                <div class="toolbar-actions">
+                  <input type="text" id="searchRulesInput" placeholder="Filter patterns" aria-label="Filter URL rules" class="form-input search-input">
+                  <input type="file" id="importFileInput" accept=".json,application/json" class="hidden">
+                  <button id="btnImportRules" class="lnk" type="button">Import</button>
+                  <button id="btnExportRules" class="lnk" type="button">Export</button>
+                </div>
+              </div>
+
+              <table id="rulesTable" class="reg rules-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Pattern</th>
+                    <th scope="col">Group</th>
+                    <th scope="col" class="num">Confidence</th>
+                    <th scope="col" class="num">Matches</th>
+                    <th scope="col"><span class="visually-hidden">Action</span></th>
+                  </tr>
+                </thead>
+                <tbody id="rulesTableBody">
+                  <!-- Dynamically populated -->
+                </tbody>
+              </table>
+              <div id="noRulesMsg" class="empty-state hidden"><b>No rules yet.</b> Foldnex still remembers unchanged windows and scoped group renames.</div>
+              <div id="noRuleMatches" class="empty-state hidden" aria-live="polite"><span>No rules match this filter.</span> <button id="btnClearRulesSearch" class="lnk" type="button">Clear filter</button></div>
+            </section>
+
+            <div class="act act-danger">
+              <button id="btnClearRules" class="lnk lnk-danger" type="button">Clear all rules and memory</button>
+              <span class="form-help">Removes every rule and the grouping memory kept on this device.</span>
             </div>
           </div>
 
-          <div class="table-scroll">
-            <table class="rules-table">
-              <thead>
-                <tr>
-                  <th>Pattern</th>
-                  <th>Group</th>
-                  <th>Colour</th>
-                  <th>Confidence</th>
-                  <th>Matches</th>
-                  <th><span class="visually-hidden">Action</span></th>
-                </tr>
-              </thead>
-              <tbody id="rulesTableBody">
-                <!-- Dynamically populated -->
-              </tbody>
-            </table>
+          <div class="sheet-side">
+            <section class="ssec" aria-labelledby="rulesApplyTitle">
+              <div class="sechead">
+                <h2 id="rulesApplyTitle" class="sectitle">How rules apply</h2>
+              </div>
+              <div class="note"><b>Regular windows only.</b> Private windows always use Offline smart mode and do not read rules.</div>
+              <div class="note"><b>Never sent.</b> Tabs a rule matches go to its group and are not sent to a model.</div>
+              <div class="note"><b>Window memory.</b> An unchanged window’s result is reused for up to six hours.</div>
+            </section>
           </div>
-          <div id="noRulesMsg" class="empty-state hidden">No custom URL rules yet. Foldnex still remembers unchanged windows and scoped group renames.</div>
-          <div id="noRuleMatches" class="empty-state hidden" aria-live="polite">No rules match this filter. <button id="btnClearRulesSearch" class="secondary-btn small-btn" type="button">Clear filter</button></div>
-
-          <div class="group-footer danger-zone">
-            <p>Clearing removes every rule and the grouping memory kept on this device.</p>
-            <button id="btnClearRules" class="danger-btn small-btn"><span class="material-symbols-rounded" aria-hidden="true">delete</span>Clear all rules</button>
-          </div>
-        </section>
+        </div>
       </section>
 
       <!-- Behaviour -->
       <section id="tab-behavior" class="tab-panel" role="tabpanel" aria-labelledby="nav-behavior">
-        <header class="section-header">
-          <h2>Behaviour</h2>
-          <p class="section-subtitle">Choose how Foldnex groups tabs, acts from the toolbar, and presents the result.</p>
+        <header class="band">
+          <div class="band-head">
+            <div class="kicker kicker-accent">Settings</div>
+            <h1 class="band-title">Behaviour</h1>
+            <p class="band-desc">Choose how Foldnex groups tabs, acts from the toolbar, and presents the result.</p>
+          </div>
+          <dl class="figs">
+            <div class="fig"><dt>Grouping</dt><dd id="figStrategy" class="fig-v">Unavailable</dd></div>
+            <div class="fig"><dt>Run from toolbar</dt><dd id="figToolbar" class="fig-v fig-word">Unavailable</dd></div>
+            <div class="fig"><dt>Auto-group</dt><dd id="figAutoGroup" class="fig-v fig-word">Unavailable</dd></div>
+            <div class="fig"><dt>Last cleanup</dt><dd id="figBehaviourLastRun" class="fig-v fig-word">Unavailable</dd></div>
+          </dl>
         </header>
 
-        <section class="group settings-list" aria-labelledby="groupingPrefsTitle">
-          <div class="group-head">
-            <h3 id="groupingPrefsTitle">Grouping</h3>
-          </div>
-          <fieldset class="setting-item strategy-setting">
-            <legend class="visually-hidden">Grouping strategy</legend>
-            <div class="setting-text">
-              <div class="setting-name">Grouping strategy</div>
-              <div class="setting-description">Choose whether Foldnex follows the task in each title or keeps sites together by address.</div>
-            </div>
-            <div class="strategy-choice" role="radiogroup" aria-label="Grouping strategy">
-              <label>
-                <input type="radio" name="groupingStrategy" value="task">
-                <span><strong>By task</strong><small>Reads page titles</small></span>
-              </label>
-              <label>
-                <input type="radio" name="groupingStrategy" value="site">
-                <span><strong>By site category</strong><small>Local, no AI</small></span>
-              </label>
-            </div>
-          </fieldset>
+        <div class="sheet">
+          <div class="sheet-main">
+            <section class="ssec" aria-labelledby="groupingPrefsTitle">
+              <div class="sechead">
+                <h2 id="groupingPrefsTitle" class="sectitle">Grouping</h2>
+              </div>
+              <fieldset class="strategy-setting">
+                <legend class="visually-hidden">Grouping strategy</legend>
+                <p class="strategy-help">Choose whether Foldnex follows the task in each title or keeps sites together by address.</p>
+                <div class="strategy-choice" role="radiogroup" aria-label="Grouping strategy">
+                  <label>
+                    <input type="radio" name="groupingStrategy" value="task">
+                    <span><strong>By task</strong><small>Reads page titles</small></span>
+                  </label>
+                  <label>
+                    <input type="radio" name="groupingStrategy" value="site">
+                    <span><strong>By site category</strong><small>Local, no AI</small></span>
+                  </label>
+                </div>
+              </fieldset>
 
-          <div class="setting-item">
-            <div class="setting-text">
-              <div class="setting-name">Auto-group new tabs</div>
-              <div class="setting-description">In By task, file each tab you open, or send to a new page, into a matching existing group as it loads. A tab you take out of a group stays out until it opens another page. Matching happens on this device on every engine; nothing is sent.</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="prefAutoGroup" aria-label="Auto-group new tabs">
-              <span class="slider round"></span>
-            </label>
+              <div class="row-l">
+                <div class="k">
+                  <div class="setting-name">Auto-group new tabs</div>
+                  <div class="setting-description">In By task, file each tab you open, or send to a new page, into a matching existing group as it loads. A tab you take out of a group stays out until it opens another page. Matching happens on this device on every engine; nothing is sent.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="prefAutoGroup" aria-label="Auto-group new tabs">
+                  <span class="slider round"></span>
+                </label>
+              </div>
+
+              <div class="row-l">
+                <div class="k">
+                  <div class="setting-name">Auto-collapse new groups</div>
+                  <div class="setting-description">Ask Chrome to collapse each group Foldnex creates.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="prefCollapseGroups" aria-label="Auto-collapse new groups">
+                  <span class="slider round"></span>
+                </label>
+              </div>
+            </section>
+
+            <section class="ssec shortcuts-box" aria-labelledby="startingTitle">
+              <div class="sechead">
+                <h2 id="startingTitle" class="sectitle">Starting a cleanup</h2>
+              </div>
+              <div class="row-l">
+                <div class="k">
+                  <div class="setting-name">Run from toolbar</div>
+                  <div class="setting-description">Skip the popup and clean the current window immediately, once setup is answered.</div>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="prefOneClickMode" aria-label="Run directly from toolbar">
+                  <span class="slider round"></span>
+                </label>
+              </div>
+              <div class="row-l shortcut-row">
+                <div class="k">
+                  <div class="setting-name">Clean up and group tabs</div>
+                  <div class="setting-description">Shortcut</div>
+                </div>
+                <span class="shortcut-keys">
+                  <kbd>Alt + G</kbd>
+                  <span>Mac <kbd>⌘ + Shift + G</kbd></span>
+                </span>
+              </div>
+              <div class="row-l shortcut-row">
+                <div class="k">
+                  <div class="setting-name">Ungroup all tabs</div>
+                  <div class="setting-description">Shortcut</div>
+                </div>
+                <span class="shortcut-keys">
+                  <kbd>Alt + U</kbd>
+                  <span>Mac <kbd>⌘ + Shift + U</kbd></span>
+                </span>
+              </div>
+              <p class="note shortcut-tip">Suggested Chrome shortcuts, active while Chrome is focused; your current assignments may differ. Change them at <a href="chrome://extensions/shortcuts" target="_blank">chrome://extensions/shortcuts</a>.</p>
+            </section>
           </div>
 
-          <div class="setting-item">
-            <div class="setting-text">
-              <div class="setting-name">Auto-collapse new groups</div>
-              <div class="setting-description">Ask Chrome to collapse each group Foldnex creates.</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="prefCollapseGroups" aria-label="Auto-collapse new groups">
-              <span class="slider round"></span>
-            </label>
+          <div class="sheet-side">
+            <section class="ssec diagnostics-group" aria-labelledby="lastCleanupTitle">
+              <div class="sechead">
+                <h2 id="lastCleanupTitle" class="sectitle">Last cleanup</h2>
+              </div>
+              <dl class="facts" aria-live="polite">
+                <div><dt>Engine</dt><dd id="diagEngine">No run recorded</dd></div>
+                <div><dt>Source</dt><dd id="diagSource">None</dd></div>
+                <div><dt>Outcome</dt><dd id="diagOutcome">None</dd></div>
+                <div><dt>Tokens</dt><dd id="diagTokens">None</dd></div>
+                <div><dt>Latency</dt><dd id="diagLatency">None</dd></div>
+                <div><dt>Quality</dt><dd id="diagQuality">None</dd></div>
+                <div><dt>Fallback</dt><dd id="diagFallback">None</dd></div>
+                <div><dt>Reasoning effort</dt><dd id="diagReasoning">None</dd></div>
+                <div><dt>Reasoning tokens</dt><dd id="diagReasoningTokens">None</dd></div>
+              </dl>
+              <div class="note">The latest non-private cleanup on this device. Current records omit titles, URLs, prompts, provider responses and group names.</div>
+              <div class="act act-quiet">
+                <button id="btnClearDiagnostics" class="lnk lnk-danger" type="button">Clear run history</button>
+                <span class="form-help">Clears the latest cleanup and up to 20 retained non-private run records on this device.</span>
+              </div>
+            </section>
           </div>
-        </section>
-
-        <section class="group settings-list shortcuts-box" aria-labelledby="startingTitle">
-          <div class="group-head">
-            <h3 id="startingTitle">Starting a cleanup</h3>
-          </div>
-          <div class="setting-item">
-            <div class="setting-text">
-              <div class="setting-name">Run from toolbar</div>
-              <div class="setting-description">Skip the popup and clean the current window immediately, once setup is answered.</div>
-            </div>
-            <label class="switch">
-              <input type="checkbox" id="prefOneClickMode" aria-label="Run directly from toolbar">
-              <span class="slider round"></span>
-            </label>
-          </div>
-          <div class="shortcut-row">
-            <span class="setting-name">Clean up and group tabs</span>
-            <span class="shortcut-keys">
-              <span class="shortcut-key-group"><kbd>Alt + G</kbd></span>
-              <span class="shortcut-key-group">Mac <kbd>⌘ + Shift + G</kbd></span>
-            </span>
-          </div>
-          <div class="shortcut-row">
-            <span class="setting-name">Ungroup all tabs</span>
-            <span class="shortcut-keys">
-              <span class="shortcut-key-group"><kbd>Alt + U</kbd></span>
-              <span class="shortcut-key-group">Mac <kbd>⌘ + Shift + U</kbd></span>
-            </span>
-          </div>
-          <p class="shortcut-tip">Suggested Chrome shortcuts, active while Chrome is focused; your current assignments may differ. Change them at <a href="chrome://extensions/shortcuts" target="_blank">chrome://extensions/shortcuts</a>.</p>
-        </section>
-
-        <section class="group diagnostics-group" aria-labelledby="lastCleanupTitle">
-          <div class="group-head">
-            <h3 id="lastCleanupTitle">Last cleanup</h3>
-            <p class="group-help">The latest non-private cleanup on this device. Current records omit titles, URLs, prompts, provider responses and group names.</p>
-          </div>
-          <dl class="diagnostics-grid" aria-live="polite">
-            <div><dt>Engine</dt><dd id="diagEngine">No run recorded</dd></div>
-            <div><dt>Source</dt><dd id="diagSource">—</dd></div>
-            <div><dt>Outcome</dt><dd id="diagOutcome">—</dd></div>
-            <div><dt>Tokens</dt><dd id="diagTokens">—</dd></div>
-            <div><dt>Latency</dt><dd id="diagLatency">—</dd></div>
-            <div><dt>Quality</dt><dd id="diagQuality">—</dd></div>
-            <div><dt>Fallback</dt><dd id="diagFallback">—</dd></div>
-            <div><dt>Reasoning effort</dt><dd id="diagReasoning">—</dd></div>
-            <div><dt>Reasoning tokens</dt><dd id="diagReasoningTokens">—</dd></div>
-          </dl>
-          <div class="group-footer danger-zone diagnostics-actions">
-            <p>Clears the latest cleanup and up to 20 retained non-private run records on this device.</p>
-            <button id="btnClearDiagnostics" class="danger-btn small-btn" type="button">Clear run history</button>
-          </div>
-        </section>
-
-        <section class="group diagnostics-group" aria-labelledby="usageTitle">
-          <div class="group-head">
-            <h3 id="usageTitle">Provider request usage</h3>
-            <p class="group-help">Every cleanup and connection-test request Foldnex starts, including failed and late ones, with the tokens the provider reports. Model lists and Incognito cleanups are not counted. Totals accumulate until cleared. Titles, URLs, prompts and keys are never stored here.</p>
-          </div>
-          <dl class="diagnostics-grid" aria-live="polite">
-            <div><dt>Requests</dt><dd id="usageRequests">0</dd></div>
-            <div><dt>Reported tokens</dt><dd id="usageTokens">—</dd></div>
-            <div><dt>Input cache tokens</dt><dd id="usageCache">—</dd></div>
-            <div><dt>Providers</dt><dd id="usageProviders">No requests recorded</dd></div>
-            <div><dt>Reasoning tokens</dt><dd id="usageReasoning">—</dd></div>
-            <div><dt>Usage coverage</dt><dd id="usageCoverage">No requests recorded</dd></div>
-          </dl>
-          <div class="group-footer danger-zone diagnostics-actions">
-            <p>Resets the accumulated totals to zero.</p>
-            <button id="btnClearProviderUsage" class="danger-btn small-btn" type="button">Clear provider usage</button>
-          </div>
-        </section>
+        </div>
       </section>
     </main>
   </div>

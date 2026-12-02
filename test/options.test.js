@@ -327,14 +327,14 @@ test('the engine chooser keeps legacy providers behind a native disclosure', asy
     ['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
 });
 
-test('a saved legacy engine stays selected and can be changed from the keyboard-accessible picker', async () => {
+test('a saved legacy engine stays selected and can be changed from the keyboard-accessible register', async () => {
   const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' } });
   assert.equal(options.byId('providerSelectorName').textContent, 'Groq');
   assert.match(options.byId('providerSelectorMode').textContent, /Legacy/);
-  await options.byId('providerSelector').fire('click');
+  // The register is always shown; a saved legacy engine opens its disclosure so the lit row is visible.
   assert.equal(options.byId('providerLegacy').open, true);
-  assert.equal(options.byId('providerSelector').getAttribute('aria-expanded'), 'true');
-  assert.equal(options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'groq').focused, true);
+  assert.equal(options.byId('providerList').getAttribute('aria-hidden'), null);
+  assert.equal(options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'groq').checked, true);
   const radio = options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'xai');
   radio.checked = true;
   await radio.fire('change');
@@ -1093,4 +1093,39 @@ test('a synced provider and explicit Standard choice remains Standard', async ()
   options.byId('compatibleApiKey').value = 'synthetic-key';
   await options.byId('btnSaveCompatible').fire('click');
   assert.equal(options.sync.openaiPriority, false);
+});
+
+test('the engine register shows a status word per engine and the bands show figures from saved data', async () => {
+  const options = await openOptions({
+    sync: { provider: 'openai', oneClickIconMode: true, groupingStrategy: 'site' },
+    storedLocal: { openaiApiKey: 'synthetic-key' },
+    usage: { calls: 3 },
+    run: { source: 'offline', strategy: 'site', timestamp: Date.UTC(2026, 10, 14, 12) },
+    rules: [{ pattern: 'example.com', category: 'Work', color: 'blue', matchCount: 4 }, { pattern: 'news.example', category: 'News', color: 'red', matchCount: 2 }]
+  });
+  const statusOf = provider => {
+    const row = options.byId('providerList').descendants()
+      .find(node => node.tagName === 'LABEL' && node.children.some(child => child.name === 'providerSelect' && child.value === provider));
+    return row.children.find(child => child.classList.contains('status'));
+  };
+  assert.equal(statusOf('offline').textContent, 'Ready');
+  assert.equal(statusOf('openai').textContent, 'Configured');
+  assert.equal(statusOf('openai').classList.contains('st-ok'), true);
+  assert.equal(statusOf('groq').textContent, 'Not set up');
+  assert.equal(statusOf('groq').classList.contains('st-n'), true);
+
+  assert.equal(options.byId('figEngine').textContent, 'OpenAI');
+  assert.equal(options.byId('figEngineStatus').textContent, 'Configured');
+  assert.equal(options.byId('figRequests').textContent, '3');
+  assert.equal(options.byId('figEngineLastRun').textContent, '14 Nov 2026');
+  assert.equal(options.byId('figRulesSaved').textContent, '2');
+  assert.equal(options.byId('figRulesMatches').textContent, '6');
+  assert.equal(options.byId('figStrategy').textContent, 'By site');
+  assert.equal(options.byId('figToolbar').textContent, 'On');
+  assert.equal(options.byId('figAutoGroup').textContent, 'Off');
+
+  await options.updateUsage({ calls: 4 });
+  assert.equal(options.byId('figRequests').textContent, '4');
+  await options.updateRun(null);
+  assert.equal(options.byId('figBehaviourLastRun').textContent, 'None');
 });
