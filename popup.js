@@ -21,6 +21,7 @@ import {
   resolveProviderEndpoint
 } from './src/ai-engine.js';
 import { isLocalOllama } from './src/background-classifier.js';
+import { getDuplicateTabKey } from './src/grouper.js';
 import { hasOpenaiProfile, loadSettings, saveEngineChoice } from './src/settings.js';
 
 // DOM elements
@@ -30,15 +31,30 @@ const btnUngroup = document.getElementById('btnUngroup');
 const btnOptions = document.getElementById('btnOptions');
 const linkManageRules = document.getElementById('linkManageRules');
 const statusBox = document.getElementById('statusBox');
-const statusSpinner = document.getElementById('statusSpinner');
+const statusWord = document.getElementById('statusWord');
 const statusMessage = document.getElementById('statusMessage');
+const activityMeter = document.getElementById('activityMeter');
+const btnGroupText = btnGroupTabs.querySelector('.btn-text');
+const windowKicker = document.getElementById('windowKicker');
+const idleFacts = document.getElementById('idleFacts');
+const statDuplicates = document.getElementById('statDuplicates');
+const factsDot = document.getElementById('factsDot');
+const groupRegister = document.getElementById('groupRegister');
+const groupList = document.getElementById('groupList');
+const engineNote = document.getElementById('engineNote');
+const engineNoteWord = document.getElementById('engineNoteWord');
+const engineNoteAction = document.getElementById('engineNoteAction');
+const btnEngineRow = document.getElementById('btnEngineRow');
+const enginePanel = document.getElementById('enginePanel');
+const engineStrategyLabel = document.getElementById('engineStrategyLabel');
+const engineSummary = document.getElementById('engineSummary');
+const btnEngineSettings = document.getElementById('btnEngineSettings');
 const engineBadge = document.getElementById('engineBadge');
 const strategyInputs = document.querySelectorAll('input[name="groupingStrategy"]');
 const providerSelect = document.getElementById('providerSelect');
 const modelReasoningSummary = document.getElementById('modelReasoningSummary');
 const tabShortcut = document.getElementById('tabShortcut');
 const engineHint = document.getElementById('engineHint');
-const statRulesCount = document.getElementById('statRulesCount');
 const statLastGrouped = document.getElementById('statLastGrouped');
 const toggleOneClickMode = document.getElementById('toggleOneClickMode');
 const setupCard = document.getElementById('setupCard');
@@ -76,22 +92,35 @@ let planPendingWindowId = null;
 let cleanupRunning = false;
 let planEventDuringCleanup = false;
 
+// The status word that leads the facts line for each kind of status.
+const STATUS_WORDS = { loading: 'Working', success: 'Done', warning: 'Notice', error: 'Failed' };
+const BUTTON_LABEL = 'Clean up and group';
+
 /**
- * Show status box with type
+ * Show a status in the facts line: a status word, then the message. While
+ * something runs the activity meter shows and the button waits.
  */
-function showStatus(msg, type = 'loading') {
+function showStatus(msg, type = 'loading', word = STATUS_WORDS[type]) {
   clearTimeout(statusHideTimer);
   statusBox.className = `status-box ${type}`;
   statusBox.classList.remove('hidden');
+  idleFacts.classList.add('hidden');
+  statusWord.textContent = word || '';
   statusMessage.textContent = msg;
 
   if (type === 'loading') {
-    statusSpinner.classList.remove('hidden');
+    activityMeter.classList.remove('hidden');
     btnGroupTabs.disabled = true;
   } else {
-    statusSpinner.classList.add('hidden');
+    activityMeter.classList.add('hidden');
     btnGroupTabs.disabled = false;
+    setButtonRunning(false);
   }
+}
+
+function setButtonRunning(running) {
+  btnGroupTabs.classList.toggle('running', running);
+  if (btnGroupText) btnGroupText.textContent = running ? 'Cleaning up' : BUTTON_LABEL;
 }
 
 function showPlanOffer(visible) {
@@ -123,14 +152,21 @@ async function settlePlan(windowId) {
 
 function noteActiveTab(activeTab) {
   if (!Number.isInteger(activeTab?.windowId)) return;
+  const wasIncognito = popupIncognito;
   popupWindowId = activeTab.windowId;
   popupIncognito = Boolean(activeTab.incognito);
+  windowKicker.textContent = popupIncognito ? 'Private window' : 'This window';
   if (popupIncognito) showPlanOffer(false);
+  // The engine row and note say what a private window does.
+  if (popupIncognito !== wasIncognito) refreshEngineStatus().catch(() => {});
 }
 
 function hideStatus() {
   statusBox.classList.add('hidden');
+  idleFacts.classList.remove('hidden');
+  activityMeter.classList.add('hidden');
   btnGroupTabs.disabled = false;
+  setButtonRunning(false);
 }
 
 // A later status cancels the pending hide, so it cannot clear a running cleanup.
@@ -158,12 +194,100 @@ async function refreshTabCount() {
     number.className = 'tab-count-number';
     number.textContent = String(groupable.length);
     const noun = document.createElement('span');
-    noun.textContent = ` groupable ${groupable.length === 1 ? 'tab' : 'tabs'}`;
+    noun.textContent = ` ${groupable.length === 1 ? 'tab' : 'tabs'}`;
     tabCountLabel.textContent = '';
     tabCountLabel.append(number, noun);
+    tabCountLabel.title = 'Unpinned web pages in this window that Foldnex can group';
+    const duplicates = countClosableDuplicates(tabs);
+    statDuplicates.classList.remove('facts-word');
+    if (groupable.length < 2 && duplicates === 0) {
+      statDuplicates.textContent = 'Nothing to group';
+      statDuplicates.classList.add('facts-word');
+    } else {
+      statDuplicates.textContent = duplicates > 0 ? `${duplicates} ${duplicates === 1 ? 'duplicate' : 'duplicates'}` : 'No duplicates';
+    }
+    statDuplicates.classList.remove('hidden');
+    factsDot.classList.remove('hidden');
   } catch (err) {
     tabCountLabel.textContent = 'Tabs ready';
   }
+}
+
+/**
+ * Duplicate pages a cleanup would close: the same page identity as the
+ * cleanup uses, less the copy kept and any pinned, playing or active copy.
+ */
+function countClosableDuplicates(tabs) {
+  const byKey = new Map();
+  for (const tab of tabs) {
+    if (!tab?.url) continue;
+    const key = getDuplicateTabKey(tab);
+    if (!key || (tab.pendingUrl && getDuplicateTabKey({ url: tab.pendingUrl }) !== key)) continue;
+    byKey.set(key, [...(byKey.get(key) || []), tab]);
+  }
+  let closable = 0;
+  for (const copies of byKey.values()) {
+    if (copies.length < 2) continue;
+    const [kept, ...rest] = [...copies].sort((a, b) => {
+      const protectedA = Boolean(a.pinned || a.audible);
+      const protectedB = Boolean(b.pinned || b.audible);
+      if (protectedA !== protectedB) return protectedA ? -1 : 1;
+      if (Boolean(a.active) !== Boolean(b.active)) return a.active ? -1 : 1;
+      return (a.index ?? Infinity) - (b.index ?? Infinity);
+    });
+    closable += rest.filter(tab => tab.id !== kept.id && !tab.pinned && !tab.audible && !tab.active).length;
+  }
+  return closable;
+}
+
+/** The window's groups after a cleanup, with Chrome's own colours and tab counts. */
+async function renderGroupRegister(windowId) {
+  if (!Number.isInteger(windowId) || !chrome.tabGroups?.query) return;
+  try {
+    const [groups, tabs] = await Promise.all([
+      chrome.tabGroups.query({ windowId }),
+      chrome.tabs.query({ windowId })
+    ]);
+    const counts = new Map();
+    const firstIndex = new Map();
+    for (const tab of tabs) {
+      if (!Number.isInteger(tab.groupId) || tab.groupId < 0) continue;
+      counts.set(tab.groupId, (counts.get(tab.groupId) || 0) + 1);
+      if (!firstIndex.has(tab.groupId)) firstIndex.set(tab.groupId, tab.index ?? Infinity);
+    }
+    const rows = groups
+      .filter(group => counts.get(group.id) > 0)
+      .sort((a, b) => (firstIndex.get(a.id) ?? Infinity) - (firstIndex.get(b.id) ?? Infinity))
+      .map(group => {
+        const row = document.createElement('li');
+        row.className = 'register-row';
+        const mark = document.createElement('span');
+        mark.className = `gmark g-${group.color || 'grey'}`;
+        mark.setAttribute('aria-hidden', 'true');
+        const name = document.createElement('span');
+        name.className = 'register-name';
+        name.textContent = group.title || 'Untitled group';
+        const count = document.createElement('span');
+        count.className = 'register-count';
+        const n = counts.get(group.id);
+        count.textContent = String(n);
+        const noun = document.createElement('small');
+        noun.textContent = n === 1 ? 'tab' : 'tabs';
+        count.append(noun);
+        row.append(mark, name, count);
+        return row;
+      });
+    groupList.textContent = '';
+    groupList.append(...rows);
+    groupRegister.classList.toggle('hidden', rows.length === 0);
+  } catch {
+    groupRegister.classList.add('hidden');
+  }
+}
+
+function hideGroupRegister() {
+  groupRegister.classList.add('hidden');
+  groupList.textContent = '';
 }
 
 /**
@@ -248,6 +372,65 @@ function setSetupChoicesActive() {
 }
 
 async function refreshEngineStatus() {
+  await updateEngineStatus();
+  renderEngineView();
+}
+
+// Statuses that mean a cleanup sends nothing to the engine's provider.
+const LOCAL_BADGES = new Set(['Local', 'Local · no AI', 'Key missing', 'Access needed', 'Model unavailable']);
+
+/** What a running cleanup is doing, for the facts line. */
+function runningDetail() {
+  const provider = resolveProvider(loadedSettings?.provider);
+  const strategy = loadedSettings?.groupingStrategy === 'site' ? 'site' : 'task';
+  if (strategy === 'task' && provider !== 'offline' && !popupIncognito && !LOCAL_BADGES.has(engineBadge.textContent)) {
+    return `asking ${provider === 'gemini_api' ? 'Gemini' : PROVIDER_CATALOG[provider].name}`;
+  }
+  return 'sorting on this device';
+}
+
+/**
+ * The engine row (strategy, engine and model, status word) and the one
+ * washed note: shown when something is wrong, in a private window, or while
+ * the row is open.
+ */
+function renderEngineView() {
+  const settings = loadedSettings || {};
+  const provider = resolveProvider(settings.provider);
+  const config = PROVIDER_CATALOG[provider];
+  const strategy = settings.groupingStrategy === 'site' ? 'site' : 'task';
+  engineStrategyLabel.textContent = strategy === 'site' ? 'By site' : 'By task';
+  let summary;
+  if (strategy === 'site') summary = 'Local, no AI';
+  else if (popupIncognito || provider === 'offline' || engineHint.textContent === OLLAMA_REFUSED_HINT) summary = 'Offline smart mode';
+  else {
+    const model = provider === 'gemini_api'
+      ? settings.geminiModel || config.defaultModel
+      : settings[providerSettingKey(provider, 'model')] || config.defaultModel;
+    summary = model ? `${config.name} · ${model}` : config.name;
+  }
+  engineSummary.textContent = summary;
+
+  const open = btnEngineRow.getAttribute('aria-expanded') === 'true';
+  const badgeText = engineBadge.textContent;
+  let wash = '';
+  if (engineBadge.classList.contains('danger')) wash = 'wash-bad';
+  else if (engineBadge.classList.contains('warning')) wash = 'wash-warn';
+  else if (engineHint.textContent === OLLAMA_REFUSED_HINT) wash = 'wash-warn';
+  else if (popupIncognito && strategy === 'task') wash = 'wash-ok';
+  const keyMissing = badgeText === 'Key missing';
+  const hasHint = !engineHint.classList.contains('hidden') && engineHint.textContent.trim() !== '';
+  engineNote.className = `note ${wash}`.trim();
+  engineNote.classList.toggle('action-only', keyMissing);
+  engineNoteWord.textContent = `${badgeText}.`;
+  engineNoteAction.textContent = keyMissing
+    ? `Add your ${provider === 'gemini_api' ? 'Gemini' : config.name} key in Settings, or choose Offline smart mode.`
+    : '';
+  engineNoteAction.classList.toggle('hidden', !keyMissing);
+  engineNote.classList.toggle('hidden', !(wash || (open && hasHint)));
+}
+
+async function updateEngineStatus() {
   const revision = ++engineStatusRevision;
   const [syncSettings, runData] = await Promise.all([
     loadSettings(),
@@ -374,19 +557,15 @@ async function refreshEngineStatus() {
  */
 async function refreshStats() {
   try {
-    const rules = await LearningCache.getRules();
-    statRulesCount.textContent = rules.length.toString();
-    statRulesCount.title = statRulesCount.textContent;
-
     const localData = await chrome.storage.local.get('foldnex_last_run');
     if (localData.foldnex_last_run) {
       const { timestamp, groupsCreated, source, model } = localData.foldnex_last_run;
-      const minsAgo = Math.round((Date.now() - timestamp) / 60000);
-      const lastRunText = minsAgo <= 1 ? 'Just now' : `${minsAgo}m ago (${groupsCreated} grps)`;
+      const lastRunText = `last cleanup ${lastCleanupWhen(timestamp)}`;
       statLastGrouped.textContent = lastRunText;
-      statLastGrouped.title = `${lastRunText} · ${source || 'unknown'}${model ? ` · ${model}` : ''}`;
+      const groups = Number(groupsCreated) || 0;
+      statLastGrouped.title = `${lastRunText} · ${groups} ${groups === 1 ? 'group' : 'groups'} · ${source || 'unknown'}${model ? ` · ${model}` : ''}`;
     } else {
-      statLastGrouped.textContent = 'Never';
+      statLastGrouped.textContent = 'No cleanup yet';
       statLastGrouped.title = '';
     }
 
@@ -395,6 +574,16 @@ async function refreshStats() {
   } catch (err) {
     console.warn('[Foldnex] Error loading stats:', err);
   }
+}
+
+/** When the last cleanup ran: relative today, then a date such as 14 Nov 2026. */
+function lastCleanupWhen(timestamp) {
+  const minutes = Math.round((Date.now() - Number(timestamp)) / 60000);
+  if (!Number.isFinite(minutes)) return 'unknown';
+  if (minutes <= 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 24 * 60) return `${Math.round(minutes / 60)} h ago`;
+  return new Date(Number(timestamp)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 /** Setup choice that matches a saved engine: cloud, offline, or keep (Ollama). */
@@ -553,7 +742,9 @@ function upkeepLine(res) {
 
 // Event: Group tabs with actionable fallback diagnostics
 btnGroupTabs.addEventListener('click', async () => {
-  showStatus('Analyzing tabs & organizing...', 'loading');
+  showStatus(runningDetail(), 'loading', 'Cleaning up');
+  setButtonRunning(true);
+  hideGroupRegister();
   cleanupRunning = true;
   planEventDuringCleanup = false;
   try {
@@ -600,11 +791,13 @@ btnGroupTabs.addEventListener('click', async () => {
       showStatus(`${upkeepLine(res)}${duplicateSummary}`, 'success');
       refreshTabCount();
       refreshStats();
+      renderGroupRegister(res.windowId ?? popupWindowId);
       hideStatusAfter(3500);
       return;
     }
 
     if (res.groupsCreated === 0) {
+      refreshTabCount();
       if (duplicates > 0) {
         showStatus(`Cleanup complete.${duplicateSummary}`, 'success');
       } else {
@@ -659,6 +852,7 @@ btnGroupTabs.addEventListener('click', async () => {
 
     refreshTabCount();
     refreshStats();
+    renderGroupRegister(res.windowId ?? popupWindowId);
     if (!res.planPending) hideStatusAfter(3500);
   } catch (error) {
     showStatus(error.message || 'Grouping failed. Check options.', 'error');
@@ -675,7 +869,7 @@ btnGroupTabs.addEventListener('click', async () => {
 // Event: Apply a late plan. The background checks the window is unchanged.
 btnApplyPlan.addEventListener('click', async () => {
   btnApplyPlan.disabled = true;
-  showStatus('Applying the late grouping...', 'loading');
+  showStatus('the late grouping', 'loading', 'Applying');
   try {
     const response = await chrome.runtime.sendMessage({ type: 'APPLY_PLAN_OFFER', windowId: popupWindowId });
     if (!response?.success) throw new Error(response?.error || 'Could not apply the late grouping');
@@ -685,6 +879,7 @@ btnApplyPlan.addEventListener('click', async () => {
       showStatus(`Applied the late grouping: ${res.groupsCreated} groups.`, 'success');
       refreshTabCount();
       refreshStats();
+      renderGroupRegister(popupWindowId);
     } else if (res?.reason === 'changed') {
       showStatus('The window changed, so the late grouping was dropped. Run a cleanup again.', 'warning');
     } else if (res?.reason === 'failed') {
@@ -718,7 +913,7 @@ chrome.runtime.onMessage?.addListener(message => {
 
 // Event: Ungroup
 btnUngroup.addEventListener('click', async () => {
-  showStatus('Ungrouping tabs...', 'loading');
+  showStatus('this window', 'loading', 'Ungrouping');
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!Number.isInteger(activeTab?.windowId)) throw new Error('No target window');
@@ -726,6 +921,7 @@ btnUngroup.addEventListener('click', async () => {
     if (!response?.success) throw new Error(response?.error || 'Failed to ungroup tabs');
     planPendingWindowId = null;
     showPlanOffer(false);
+    hideGroupRegister();
     const count = Number(response.result?.ungroupedCount);
     showStatus(Number.isFinite(count) ? `Ungrouped ${count === 1 ? '1 tab' : `${count} tabs`}` : 'Groups removed', 'success');
     refreshTabCount();
@@ -773,6 +969,17 @@ toggleOneClickMode.addEventListener('change', async (e) => {
   const enabled = e.target.checked;
   await chrome.storage.sync.set({ oneClickIconMode: enabled });
   chrome.runtime.sendMessage({ type: 'SYNC_POPUP_MODE' });
+});
+
+// Event: the engine row opens the strategy and engine choice in place.
+btnEngineRow.addEventListener('click', () => {
+  const open = btnEngineRow.getAttribute('aria-expanded') !== 'true';
+  btnEngineRow.setAttribute('aria-expanded', String(open));
+  enginePanel.classList.toggle('hidden', !open);
+  renderEngineView();
+});
+btnEngineSettings.addEventListener('click', () => {
+  openSettingsSection('engine').catch(() => chrome.runtime.openOptionsPage());
 });
 
 // Event: Settings & Rules links

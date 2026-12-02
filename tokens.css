@@ -39,6 +39,12 @@
   --ink-inverse: #ffffff;
   --on-danger: #ffffff;
   --toggle-thumb: #ffffff;
+  --text-3: #667182;
+  --info: #1f6f86;
+  --track: rgba(89, 103, 122, .18);
+  --tint-accent: rgba(3, 128, 8, .1);
+  --tint-warning: rgba(140, 82, 0, .1);
+  --tint-danger: rgba(184, 28, 23, .1);
 
   /* Chrome's named tab-group colours, not Magra status/course colours. */
   --group-grey: #5f6368; --group-blue: #1a73e8; --group-red: #d93025;
@@ -99,6 +105,9 @@
     --control-border: #8996a7; --control-border-hover: var(--text-2);
     --surface-inverse: #f1f4f8; --ink-inverse: #151922;
     --on-danger: #000000; --toggle-thumb: #ffffff;
+    --text-3: #8996a7; --info: #7cc7dc; --track: rgba(181, 192, 206, .18);
+    --tint-accent: rgba(91, 216, 138, .1); --tint-warning: rgba(255, 184, 71, .1);
+    --tint-danger: rgba(255, 115, 107, .1);
     --group-grey: #bdc1c6; --group-blue: #8ab4f8; --group-red: #f28b82;
     --group-yellow: #fdd663; --group-green: #81c995; --group-pink: #ff8bcb;
     --group-purple: #c58af9; --group-cyan: #78d9ec; --group-orange: #fcad70;

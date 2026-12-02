@@ -838,3 +838,79 @@ test('saved or explicitly cleared OpenAI configurations select immediately', asy
     assert.equal(popup.sync.provider, 'openai');
   }
 });
+
+test('the facts line counts only duplicates a cleanup would close, and a private window says so', async () => {
+  const page = (id, url, extra = {}) => ({ id, index: id, windowId: 1, url, ...extra });
+  const windowTabs = [
+    page(1, 'https://example.com/a', { active: true }),
+    page(2, 'https://example.com/a#section'),
+    page(3, 'https://example.com/a', { pinned: true }),
+    page(4, 'https://example.com/b'),
+    page(5, 'https://example.com/b', { audible: true }),
+    page(6, 'https://example.com/c')
+  ];
+  const popup = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' }, windowTabs, incognito: true });
+  // As the cleanup decides: the pinned and the playing copies are kept, an active copy is never closed,
+  // and an ordinary anchor is the same page. Tabs 2 and 4 would close.
+  assert.equal(popup.byId('statDuplicates').textContent, '2 duplicates');
+  assert.equal(popup.byId('windowKicker').textContent, 'Private window');
+  assert.equal(popup.byId('engineBadge').textContent, 'Local');
+  assert.equal(popup.byId('engineNote').classList.contains('hidden'), false);
+  assert.equal(popup.byId('engineNote').classList.contains('wash-ok'), true);
+  assert.equal(popup.byId('engineSummary').textContent, 'Offline smart mode');
+
+  const regular = await openPopup({ windowTabs: windowTabs.slice(3, 4) });
+  assert.equal(regular.byId('statDuplicates').textContent, 'Nothing to group');
+  assert.equal(regular.byId('windowKicker').textContent, 'This window');
+});
+
+test('a cleanup lists the window\'s groups in tab order with Chrome colours, and Ungroup clears the list', async () => {
+  const windowTabs = [
+    { id: 1, index: 0, windowId: 1, url: 'https://a.example/', groupId: 9 },
+    { id: 2, index: 1, windowId: 1, url: 'https://b.example/', groupId: 4 },
+    { id: 3, index: 2, windowId: 1, url: 'https://c.example/', groupId: 4 },
+    { id: 4, index: 3, windowId: 1, url: 'https://d.example/', groupId: -1 }
+  ];
+  const groups = [
+    { id: 4, windowId: 1, title: 'Research', color: 'blue' },
+    { id: 9, windowId: 1, title: 'Docs and specs', color: 'purple' },
+    { id: 12, windowId: 2, title: 'Other window', color: 'red' }
+  ];
+  const popup = await openPopup({
+    windowTabs,
+    groups,
+    groupingResult: { source: 'offline', groupsCreated: 2, windowId: 1 },
+    reply: message => (message.type === 'UNGROUP_ALL' ? { success: true, result: { ungroupedCount: 3 } } : undefined)
+  });
+  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), true);
+  await popup.byId('btnGroupTabs').click();
+  await sleep(10);
+  const rows = popup.byId('groupList').children;
+  assert.deepEqual(rows.map(row => row.children[1].textContent), ['Docs and specs', 'Research']);
+  assert.deepEqual(rows.map(row => row.children[0].className), ['gmark g-purple', 'gmark g-blue']);
+  assert.deepEqual(rows.map(row => `${row.children[2].textContent} ${row.children[2].children[0].textContent}`), ['1 tab', '2 tabs']);
+  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), false);
+  assert.equal(popup.byId('statusWord').textContent, 'Done');
+
+  await popup.byId('btnUngroup').click();
+  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), true);
+});
+
+test('an engine problem shows as one washed note with its fix; a ready engine shows none until the row opens', async () => {
+  const missing = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' } });
+  assert.equal(missing.byId('engineBadge').textContent, 'Key missing');
+  assert.equal(missing.byId('engineNote').classList.contains('hidden'), false);
+  assert.equal(missing.byId('engineNote').classList.contains('wash-bad'), true);
+  assert.match(missing.byId('engineNoteAction').textContent, /Add your OpenAI key in Settings, or choose Offline smart mode/);
+
+  const ready = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } });
+  assert.equal(ready.byId('engineNote').classList.contains('hidden'), true);
+  assert.equal(ready.byId('enginePanel').classList.contains('hidden'), true);
+  await ready.byId('btnEngineRow').click();
+  assert.equal(ready.byId('btnEngineRow').getAttribute('aria-expanded'), 'true');
+  assert.equal(ready.byId('enginePanel').classList.contains('hidden'), false);
+  assert.equal(ready.byId('engineNote').classList.contains('hidden'), false, 'what is sent shows with the open row');
+  await ready.byId('btnEngineSettings').click();
+  await sleep(10);
+  assert.ok(ready.opened.some(url => url.endsWith('options/options.html#engine')));
+});
