@@ -39,7 +39,8 @@ p { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .meter i { left: 0; width: 100%; opacity: .5; animation: none; } }
 
 /* The one filled button */
-.act { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4); }
+.act { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-4); }
+.action-note { flex-basis: 100%; margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .primary-btn { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--target); padding: var(--space-2) var(--space-4); border: 0; border-radius: var(--radius); color: var(--on-accent); background: var(--accent); font-weight: var(--weight-semibold); text-align: left; cursor: pointer; }
 .primary-btn:hover:not(:disabled) .btn-text { text-decoration: underline; }
 .primary-btn:disabled { color: var(--text-2); background: var(--track); cursor: default; }

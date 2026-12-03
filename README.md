@@ -100,7 +100,7 @@ The manifest declares Chrome 120 as the minimum Chrome version. Store listing an
 ## Use Foldnex
 
 - The first time you open the popup a setup card asks how Foldnex should sort your tabs: **Cloud AI** or **Offline smart mode**, or **Keep Ollama** when Ollama is already your engine. **Cloud AI** uses an engine you already saved a key for, or opens Settings so you can add one; your current engine stays in use until you save it. The card never blocks a cleanup.
-- Open the popup and choose **Tidy tabs**, or use the suggested shortcut `Alt+G` (Windows, Linux) or `Command+Shift+G` (macOS) while Chrome is focused. `Alt+U` or `Command+Shift+U` ungroups the current window. Check current assignments at `chrome://extensions/shortcuts`.
+- Open the popup and choose **Clean up and group**, or use the suggested shortcut `Alt+G` (Windows, Linux) or `Command+Shift+G` (macOS) while Chrome is focused. `Alt+U` or `Command+Shift+U` ungroups the current window. Check current assignments at `chrome://extensions/shortcuts`.
 - Choose **By task** or **By site category**.
 - In Behaviour settings, enable direct toolbar execution, **Auto-group new tabs**, or collapsed groups.
 
