@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-GB">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -10,64 +10,59 @@
 </head>
 <body>
   <main class="container">
-    <header class="header">
+    <header class="band">
       <div class="brand">
-        <img src="icons/icon32.png" alt="" class="brand-icon">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="brand-mark-tile" d="M7.5 0h17A7.5 7.5 0 0 1 32 7.5v17a7.5 7.5 0 0 1-7.5 7.5h-17A7.5 7.5 0 0 1 0 24.5v-17A7.5 7.5 0 0 1 7.5 0Z"/><path class="brand-mark-lines" d="M8 10.7h16M8 16h11.3M8 21.3h6.7"/></svg>
         <span class="brand-title">Foldnex</span>
       </div>
       <button id="btnOptions" class="icon-btn" type="button" aria-label="Open settings" title="Open settings">
-        <span class="material-symbols-rounded" aria-hidden="true">settings</span>
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
       </button>
     </header>
 
-    <section class="action-card" aria-labelledby="tabCountLabel">
-      <div class="tab-summary">
-        <strong id="tabCountLabel" class="tab-count">Scanning tabs…</strong>
-        <kbd id="tabShortcut" class="shortcut-pill hidden"></kbd>
-      </div>
-      <p class="action-note">Removes duplicate pages, then sorts the rest of this window into named groups.</p>
-      <button id="btnGroupTabs" class="primary-btn" type="button">
-        <span class="btn-text">Clean up and group</span>
-        <span class="material-symbols-rounded" aria-hidden="true">arrow_forward</span>
-      </button>
-
-      <div id="statusBox" class="status-box hidden" role="status" aria-live="polite">
-        <div id="statusSpinner" class="spinner hidden" aria-hidden="true"></div>
-        <div id="statusMessage" class="status-msg"></div>
-      </div>
-
-      <!-- A model plan that arrived after its cleanup; applied only on Apply. -->
-      <div id="planOffer" class="plan-offer hidden" role="status" aria-live="polite">
-        <span class="plan-offer-text">The model's grouping arrived after the cleanup.</span>
-        <button id="btnApplyPlan" class="link-btn plan-offer-btn" type="button">Apply</button>
-      </div>
-
-      <div id="groupActions" class="action-secondary">
-        <button id="btnUngroup" class="link-btn quiet-btn" type="button">Ungroup current window</button>
+    <section class="hero" aria-labelledby="windowKicker">
+      <p id="windowKicker" class="kicker">This window</p>
+      <p id="tabCountLabel" class="tab-count">Scanning tabs</p>
+      <div class="facts">
+        <p id="idleFacts" class="facts-line"><span id="statDuplicates" class="hidden"></span><span id="factsDot" class="dot hidden" aria-hidden="true">·</span><span id="statLastGrouped">No cleanup yet</span></p>
+        <div id="statusBox" class="status-box hidden" role="status" aria-live="polite">
+          <span id="statusWord" class="status-word"></span><span class="dot" aria-hidden="true">·</span><span id="statusMessage" class="status-msg"></span>
+        </div>
       </div>
     </section>
+    <div id="activityMeter" class="meter hidden" aria-hidden="true"><i></i></div>
+
+    <div class="act">
+      <button id="btnGroupTabs" class="primary-btn" type="button">
+        <span class="btn-text">Clean up and group</span>
+        <kbd id="tabShortcut" class="shortcut hidden"></kbd>
+        <svg class="ico btn-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      </button>
+    </div>
 
     <!-- First-run choice, shown until setupChoice is saved. Clean up stays usable. -->
-    <section id="setupCard" class="card setup-card hidden" aria-labelledby="setupTitle">
-      <h2 id="setupTitle" class="setup-title">Choose how Foldnex sorts your tabs</h2>
-      <p class="setup-intro">You can change this later in Settings.</p>
+    <section id="setupCard" class="setup-card hidden" aria-labelledby="setupTitle">
+      <div class="sechead">
+        <h2 id="setupTitle" class="setup-title">First, choose an engine</h2>
+      </div>
+      <p class="setup-intro">You can clean up now and choose an engine later in Settings.</p>
       <div class="setup-choices">
-        <button type="button" class="setup-choice" data-choice="cloud" aria-labelledby="setupCloudName setupCloudBadge" aria-describedby="setupCloudCopy setupCloudDetail">
-          <span class="setup-choice-head">
-            <span id="setupCloudName" class="setup-choice-name">Cloud AI</span>
-            <span id="setupCloudBadge" class="setup-pill">Recommended</span>
-            <span class="setup-pill current hidden">Current</span>
-          </span>
-          <span id="setupCloudCopy" class="setup-choice-copy">Uses your own API key for OpenAI, Anthropic Claude, Google Gemini, Groq and others.</span>
-          <span id="setupCloudDetail" class="setup-choice-detail">Page titles and a short site hint are sent to that provider when you group. Your provider may charge for requests.</span>
-        </button>
-        <button type="button" class="setup-choice" data-choice="offline" aria-labelledby="setupOfflineName setupOfflineBadge" aria-describedby="setupOfflineCopy">
+        <button type="button" class="setup-choice" data-choice="offline" aria-labelledby="setupOfflineName" aria-describedby="setupOfflineCopy">
           <span class="setup-choice-head">
             <span id="setupOfflineName" class="setup-choice-name">Offline smart mode</span>
-            <span id="setupOfflineBadge" class="setup-pill">Free, private</span>
+            <span class="setup-word st-ok">Free, private</span>
             <span class="setup-pill current hidden">Current</span>
           </span>
-          <span id="setupOfflineCopy" class="setup-choice-copy">Groups tabs on this computer from their titles, words from their addresses and a small word table built into Foldnex. Nothing is sent.</span>
+          <span id="setupOfflineCopy" class="setup-choice-copy">Suggests task groups from tab titles and addresses on this device. No API key is needed. Nothing is sent.</span>
+        </button>
+        <button type="button" class="setup-choice" data-choice="cloud" aria-labelledby="setupCloudName" aria-describedby="setupCloudCopy setupCloudDetail">
+          <span class="setup-choice-head">
+            <span id="setupCloudName" class="setup-choice-name">Cloud AI</span>
+            <span class="setup-word st-info">Your API key</span>
+            <span class="setup-pill current hidden">Current</span>
+          </span>
+          <span id="setupCloudCopy" class="setup-choice-copy">Use your own API key to connect to a cloud provider.</span>
+          <span id="setupCloudDetail" class="setup-choice-detail">In regular windows, By task can send page titles and short site hints to your provider. Your provider may charge for requests.</span>
         </button>
         <button type="button" id="setupKeepChoice" class="setup-choice hidden" data-choice="keep" aria-labelledby="setupKeepName" aria-describedby="setupKeepCopy" aria-current="true">
           <span class="setup-choice-head">
@@ -79,56 +74,76 @@
       </div>
     </section>
 
-    <section class="card engine-card" aria-labelledby="engineCardTitle">
-      <div class="card-header">
-        <h2 id="engineCardTitle" class="card-title">How tabs are sorted</h2>
-        <span id="engineBadge" class="badge">Checking…</span>
-      </div>
-      <fieldset class="strategy-choice">
-        <legend class="visually-hidden">Grouping strategy</legend>
-        <label>
-          <input type="radio" name="groupingStrategy" value="task" checked>
-          <span>By task<small>Reads page titles</small></span>
-        </label>
-        <label>
-          <input type="radio" name="groupingStrategy" value="site">
-          <span>By site category<small>Local, no AI</small></span>
-        </label>
-      </fieldset>
-      <div class="engine-field">
-        <label class="field-label" for="providerSelect">Task engine</label>
-        <select id="providerSelect" class="select-input" aria-label="Grouping engine">
-          <option value="offline">Offline smart mode · local</option>
-          <option value="gemini_api">Google Gemini</option>
-          <option value="openai">OpenAI</option>
-          <option value="xai">xAI · Grok</option>
-          <option value="groq">Groq</option>
-          <option value="openrouter">OpenRouter</option>
-          <option value="deepseek">DeepSeek</option>
-          <option value="cerebras">Cerebras</option>
-          <option value="ollama">Ollama</option>
-        </select>
-      </div>
-      <p id="modelReasoningSummary" class="engine-meta hidden"></p>
-      <p id="engineHint" class="engine-hint hidden"></p>
+    <!-- A model plan that arrived after its cleanup; applied only on Apply. -->
+    <div id="planOffer" class="note wash-warn plan-offer hidden" role="status" aria-live="polite">
+      <span class="plan-offer-text"><b>Late grouping ready.</b> The model's grouping arrived after the cleanup.</span>
+      <button id="btnApplyPlan" class="link-btn plan-offer-btn" type="button">Apply</button>
+    </div>
+
+    <!-- The window's groups after a cleanup, in Chrome's own group colours. -->
+    <section id="groupRegister" class="register hidden" aria-label="Groups in this window">
+      <ul id="groupList" class="register-list"></ul>
     </section>
 
-    <section class="card stats-card" aria-label="Memory and toolbar">
-      <dl class="stats">
-        <div class="stat-item"><dt class="stat-desc">Custom rules</dt><dd id="statRulesCount" class="stat-val">0</dd></div>
-        <div class="stat-item"><dt class="stat-desc">Last cleanup</dt><dd id="statLastGrouped" class="stat-val">Never</dd></div>
-      </dl>
-      <div class="setting-toggle-row">
-        <div class="toggle-info">
-          <span class="toggle-title" id="oneClickTitle">Run from toolbar</span>
-          <span class="toggle-desc">Skip this popup when the icon is clicked, once setup is answered</span>
+    <!-- Engine problems, and a private window, as one washed note. -->
+    <div id="engineNote" class="note hidden">
+      <b id="engineNoteWord"></b> <span id="engineNoteAction" class="hidden"></span> <span id="engineHint" class="engine-hint hidden"></span>
+    </div>
+
+    <section class="engine" aria-label="How tabs are sorted">
+      <button id="btnEngineRow" class="row engine-row" type="button" aria-expanded="false" aria-controls="enginePanel">
+        <span class="row-k">
+          <b id="engineStrategyLabel">By task</b>
+          <span id="engineSummary">Checking engine</span>
+        </span>
+        <span id="engineBadge" class="badge">Checking</span>
+        <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+      <div id="enginePanel" class="engine-panel hidden">
+        <fieldset class="strategy-choice">
+          <legend class="visually-hidden">Grouping strategy</legend>
+          <label>
+            <input type="radio" name="groupingStrategy" value="task" checked>
+            <span>By task<small>Reads page titles</small></span>
+          </label>
+          <label>
+            <input type="radio" name="groupingStrategy" value="site">
+            <span>By site category<small>Local, no AI</small></span>
+          </label>
+        </fieldset>
+        <div class="engine-field">
+          <label class="field-label" for="providerSelect">Task engine</label>
+          <select id="providerSelect" class="select-input" aria-label="Grouping engine">
+            <option value="offline">Offline smart mode · local</option>
+            <option value="gemini_api">Google Gemini</option>
+            <option value="openai">OpenAI</option>
+            <option value="xai">xAI · Grok</option>
+            <option value="groq">Groq</option>
+            <option value="openrouter">OpenRouter</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="cerebras">Cerebras</option>
+            <option value="ollama">Ollama</option>
+          </select>
         </div>
-        <label class="switch" aria-label="Run directly from toolbar">
-          <input type="checkbox" id="toggleOneClickMode">
-          <span class="slider"></span>
-        </label>
+        <p id="modelReasoningSummary" class="engine-meta hidden"></p>
+        <button id="btnEngineSettings" class="link-btn" type="button">Engine settings</button>
       </div>
     </section>
+
+    <div class="row toggle-row">
+      <span class="row-k">
+        <b id="oneClickTitle">Run from toolbar</b>
+        <span id="oneClickDesc">Skip this popup on click, once setup is answered</span>
+      </span>
+      <label class="switch">
+        <input type="checkbox" id="toggleOneClickMode" aria-labelledby="oneClickTitle" aria-describedby="oneClickDesc">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="act act-quiet">
+      <button id="btnUngroup" class="link-btn quiet-btn" type="button">Ungroup this window</button>
+    </div>
 
     <footer class="footer">
       <span id="appVersion">Foldnex 2.4</span>

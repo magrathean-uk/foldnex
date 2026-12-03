@@ -6,7 +6,7 @@ Foldnex removes conservative duplicate pages and organises the remaining tabs in
 
 1. Open Foldnex from Chrome's toolbar.
 2. In the setup card choose **Offline smart mode** to group on this computer, or **Cloud AI** to use a provider with your own API key.
-3. Select **Clean up and group**.
+3. Select **Tidy tabs**.
 4. Use **Rules and settings** to change engines, add rules or inspect the cleanup report.
 
 A new install starts on Offline smart mode with **By task**. The setup card stays until you answer it, but never blocks a cleanup.
@@ -28,7 +28,9 @@ Foldnex 2.1 no longer uses Chrome's built-in Gemini Nano. If you had chosen it, 
 | By task: Ollama | At most one request per cleanup to your Ollama server | Titles and short site hints, to your Ollama server; at a loopback address that server is the first hop and can itself run cloud models |
 | By task: cloud engine | At most one request per cleanup; the model returns groups and names | Titles and short site hints, to the provider you chose, when you clean up |
 
-Cloud engines are Google Gemini, Anthropic · Claude, OpenAI, xAI, Groq, OpenRouter, DeepSeek and Cerebras. Cloud engines always use their provider's own address; a saved address override is ignored. Ollama defaults to `http://localhost:11434`. An Ollama address must use HTTPS unless it is on this device, and must not contain credentials (any `@`), a query or a fragment; otherwise it is not used and cleanups run locally. Provider requests do not follow redirects. A saved Ollama address does not grant additional Chrome host permissions.
+Offline smart mode is the no-key task engine. OpenAI and Anthropic · Claude are advanced cloud options. Local Ollama is an advanced option if you run your own server. Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras are under **Legacy engines** in Settings. Saved legacy choices and credentials are kept.
+
+Cloud providers use their own address. Ollama defaults to `http://localhost:11434`. A custom remote Ollama address is legacy and receives eligible titles and site hints during By task cleanup in regular windows. It requires HTTPS. Foldnex accepts HTTP on this device and checks that the address has no credentials, query or fragment. Cleanup falls back to Offline smart mode when the address is refused. Provider requests do not follow redirects. The address alone grants no additional Chrome host permissions.
 
 Private (Incognito) windows send nothing, whatever engine is selected: By task uses Offline smart mode and By site category stays local.
 
@@ -58,7 +60,7 @@ Renaming a tab group in a regular window, including one you created yourself, te
 
 Settings loads the provider's model list when it opens on that provider, when you finish editing the key, token or address, after Save and after a successful test; **Refresh models** asks again. These requests, and the test, use the key currently typed, even before you save, and send no tab data. Settings opens in a regular window, even from a private window's popup, so its model lists and Test connection are regular-window requests. A listed model or a passed test does not prove every cleanup will succeed. Tests and cleanups can incur provider charges.
 
-Cleanups and tests request the lowest reasoning effort Foldnex offers for the model, or send no reasoning setting where Foldnex has none; the reasoning control in Settings does not change that. OpenAI's default model is `gpt-6-luna`. **Priority processing** is on by default and requests the priority service tier, which can cost more; turn it off to request the default tier. Availability, the tier returned and billing are under the provider's control.
+Cleanups and tests request the lowest reasoning effort Foldnex offers for the model, or send no reasoning setting where Foldnex has none; the reasoning control in Settings does not change that. OpenAI's default model is `gpt-6-luna`. A new OpenAI setup starts with **Priority processing** off. Saving the provider confirms Standard unless you turn Priority on. Existing OpenAI configurations keep their saved choice. An older configuration without a saved preference continues to use Priority, which can cost more. Availability, the tier returned and billing are under the provider's control.
 
 API credentials are stored locally in trusted extension storage until you replace them: clear the field and save. For OpenAI clear both the API key and the bearer token. Other settings, including model IDs and an Ollama address, may sync through Chrome. Rule export does not include credentials.
 
@@ -100,7 +102,7 @@ In **Behaviour**, **Run from toolbar** runs cleanup directly when you click Fold
 
 | Action | Windows/Linux | macOS |
 | --- | --- | --- |
-| Clean up and group | Alt+G | Command+Shift+G |
+| Tidy tabs | Alt+G | Command+Shift+G |
 | Ungroup current window | Alt+U | Command+Shift+U |
 
 These are suggested shortcuts and work while Chrome is focused. Check or change the current assignments at `chrome://extensions/shortcuts`.
@@ -117,7 +119,8 @@ Private (Incognito) windows send nothing, whatever engine is selected: By task u
 
 ## Troubleshooting
 
-- **Cloud fallback:** check the provider, key and model; use **Test connection** before sending a real window.
+- **Cloud fallback** appears under **Rules and settings → Behaviour → Last cleanup**. Check the engine, fallback reason and HTTP status if one is shown. For a support report, share the Foldnex version, engine, fixed status and whether grouping fell back to Offline. Use synthetic tabs for an example.
+- **Refresh models** fetches the provider's catalogue. **Test connection** sends two made-up tabs to check the selected model and credential. **Tidy tabs** can send eligible tabs from the current regular window when a configured provider is selected in By task. If Anthropic rejects the thinking or effort setting with HTTP 400, Foldnex repeats that request once with the setting omitted.
 - **The popup offers a late grouping:** the model answered after the cleanup. Select **Apply** to use it, or ignore it. If you changed the window meanwhile, run a cleanup again.
 - **Nothing was sent after new tabs:** at most 10% of the tabs were new or changed since the last model plan, so Foldnex added them locally. Add more tabs, or clear rules to start fresh, to get a new plan.
 - **Tab remains outside a group:** pinned and internal tabs are excluded; when the group slots are used up or Chrome refuses a placement, some tabs stay ungrouped; Auto-group leaves a tab alone when no group matches.

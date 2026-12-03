@@ -185,7 +185,7 @@ test('the setup card marks the saved engine Current and says where Ollama runs',
   const remote = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
   assert.equal(remote.choice('keep').classList.contains('hidden'), false);
   assert.doesNotMatch(remote.byId('setupKeepCopy').textContent, /on this device/);
-  assert.match(remote.byId('setupKeepCopy').textContent, /another address/);
+  assert.match(remote.byId('setupKeepCopy').textContent, /another address \(ollama\.example\.com\).*Eligible.*By task cleanup in regular windows/);
 
   // A saved address the resolver refuses is not named as a recipient.
   const refused = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://192.168.1.20:11434/v1' } });
@@ -220,14 +220,22 @@ test('Cloud setup without a saved key keeps the engine and opens Settings; with 
   assert.ok(!allText(keyed.root).includes('gsk-secret-value'));
 });
 
-test('the setup card offers cloud and Offline smart mode only, and an old Nano profile shows Offline as current', async () => {
-  const fresh = await openPopup({ sync: {} });
+test('first-use cleanup needs no engine choice, and the setup card puts Offline first', async () => {
+  const fresh = await openPopup({ groupingResult: { source: 'offline', groupsCreated: 2 } });
   const offered = fresh.root.querySelectorAll('.setup-choice').filter(element => !element.classList.contains('hidden'));
-  assert.deepEqual(offered.map(element => element.dataset.choice), ['cloud', 'offline']);
+  assert.deepEqual(offered.map(element => element.dataset.choice), ['offline', 'cloud']);
+  const readingOrder = fresh.root.descendants();
+  assert.ok(readingOrder.indexOf(fresh.byId('btnGroupTabs')) < readingOrder.indexOf(offered[0]));
+  assert.equal(fresh.choice('offline').getAttribute('aria-describedby'), 'setupOfflineCopy');
   const card = allText(fresh.byId('setupCard'));
-  assert.doesNotMatch(card, /Nano|Gemini Nano|3 GB|model download|first load/);
-  assert.match(fresh.byId('setupOfflineCopy').textContent, /^Groups tabs on this computer from their titles, words from their addresses and a small word table built into Foldnex\. Nothing is sent\.$/);
+  assert.doesNotMatch(card, /Nano|Gemini Nano|3 GB|model download|first load|Recommended/);
+  assert.match(fresh.byId('setupOfflineCopy').textContent, /Suggests task groups.*on this device.*No API key.*Nothing is sent/);
   assert.doesNotMatch(card, /\u2014/, 'no em dashes');
+
+  await fresh.byId('btnGroupTabs').click();
+  assert.equal(fresh.sent.find(message => message.type === 'TRIGGER_GROUPING')?.windowId, 1);
+  assert.match(fresh.byId('statusMessage').textContent, /Created 2 groups/);
+  assert.equal(fresh.sync.setupChoice, undefined);
 
   await fresh.choice('offline').click();
   await sleep(10);
@@ -303,6 +311,13 @@ test('matching cloud authentication failure is historical, actionable, and never
   assert.match(popup.byId('engineHint').textContent, /Check the API key in Settings/);
   assert.ok(!allText(popup.root).includes('synthetic-secret'));
 
+  await chrome.storage.local.set({ foldnex_last_run: {
+    provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'auth',
+    fallbackDetail: 'Provider returned HTTP 401'
+  } });
+  await sleep(20);
+  assert.match(popup.byId('engineHint').textContent, /HTTP 401\. See Settings > Behaviour > Last cleanup/);
+
   await chrome.storage.sync.set({ openaiModel: 'another-model' });
   await sleep(20);
   assert.equal(popup.byId('engineBadge').textContent, 'OpenAI configured');
@@ -344,7 +359,7 @@ test('stored cleanup failure changes refresh the badge and remote Ollama copy id
   });
   assert.equal(popup.byId('engineBadge').textContent, 'Ollama configured');
   assert.doesNotMatch(popup.byId('engineHint').textContent, /on this device/);
-  assert.match(popup.byId('engineHint').textContent, /sends tab titles \(up to 160 characters\) and host\/path hints to Ollama/);
+  assert.match(popup.byId('engineHint').textContent, /sends eligible tab titles \(up to 160 characters\) and host\/path hints to Ollama/);
   await chrome.storage.local.set({ foldnex_last_run: {
     provider: 'ollama', model: 'selected-model', strategy: 'task', fallbackCode: 'timeout'
   } });
@@ -588,7 +603,7 @@ test('the popup names only the endpoint a request would use: no legacy override,
   assert.match(groq.byId('engineHint').textContent, /hints to Groq when you group/);
 
   const remote = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.match(remote.byId('engineHint').textContent, /to Ollama at ollama\.example\.com when you group/);
+  assert.match(remote.byId('engineHint').textContent, /to Ollama at ollama\.example\.com during By task cleanup in regular windows/);
 
   for (const ollamaBaseUrl of [
     'http://192.168.1.20:11434/v1',
@@ -647,6 +662,8 @@ test('Anthropic without its host permission: the popup says access must be allow
 
   // A rejected request and an unreachable provider each say what happened.
   for (const [code, detail, words] of [
+    ['auth', 'Provider returned HTTP 401', /offline \(API key missing or rejected, HTTP 401\)\.$/],
+    ['quota', 'Provider returned HTTP 429', /offline \(AI quota exceeded, HTTP 429\)\.$/],
     ['rejected', 'Provider returned HTTP 400', /offline \(the provider rejected the request, HTTP 400\)\.$/],
     ['rejected', 'Provider returned HTTP 404', /offline \(the provider rejected the request, HTTP 404\)\.$/],
     ['network', 'Provider request could not be sent', /offline \(could not reach the provider\)\.$/],
@@ -747,7 +764,7 @@ test('N3: a stale snapshot that newly resolves to Anthropic does not send the us
 });
 
 test('a refusal or a cut-off answer in the last run gets its own plain explanation', async () => {
-  for (const [code, pattern] of [['refusal', /declined this window/], ['max_tokens', /cut off/], ['rejected', /rejected the request\. Settings > Diagnostics shows the HTTP status/], ['network', /could not be reached/]]) {
+  for (const [code, pattern] of [['refusal', /declined this window/], ['max_tokens', /cut off/], ['rejected', /rejected the request\. Settings > Behaviour > Last cleanup shows the HTTP status/], ['network', /could not be reached/]]) {
     const popup = await openPopup({
       sync: { provider: 'anthropic', setupChoice: 'cloud' },
       local: {
@@ -772,4 +789,142 @@ test('cleanup and ungroup target the popup window, and missing windows fail clos
   await missing.byId('btnUngroup').click();
   assert.equal(missing.sent.some(item => item.type === 'TRIGGER_GROUPING' || item.type === 'UNGROUP_ALL'), false);
   assert.equal(missing.byId('statusMessage').textContent, 'No target window');
+});
+
+test('one created group uses singular in each cleanup outcome', async () => {
+  for (const result of [
+    { groupsCreated: 1 },
+    { groupsCreated: 1, fallbackUsed: true, fallbackCode: 'timeout' },
+    { groupsCreated: 1, planReviewOnly: true }
+  ]) {
+    const popup = await openPopup({ activeWindowId: 41, groupingResult: result });
+    await popup.byId('btnGroupTabs').click();
+    assert.match(popup.byId('statusMessage').textContent, /Created 1 group(?:[ .;(])/);
+  }
+});
+
+test('Manage rules opens the Rules section', async () => {
+  const popup = await openPopup({ activeWindowId: 41 });
+  await popup.byId('linkManageRules').click();
+  assert.ok(popup.opened.some(url => url.endsWith('options/options.html#rules')));
+});
+
+test('the popup groups legacy providers separately while retaining saved choices', async () => {
+  const popup = await openPopup({ sync: { provider: 'groq', setupChoice: 'cloud' }, local: { groqApiKey: 'synthetic-key' } });
+  const select = popup.byId('providerSelect');
+  const groups = select.children.filter(node => node.tagName === 'OPTGROUP');
+  assert.deepEqual(groups.map(group => group.label), ['Advanced', 'Legacy']);
+  assert.deepEqual(groups[1].children.map(option => option.value), ['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+  assert.equal(select.value, 'groq');
+  assert.equal(popup.local.groqApiKey, 'synthetic-key');
+});
+
+test('fresh OpenAI dropdown opens its setup without changing the active engine', async () => {
+  const popup = await openPopup({ sync: { provider: 'offline' } });
+  const select = popup.byId('providerSelect');
+  select.value = 'openai';
+  await Promise.all(select.listeners.change.map(listener => listener({ target: select })));
+  assert.equal(popup.sync.provider, 'offline');
+  assert.equal(select.value, 'offline');
+  assert.ok(popup.opened.some(url => url.endsWith('options/options.html#openai')));
+});
+
+test('saved or explicitly cleared OpenAI configurations select immediately', async () => {
+  for (const local of [{ openaiApiKey: '' }, { openaiOAuthToken: '' }, { openaiApiKey: 'synthetic-key' }]) {
+    const popup = await openPopup({ sync: { provider: 'offline' }, local });
+    const select = popup.byId('providerSelect');
+    select.value = 'openai';
+    await Promise.all(select.listeners.change.map(listener => listener({ target: select })));
+    assert.equal(popup.sync.provider, 'openai');
+  }
+});
+
+test('the facts line counts only duplicates a cleanup would close, and a private window says so', async () => {
+  const page = (id, url, extra = {}) => ({ id, index: id, windowId: 1, url, ...extra });
+  const windowTabs = [
+    page(1, 'https://example.com/a', { active: true }),
+    page(2, 'https://example.com/a#section'),
+    page(3, 'https://example.com/a', { pinned: true }),
+    page(4, 'https://example.com/b'),
+    page(5, 'https://example.com/b', { audible: true }),
+    page(6, 'https://example.com/c')
+  ];
+  const popup = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' }, windowTabs, incognito: true });
+  // As the cleanup decides: the pinned and the playing copies are kept, an active copy is never closed,
+  // and an ordinary anchor is the same page. Tabs 2 and 4 would close.
+  assert.equal(popup.byId('statDuplicates').textContent, '2 duplicates');
+  assert.equal(popup.byId('windowKicker').textContent, 'Private window');
+  assert.equal(popup.byId('engineBadge').textContent, 'Local');
+  assert.equal(popup.byId('engineNote').classList.contains('hidden'), false);
+  assert.equal(popup.byId('engineNote').classList.contains('wash-ok'), true);
+  assert.equal(popup.byId('engineSummary').textContent, 'Offline smart mode');
+
+  const regular = await openPopup({ windowTabs: windowTabs.slice(3, 4) });
+  assert.equal(regular.byId('statDuplicates').textContent, 'Nothing to group');
+  assert.equal(regular.byId('windowKicker').textContent, 'This window');
+});
+
+test('the big count is labelled as groupable tabs and leaves out pinned and browser pages', async () => {
+  const page = (id, url, extra = {}) => ({ id, index: id, windowId: 1, url, ...extra });
+  const windowTabs = [
+    page(1, 'https://example.com/a', { active: true }),
+    page(2, 'https://example.com/b'),
+    page(3, 'https://example.com/c', { pinned: true }),
+    page(4, 'chrome://settings/')
+  ];
+  const many = await openPopup({ windowTabs });
+  assert.deepEqual(many.byId('tabCountLabel').children.map(child => child.textContent), ['2', ' groupable tabs']);
+  const one = await openPopup({ windowTabs: windowTabs.slice(0, 1) });
+  assert.deepEqual(one.byId('tabCountLabel').children.map(child => child.textContent), ['1', ' groupable tab']);
+});
+
+test('a cleanup lists the window\'s groups in tab order with Chrome colours, and Ungroup clears the list', async () => {
+  const windowTabs = [
+    { id: 1, index: 0, windowId: 1, url: 'https://a.example/', groupId: 9 },
+    { id: 2, index: 1, windowId: 1, url: 'https://b.example/', groupId: 4 },
+    { id: 3, index: 2, windowId: 1, url: 'https://c.example/', groupId: 4 },
+    { id: 4, index: 3, windowId: 1, url: 'https://d.example/', groupId: -1 }
+  ];
+  const groups = [
+    { id: 4, windowId: 1, title: 'Research', color: 'blue' },
+    { id: 9, windowId: 1, title: 'Docs and specs', color: 'purple' },
+    { id: 12, windowId: 2, title: 'Other window', color: 'red' }
+  ];
+  const popup = await openPopup({
+    windowTabs,
+    groups,
+    groupingResult: { source: 'offline', groupsCreated: 2, windowId: 1 },
+    reply: message => (message.type === 'UNGROUP_ALL' ? { success: true, result: { ungroupedCount: 3 } } : undefined)
+  });
+  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), true);
+  await popup.byId('btnGroupTabs').click();
+  await sleep(10);
+  const rows = popup.byId('groupList').children;
+  assert.deepEqual(rows.map(row => row.children[1].textContent), ['Docs and specs', 'Research']);
+  assert.deepEqual(rows.map(row => row.children[0].className), ['gmark g-purple', 'gmark g-blue']);
+  assert.deepEqual(rows.map(row => `${row.children[2].textContent} ${row.children[2].children[0].textContent}`), ['1 tab', '2 tabs']);
+  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), false);
+  assert.equal(popup.byId('statusWord').textContent, 'Done');
+
+  await popup.byId('btnUngroup').click();
+  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), true);
+});
+
+test('an engine problem shows as one washed note with its fix; a ready engine shows none until the row opens', async () => {
+  const missing = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' } });
+  assert.equal(missing.byId('engineBadge').textContent, 'Key missing');
+  assert.equal(missing.byId('engineNote').classList.contains('hidden'), false);
+  assert.equal(missing.byId('engineNote').classList.contains('wash-bad'), true);
+  assert.match(missing.byId('engineNoteAction').textContent, /Add your OpenAI key in Settings, or choose Offline smart mode/);
+
+  const ready = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } });
+  assert.equal(ready.byId('engineNote').classList.contains('hidden'), true);
+  assert.equal(ready.byId('enginePanel').classList.contains('hidden'), true);
+  await ready.byId('btnEngineRow').click();
+  assert.equal(ready.byId('btnEngineRow').getAttribute('aria-expanded'), 'true');
+  assert.equal(ready.byId('enginePanel').classList.contains('hidden'), false);
+  assert.equal(ready.byId('engineNote').classList.contains('hidden'), false, 'what is sent shows with the open row');
+  await ready.byId('btnEngineSettings').click();
+  await sleep(10);
+  assert.ok(ready.opened.some(url => url.endsWith('options/options.html#engine')));
 });

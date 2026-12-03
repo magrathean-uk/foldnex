@@ -28,7 +28,7 @@ Foldnex is a practical tab-organisation utility, not an AI showcase. It combines
 
 ## First-run setup
 
-- On install the service worker saves Offline smart mode and By task when no engine is saved. The popup shows a setup card until `setupChoice` (`cloud` or `offline`) is saved in sync storage. With **Run from toolbar** on, the toolbar icon keeps opening the popup until it is saved. The card never blocks **Clean up and group**.
+- On install the service worker saves Offline smart mode and By task when no engine is saved. The popup shows setup choices until `setupChoice` (`cloud` or `offline`) is saved in sync storage. With **Run from toolbar** on, the toolbar icon keeps opening the popup until a choice is saved. **Tidy tabs** is available before setup.
 - **Cloud AI** (badge "Recommended") selects the first cloud engine with a saved credential: the current engine, then OpenAI, then the rest in catalog order. It checks only that a credential exists in local storage and never shows it. When the engine it selects is Anthropic, the click also asks Chrome for Anthropic's host. Without one it saves only `setupChoice` and opens Settings at `#engine`; the saved engine stays in use until a key is saved for the previewed engine. Its copy says page titles and a short site hint are sent to the provider.
 - **Offline smart mode** selects the local engine.
 - When Ollama is the saved engine, **Keep Ollama** leaves it and saves `offline` for a loopback address, otherwise `cloud`. For a non-loopback address its copy says titles and a short site hint are sent to that server.
@@ -58,7 +58,7 @@ The budget bounds waiting for the model; Chrome API calls and storage can extend
 - Every request uses the lowest reasoning effort Foldnex lists for the model, or no reasoning control where it lists none (`planReasoningEffort`), whatever is saved, and an output budget of `max(1024, 400 + 12 × tabs)` tokens plus 2,048 when the model reasons, capped at 8,192.
 - Validation (`enforcePlan`): it reads at most `rows + 10` folders and `2 × (rows + 10)` ids, whatever the answer holds; the first placement of a tab wins; unknown ids are dropped; a folder named Review Later is no group; the largest folders are kept within the limit and the rest join Review Later; tabs the model left out go to Review Later; names pass `validateGroupName` or take the local name; user renames in memory win. An answer that leaves no usable task folder keeps the local result and says so.
 - Test connection in Settings sends the same request for two synthetic tabs with the draft field values, passes only if the validator keeps a folder, and then refreshes the catalog.
-- OpenAI **Priority processing** (`openaiPriority`, on unless `false`) sends `service_tier: "priority"`, off sends `"default"`. Ollama cleanups on a loopback address carry `keep_alive` from `modelUnloadAfter` (`immediately` → `0`, `2m`–`60m` as given, `never` → `-1`; `5m` default); the Settings test sends `5m` and catalog requests none.
+- OpenAI **Priority processing** (`openaiPriority`, on unless explicitly `false`) sends `service_tier: "priority"`. Off sends `"default"`. Settings drafts Standard for a new OpenAI configuration and saves the choice with its first credentials. Existing configurations with an absent preference retain Priority to preserve Chrome Sync compatibility. Ollama cleanups on a loopback address carry `keep_alive` from `modelUnloadAfter` (`immediately` → `0`, `2m`–`60m` as given, `never` → `-1`; `5m` default); the Settings test sends `5m` and catalog requests none.
 
 ## Late plan offer
 

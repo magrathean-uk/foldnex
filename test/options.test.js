@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as ai from '../src/ai-engine.js';
+import { hasOpenaiProfile } from '../src/settings.js';
 import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
 
@@ -21,6 +22,7 @@ class FakeElement {
     this.value = attributes.value || '';
     this.checked = 'checked' in attributes;
     this.disabled = false;
+    this.open = false;
     this.children = [];
     this.listeners = {};
     this.dataset = Object.fromEntries(Object.entries(attributes).filter(([name]) => name.startsWith('data-'))
@@ -49,12 +51,13 @@ class FakeElement {
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   toggleAttribute(name, force) { if (force) this.setAttribute(name, ''); else this.attributes.delete(name); }
   append(...nodes) { this.children.push(...nodes); }
+  appendChild(node) { this.children.push(node); return node; }
   addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
   async fire(type) {
     await Promise.all((this.listeners[type] || []).map(listener => listener({ target: this, preventDefault() {} })));
     await flush();
   }
-  focus() {}
+  focus() { this.focused = true; }
   scrollIntoView() {}
   descendants() { return this.children.flatMap(child => child instanceof FakeElement ? [child, ...child.descendants()] : []); }
   matches(selector) {
@@ -89,12 +92,14 @@ async function openOptions({
   sync = { provider: 'openai' }, run = null, usage = {},
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
-  permissions = undefined
+  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null
 } = {}) {
   const root = parseOptions();
   const local = { ...storedLocal, ...(run ? { foldnex_last_run: run } : {}) };
   const storageListeners = [];
   const documentListeners = {};
+  const windowListeners = {};
+  const location = { hash: initialHash, pathname: '/options/options.html', search: '' };
   const requests = [];
   const catalogRequests = [];
   let settingsReads = 0;
@@ -106,14 +111,17 @@ async function openOptions({
   };
   const makeArea = (store, areaName) => ({
     async get(keys) {
+      if (areaName === 'sync') await syncGetHook?.(keys);
       return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter(key => key in store).map(key => [key, store[key]]));
     },
-    async set(values) { Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
+    async set(values) { if (areaName === 'sync') await syncSetHook?.(values); Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
     async remove(keys) { for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key]; }
   });
   const syncArea = makeArea(sync, 'sync');
   const context = vm.createContext({
     ...ai,
+    hasOpenaiProfile,
+    URL,
     isLocalOllama,
     // The page's own chrome lives in this context, not in the test's realm.
     requestProviderHostAccess: provider => ai.requestProviderHostAccess(provider, permissions),
@@ -144,7 +152,7 @@ async function openOptions({
       if (catalogError) throw new Error(catalogError);
       return models;
     },
-    LearningCache: { getRules: async () => [], STORAGE_KEY: 'rules' },
+    LearningCache: { getRules: async () => rules, STORAGE_KEY: 'rules' },
     ExactResultCache: { clear: async () => {} },
     chrome: {
       storage: { sync: syncArea, local: makeArea(local, 'local'), onChanged: { addListener: listener => storageListeners.push(listener) } },
@@ -156,10 +164,16 @@ async function openOptions({
       querySelectorAll: selector => root.querySelectorAll(selector),
       querySelector: selector => root.querySelector(selector),
       createElement: tag => new FakeElement(tag),
+      createTextNode: text => ({ textContent: text }),
       addEventListener(type, listener) { (documentListeners[type] ||= []).push(listener); }
     },
-    window: { matchMedia: () => ({ matches: true }), addEventListener() {}, scrollTo() {} },
-    location: { hash: '' },
+    window: {
+      matchMedia: () => ({ matches: true }),
+      addEventListener(type, listener) { (windowListeners[type] ||= []).push(listener); },
+      scrollTo() {}
+    },
+    location,
+    history: { replaceState() { location.hash = ''; } },
     requestAnimationFrame: callback => callback(),
     setTimeout: () => 0,
     clearTimeout() {},
@@ -174,6 +188,14 @@ async function openOptions({
   return {
     root, sync, local, requests, catalogRequests,
     byId: id => context.document.getElementById(id),
+    async navigateHash(hash) {
+      if (location.hash === hash) return;
+      location.hash = hash;
+      for (const listener of windowListeners.hashchange || []) listener();
+      await flush();
+      await flush();
+    },
+    async updateSync(values) { await syncArea.set(values); },
     async updateRun(value) { local.foldnex_last_run = value; await emitStorage('foldnex_last_run', value, 'local'); },
     async updateUsage(value) { summary = value; await emitStorage(PROVIDER_USAGE_KEY, value, 'local'); },
     async selectProvider(provider) {
@@ -291,20 +313,42 @@ test('provider usage updates after late replies independently of Last cleanup an
   assert.equal(options.byId('diagSource').textContent, sourceBefore);
 });
 
-test('the engine chooser lists radios in catalogue order under three labelled sections, as one radio group', async () => {
+test('the engine chooser keeps legacy providers behind a native disclosure', async () => {
   const options = await openOptions({ sync: { provider: 'offline' } });
   const list = options.byId('providerList');
   const radios = list.descendants().filter(node => node.tagName === 'INPUT' && node.name === 'providerSelect');
-  assert.deepEqual(radios.map(radio => radio.value), Object.keys(ai.PROVIDER_CATALOG), 'DOM order equals the catalogue order');
-  assert.equal(radios[0].value, 'offline');
-  assert.equal(radios.at(-1).value, 'ollama');
-  const groups = list.children.filter(node => node.getAttribute('role') === 'group');
-  assert.deepEqual(groups.map(group => options.byId(group.getAttribute('aria-labelledby')).textContent),
-    ['On this device', 'Cloud providers', 'Your own server']);
-  const perGroup = groups.map(group => group.descendants().filter(node => node.name === 'providerSelect').map(radio => radio.value));
-  assert.deepEqual(perGroup[0], ['offline']);
-  assert.deepEqual(perGroup[2], ['ollama']);
-  assert.equal(perGroup[1].length, radios.length - 2);
+  assert.deepEqual(radios.map(radio => radio.value), ['offline', 'anthropic', 'openai', 'ollama', 'gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+  const legacy = options.byId('providerLegacy');
+  assert.equal(legacy.tagName, 'DETAILS');
+  assert.equal(legacy.open, false);
+  assert.equal(legacy.children[0].tagName, 'SUMMARY');
+  assert.match(legacy.children[0].textContent, /Legacy/);
+  assert.deepEqual(legacy.descendants().filter(node => node.name === 'providerSelect').map(radio => radio.value),
+    ['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+});
+
+test('a saved legacy engine stays selected and can be changed from the keyboard-accessible register', async () => {
+  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' } });
+  assert.equal(options.byId('providerSelectorName').textContent, 'Groq');
+  assert.match(options.byId('providerSelectorMode').textContent, /Legacy/);
+  // The register is always shown; a saved legacy engine opens its disclosure so the lit row is visible.
+  assert.equal(options.byId('providerLegacy').open, true);
+  assert.equal(options.byId('providerList').getAttribute('aria-hidden'), null);
+  assert.equal(options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'groq').checked, true);
+  const radio = options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'xai');
+  radio.checked = true;
+  await radio.fire('change');
+  assert.equal(options.sync.provider, 'xai');
+  assert.equal(options.local.groqApiKey, 'synthetic-key');
+});
+
+test('a saved remote Ollama endpoint is identified as legacy with its destination', async () => {
+  const options = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
+  assert.match(options.byId('compatibleBaseUrlNote').textContent, /Legacy.*eligible.*ollama\.example\.com.*By task cleanup in regular windows/);
+  assert.equal(options.byId('providerSelectorMode').textContent, 'Legacy');
+  assert.doesNotMatch(options.byId('providerSelectorDescription').textContent, /Local/);
+  assert.equal(options.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
+  assert.equal(options.sync.ollamaBaseUrl, 'https://ollama.example.com/v1');
 });
 
 test('Settings offers no Gemini Nano engine, describes Offline smart mode plainly and keeps the model memory setting for Ollama', async () => {
@@ -548,8 +592,8 @@ test('Settings marks a saved Ollama address the resolver refuses as not used', a
   assert.equal(refused.byId('compatibleBaseUrl').value, 'http://192.168.1.20:11434/v1');
   assert.match(refused.byId('compatibleBaseUrlNote').textContent, /not used.*runs locally/i);
   assert.equal(refused.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
-  const valid = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.equal(valid.byId('compatibleBaseUrlNote').classList.contains('hidden'), true);
+  const local = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://localhost:11434/v1' } });
+  assert.equal(local.byId('compatibleBaseUrlNote').classList.contains('hidden'), true);
 });
 
 test('Anthropic: choosing it, Save and Test connection each ask Chrome for its host, and a refusal sends nothing', async () => {
@@ -684,4 +728,419 @@ test('diagnostics show the fallback class with its fixed detail: the HTTP status
   assert.equal(options.byId('diagFallback').textContent, 'network · Provider request could not be sent');
   await options.updateRun({ ...run, source: 'cloud-plan', fallbackCode: null, fallbackDetail: null });
   assert.equal(options.byId('diagFallback').textContent, 'None');
+});
+
+test('rule search distinguishes no rules from no matches and restores focus when cleared', async () => {
+  const empty = await openOptions();
+  assert.equal(empty.byId('noRulesMsg').classList.contains('hidden'), false);
+  const options = await openOptions({ rules: [{ pattern: 'example.com', category: 'Work', color: 'blue' }] });
+  assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), true);
+  const search = options.byId('searchRulesInput');
+  search.value = 'no match';
+  await search.fire('input');
+  assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), true);
+  assert.equal(options.byId('noRuleMatches').classList.contains('hidden'), false);
+  await options.byId('btnClearRulesSearch').fire('click');
+  assert.equal(search.value, '');
+  assert.equal(search.focused, true);
+  assert.equal(options.byId('noRuleMatches').classList.contains('hidden'), true);
+  assert.equal(options.byId('rulesTableBody').children.length, 1);
+});
+
+test('run diagnostics reject unrecognised stored fallback text', async () => {
+  const options = await openOptions({ run: { fallbackCode: 'provider_error', fallbackDetail: 'private vendor text' } });
+  assert.doesNotMatch(options.byId('diagFallback').textContent, /private vendor text/);
+});
+
+test('Rules deep link selects the Rules and memory section', async () => {
+  const options = await openOptions({ initialHash: '#rules' });
+  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
+  assert.equal(options.byId('tab-learning').classList.contains('active'), true);
+  assert.equal(options.byId('nav-providers').getAttribute('aria-selected'), 'false');
+});
+
+test('clearing run history removes the latest and retained runs but leaves provider usage', async () => {
+  const options = await openOptions({
+    run: { source: 'offline', strategy: 'task' },
+    storedLocal: {
+      foldnex_run_history_v1: [{ source: 'offline' }],
+      foldnex_provider_usage_v1: { calls: 2 }
+    }
+  });
+  await options.byId('btnClearDiagnostics').fire('click');
+  assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false);
+  assert.equal(Object.hasOwn(options.local, 'foldnex_run_history_v1'), false);
+  assert.equal(options.local.foldnex_provider_usage_v1.calls, 2);
+  assert.equal(options.byId('diagEngine').textContent, 'No run recorded');
+});
+
+test('links route a Settings tab that is already open, including repeat visits', async () => {
+  const options = await openOptions();
+  await options.byId('nav-behavior').fire('click');
+  assert.equal(options.byId('nav-behavior').getAttribute('aria-selected'), 'true');
+
+  await options.navigateHash('#rules');
+  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
+  assert.equal(options.byId('tab-learning').classList.contains('active'), true);
+
+  await options.navigateHash('#engine');
+  assert.equal(options.byId('nav-providers').getAttribute('aria-selected'), 'true');
+  assert.equal(options.byId('tab-providers').classList.contains('active'), true);
+
+  await options.navigateHash('#rules');
+  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
+  await options.byId('nav-behavior').fire('click');
+  await options.navigateHash('#rules');
+  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
+});
+
+test('a new interactive OpenAI setup drafts Standard and saves it only with credentials', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  assert.equal(options.byId('prefOpenaiPriority').checked, false);
+  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnTestCompatible').fire('click');
+  assert.equal(options.requests[0].settings.openaiPriority, false);
+  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.openaiPriority, false);
+});
+
+test('existing, cleared and partially configured OpenAI profiles retain their priority', async () => {
+  for (const [sync, storedLocal, expected] of [
+    [{ provider: 'openai' }, {}, true],
+    [{ provider: 'offline', openaiModel: 'old' }, {}, true],
+    [{ provider: 'offline', openaiReasoningEffort: 'low' }, {}, true],
+    [{ provider: 'offline' }, { openaiApiKey: '' }, true],
+    [{ provider: 'offline' }, { openaiOAuthToken: '' }, true],
+    [{ provider: 'offline', openaiPriority: true }, {}, true],
+    [{ provider: 'offline', openaiPriority: false }, {}, false]
+  ]) {
+    const options = await openOptions({ sync, storedLocal });
+    if (sync.provider !== 'openai') await options.selectProvider('openai');
+    assert.equal(options.byId('prefOpenaiPriority').checked, expected);
+  }
+});
+
+test('a synced priority arriving during a new draft wins unless the user changed the draft', async () => {
+  for (const touched of [false, true]) {
+    const options = await openOptions({ sync: { provider: 'offline' } });
+    await options.selectProvider('openai');
+    if (touched) {
+      options.byId('prefOpenaiPriority').checked = true;
+      await options.byId('prefOpenaiPriority').fire('change');
+      options.byId('prefOpenaiPriority').checked = false;
+      await options.byId('prefOpenaiPriority').fire('change');
+    }
+    await options.updateSync({ openaiPriority: true });
+    options.byId('compatibleApiKey').value = 'synthetic-key';
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.sync.openaiPriority, !touched);
+  }
+});
+
+test('a failed credential save keeps the confirmed Priority choice and pending engine', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' }, saveSecretsResponse: async () => { throw new Error('save failed'); } });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.openaiPriority, false);
+  assert.equal(options.sync.provider, 'offline');
+  assert.match(options.byId('toast').textContent, /Try again/i);
+});
+
+test('a new draft keeps historical priority when existing configuration arrives before Save', async () => {
+  for (const update of [{ openaiModel: 'restored-model' }, { openaiReasoningEffort: 'high' }]) {
+    const options = await openOptions({ sync: { provider: 'offline' } });
+    await options.selectProvider('openai');
+    await options.updateSync(update);
+    options.byId('compatibleApiKey').value = 'synthetic-key';
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.sync.openaiPriority, true);
+    assert.equal(options.byId('prefOpenaiPriority').checked, true);
+  }
+});
+
+test('keyless Save retains the pending OpenAI draft without saving model or credentials', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(Object.hasOwn(options.sync, 'openaiModel'), false);
+  assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false);
+  assert.equal(options.byId('prefOpenaiPriority').checked, false);
+  assert.match(options.byId('toast').textContent, /key|credential|token/i);
+});
+
+test('failed provenance reads preserve the pending engine and draft for retry', async () => {
+  for (const failure of ['settings', 'priority']) {
+    let fail = false;
+    const options = await openOptions({
+      sync: { provider: 'offline' },
+      savedSettingsResponse: async (_number, values) => {
+        if (fail && failure === 'settings') throw new Error('settings unavailable');
+        return values;
+      },
+      syncGetHook: async keys => {
+        if (fail && failure === 'priority' && Array.isArray(keys) && keys.includes('openaiPriority')) {
+          throw new Error('priority unavailable');
+        }
+      }
+    });
+    await options.selectProvider('openai');
+    options.byId('compatibleApiKey').value = 'synthetic-key';
+    fail = true;
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.sync.provider, 'offline');
+    assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+    assert.equal(options.byId('prefOpenaiPriority').checked, false);
+    assert.match(options.byId('toast').textContent, /retry|try again/i);
+    fail = false;
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.sync.provider, 'openai');
+    assert.equal(options.sync.openaiPriority, false);
+  }
+});
+
+test('a pending Save rejects concurrent saves and preserves the committed priority in its control', async () => {
+  const gate = deferred();
+  let saves = 0;
+  const options = await openOptions({ sync: { provider: 'offline' }, saveSecretsResponse: async () => { saves++; await gate.promise; } });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  options.byId('prefOpenaiPriority').checked = true;
+  await options.byId('prefOpenaiPriority').fire('change');
+  const saving = options.byId('btnSaveCompatible').fire('click');
+  await flush();
+  assert.equal(options.byId('prefOpenaiPriority').disabled, true);
+  options.byId('prefOpenaiPriority').checked = false;
+  await options.byId('prefOpenaiPriority').fire('change');
+  const second = options.byId('btnSaveCompatible').fire('click');
+  gate.resolve();
+  await Promise.all([saving, second]);
+  assert.equal(saves, 1);
+  assert.equal(options.sync.openaiPriority, true);
+  assert.equal(options.byId('prefOpenaiPriority').checked, true);
+});
+
+test('a synced provider-only OpenAI profile retains historical priority', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  await options.updateSync({ provider: 'openai' });
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+  assert.equal(options.byId('prefOpenaiPriority').checked, true);
+});
+
+test('pending OpenAI remains selected when returning from Rules to engine', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  await options.navigateHash('#rules');
+  await options.navigateHash('#engine');
+  assert.equal(options.byId('providerSelectorName').textContent, 'OpenAI');
+  const checked = options.root.querySelectorAll('input[name="providerSelect"]').filter(radio => radio.checked);
+  assert.equal(checked.length, 1);
+  assert.equal(checked[0].value, 'openai');
+});
+
+test('a synced OpenAI selection does not start an interactive draft', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.updateSync({ provider: 'openai' });
+  await flush();
+  assert.equal(options.byId('prefOpenaiPriority').checked, true);
+});
+
+test('Cloud setup opens a new OpenAI draft at Standard', async () => {
+  const options = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#engine' });
+  assert.equal(options.byId('prefOpenaiPriority').checked, false);
+  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+});
+
+test('reopening a previously selected OpenAI provider without credentials is conservative', async () => {
+  const options = await openOptions({ sync: { provider: 'openai', setupChoice: 'cloud' } });
+  assert.equal(options.byId('prefOpenaiPriority').checked, true);
+  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+});
+
+test('first OpenAI selection keeps the active engine until credentials are saved, including after reopening', async () => {
+  const original = await openOptions({ sync: { provider: 'offline' } });
+  await original.selectProvider('openai');
+  assert.equal(original.sync.provider, 'offline');
+  assert.equal(original.byId('prefOpenaiPriority').checked, false);
+  assert.match(original.byId('pendingEngineNote').textContent, /keeps using Offline smart mode/);
+
+  const reopened = await openOptions({ sync: original.sync, storedLocal: original.local });
+  await reopened.selectProvider('openai');
+  assert.equal(reopened.sync.provider, 'offline');
+  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
+  reopened.byId('compatibleApiKey').value = 'synthetic-key';
+  await reopened.byId('btnSaveCompatible').fire('click');
+  assert.equal(reopened.local.openaiApiKey, 'synthetic-key');
+  assert.equal(reopened.sync.openaiPriority, false);
+  assert.equal(reopened.sync.provider, 'openai');
+});
+
+test('selecting an already configured OpenAI profile still switches immediately', async () => {
+  const options = await openOptions({ sync: { provider: 'offline', openaiModel: 'existing-model' } });
+  await options.selectProvider('openai');
+  assert.equal(options.sync.provider, 'openai');
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+});
+
+test('a new OpenAI draft preserves a configured working engine and switching elsewhere stays immediate', async () => {
+  const options = await openOptions({
+    sync: { provider: 'groq', groqModel: 'saved-groq' },
+    storedLocal: { groqApiKey: 'synthetic-groq-key' }
+  });
+  await options.selectProvider('openai');
+  assert.equal(options.sync.provider, 'groq');
+  assert.equal(options.local.groqApiKey, 'synthetic-groq-key');
+  assert.match(options.byId('pendingEngineNote').textContent, /keeps using Groq/);
+  await options.selectProvider('xai');
+  assert.equal(options.sync.provider, 'xai');
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+});
+
+test('a failed later provenance read cannot expose credentials and is retryable', async () => {
+  let reads = 0;
+  let failed = false;
+  const options = await openOptions({
+    sync: { provider: 'offline' },
+    syncGetHook: async keys => {
+      if (Array.isArray(keys) && keys.includes('openaiPriority') && ++reads === 1 && !failed) {
+        failed = true;
+        throw new Error('read failed');
+      }
+    }
+  });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false);
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
+  assert.match(options.byId('toast').textContent, /Try again/i);
+  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
+  await reopened.selectProvider('openai');
+  assert.equal(reopened.byId('compatibleApiKey').value, '');
+  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.provider, 'openai');
+  assert.equal(options.sync.openaiPriority, false);
+});
+
+test('a failed priority write cannot expose credentials and is retryable', async () => {
+  let fail = true;
+  const options = await openOptions({
+    sync: { provider: 'offline' },
+    syncSetHook: async values => {
+      if (fail && Object.hasOwn(values, 'openaiPriority')) throw new Error('write failed');
+    }
+  });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false);
+  assert.equal(options.sync.provider, 'offline');
+  assert.match(options.byId('toast').textContent, /Try again/i);
+  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
+  await reopened.selectProvider('openai');
+  assert.equal(reopened.byId('compatibleApiKey').value, '');
+  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
+  fail = false;
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.openaiPriority, false);
+  assert.equal(options.sync.provider, 'openai');
+});
+
+test('a partial credential write retains a durable confirmed processing tier and is retryable', async () => {
+  let fail = true;
+  let options;
+  options = await openOptions({
+    sync: { provider: 'offline' },
+    saveSecretsResponse: async values => {
+      if (fail) {
+        options.local.openaiApiKey = values.openaiApiKey;
+        throw new Error('partial write');
+      }
+    }
+  });
+  await options.selectProvider('openai');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.local.openaiApiKey, 'synthetic-key');
+  assert.equal(options.sync.openaiPriority, false);
+  assert.equal(options.sync.provider, 'offline');
+  assert.match(options.byId('toast').textContent, /Try again/i);
+  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
+  await reopened.selectProvider('openai');
+  assert.equal(reopened.byId('compatibleApiKey').value, 'synthetic-key');
+  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
+  fail = false;
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.provider, 'openai');
+  assert.equal(options.sync.openaiPriority, false);
+});
+
+test('a synced provider and explicit Standard choice remains Standard', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  await options.updateSync({ openaiPriority: false });
+  await options.updateSync({ provider: 'openai' });
+  assert.equal(options.byId('prefOpenaiPriority').checked, false);
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.sync.openaiPriority, false);
+});
+
+test('selected Ollama is Configured only when the endpoint resolver accepts its saved address', async () => {
+  const statusOf = (options, provider) => options.byId('providerList').descendants()
+    .find(node => node.tagName === 'LABEL' && node.children.some(child => child.name === 'providerSelect' && child.value === provider))
+    .children.find(child => child.classList.contains('status'));
+  const refused = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://192.168.1.20:11434/v1' } });
+  assert.equal(statusOf(refused, 'ollama').textContent, 'Address refused');
+  assert.equal(statusOf(refused, 'ollama').classList.contains('st-warn'), true);
+  assert.equal(statusOf(refused, 'ollama').classList.contains('st-ok'), false);
+  const local = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://localhost:11434/v1' } });
+  assert.equal(statusOf(local, 'ollama').textContent, 'Configured');
+  assert.equal(statusOf(local, 'ollama').classList.contains('st-ok'), true);
+  const remote = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
+  assert.equal(statusOf(remote, 'ollama').textContent, 'Configured');
+});
+
+test('the engine register shows a status word per engine and the bands show figures from saved data', async () => {
+  const options = await openOptions({
+    sync: { provider: 'openai', oneClickIconMode: true, groupingStrategy: 'site' },
+    storedLocal: { openaiApiKey: 'synthetic-key' },
+    usage: { calls: 3 },
+    run: { source: 'offline', strategy: 'site', timestamp: Date.UTC(2026, 10, 14, 12) },
+    rules: [{ pattern: 'example.com', category: 'Work', color: 'blue', matchCount: 4 }, { pattern: 'news.example', category: 'News', color: 'red', matchCount: 2 }]
+  });
+  const statusOf = provider => {
+    const row = options.byId('providerList').descendants()
+      .find(node => node.tagName === 'LABEL' && node.children.some(child => child.name === 'providerSelect' && child.value === provider));
+    return row.children.find(child => child.classList.contains('status'));
+  };
+  assert.equal(statusOf('offline').textContent, 'Ready');
+  assert.equal(statusOf('openai').textContent, 'Configured');
+  assert.equal(statusOf('openai').classList.contains('st-ok'), true);
+  assert.equal(statusOf('groq').textContent, 'Not set up');
+  assert.equal(statusOf('groq').classList.contains('st-n'), true);
+
+  assert.equal(options.byId('figEngine').textContent, 'OpenAI');
+  assert.equal(options.byId('figEngineStatus').textContent, 'Configured');
+  assert.equal(options.byId('figRequests').textContent, '3');
+  assert.equal(options.byId('figEngineLastRun').textContent, '14 Nov 2026');
+  assert.equal(options.byId('figRulesSaved').textContent, '2');
+  assert.equal(options.byId('figRulesMatches').textContent, '6');
+  assert.equal(options.byId('figStrategy').textContent, 'By site');
+  assert.equal(options.byId('figToolbar').textContent, 'On');
+  assert.equal(options.byId('figAutoGroup').textContent, 'Off');
+
+  await options.updateUsage({ calls: 4 });
+  assert.equal(options.byId('figRequests').textContent, '4');
+  await options.updateRun(null);
+  assert.equal(options.byId('figBehaviourLastRun').textContent, 'None');
 });
