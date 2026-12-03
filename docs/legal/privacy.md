@@ -4,7 +4,7 @@
 
 **Chrome Web Store version 2.0.0.** With Chrome's **Allow in Incognito** enabled, a **By task** cleanup can send eligible private tab titles and shortened address hints to an external provider you selected and configured. Use **Offline smart mode** or **By site category** to keep private grouping on your device, or keep **Allow in Incognito** off. In regular windows, opting into **Auto-group new tabs** with a configured cloud engine can send title and address hints when a tab opens or navigates. That background path excludes private tabs. Read the [full 2.0.0 privacy policy](https://github.com/magrathean-uk/foldnex/blob/2201cb1/docs/legal/privacy.md).
 
-The processing described below applies to the newer source versions, including the proposed 2.4.1 update. Check your installed version in Chrome's extension settings.
+The processing described below applies to the newer source versions, including Chrome Web Store versions 2.4.1 and later. Check your installed version in Chrome's extension settings.
 
 **Controller:** MAGRATHEAN UK LTD, trading as Magrathean, company number 16955343, registered office 16 Caledonian Court, West Street, Watford, England, WD17 1RY.
 

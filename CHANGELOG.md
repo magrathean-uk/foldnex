@@ -2,6 +2,16 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
+## 2.5.0
+
+Interface release, 3 December 2026, for the existing Chrome Web Store item. Permissions are unchanged from 2.4.1.
+
+- New popup and Settings design (Magra): one primary action, plain status words, larger targets, and light and dark themes that follow the system.
+- The popup puts optional offline setup first, shows its keyboard shortcut on the cleanup button and counts groupable tabs.
+- Settings separates current engines from legacy ones, makes recovery and rule search states actionable, and shows the HTTP status alongside a provider fallback code.
+- A first OpenAI save offers the Standard tier and keeps the choice pending until confirmed; an Ollama address the extension would refuse is labelled as refused.
+- Removed an unused sign-in scaffold.
+
 ## 2.4.1
 
 Corrective source candidate, 1 December 2026, for the existing Chrome Web Store item. The Store still delivers 2.0.0.

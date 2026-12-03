@@ -39,8 +39,8 @@ The repository is public, so the passover, decisions log and run ledger live in 
 
 ## Chrome Web Store release
 
-G submits the verified Foldnex 2.4.1 archive to the existing Chrome Web Store item `iidmcfmbpmklepkklmjiaknjjjjajfjf`. The lead prepares and verifies the archive, artwork, versioned policy and receipt under `~/dev/records/foldnex/release/2.4.1/`.
+The lead releases verified archives to the existing Chrome Web Store item `iidmcfmbpmklepkklmjiaknjjjjajfjf` through Chrome Web Store API v2 as the publisher account, with mandatory Google review (`skipReview` false). Records, the archive digest and the receipt live under `~/dev/records/foldnex/release/<version>/`. The API cannot change listing text, screenshots or the privacy tab; those stay dashboard edits. See [publisher and recovery steps](docs/development/chromewebstore.md).
 
-- Before submission, check the archived digest with `shasum -a 256 -c foldnex-2.4.1.zip.sha256`. The publisher uses the existing item and checks Package and Status for unrelated work. Use mandatory Google review. See [publisher and recovery steps](docs/development/chromewebstore.md).
+- Before submission, check the archived digest with `shasum -a 256 -c foldnex-<version>.zip.sha256`.
 - After publication, check the anonymous UK listing, linked policy and manifest version in the Google-served CRX. Record the ZIP and CRX digests separately.
-- Recovery uses the existing item. Confirm the revision and preserve unrelated drafts. The publisher can cancel a bad active submission through the dashboard or `POST :cancelSubmission`. A live rollback needs the previous published runtime and storage checked first. Prefer a higher-version correction if rollback would restore 2.0.0's private-window behaviour.
+- Recovery uses the existing item. The publisher can cancel a bad active submission with `POST :cancelSubmission`. Prefer a higher-version correction to a rollback.
