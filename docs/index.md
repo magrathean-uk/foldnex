@@ -5,6 +5,7 @@ Foldnex's documentation complements the [README](../README.md). Use the [changel
 ## Using Foldnex
 
 - [User guide](user-guide.md): setup, engine choices, rules, memory, reports and troubleshooting
+- [Reference](reference.md): engines and provider rules, installing from source, settings, privacy boundaries, packaging and a source map
 - [Changelog](../CHANGELOG.md): source changes and release-status distinctions
 - [Support](../.github/SUPPORT.md): reproducible reports without private browsing data
 
