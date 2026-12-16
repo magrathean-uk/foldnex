@@ -4,7 +4,7 @@ For setup and everyday use, start with the [user guide](../docs/user-guide.md) a
 
 **Chrome Web Store version 2.0.0.** With **Allow in Incognito** enabled, a **By task** cleanup can send eligible tab titles and short address hints to your configured external provider. Choose **Offline smart mode** or **By site category** to keep private grouping on your device. In regular windows, 2.0.0 can also send title and address hints when tabs open or navigate if cloud Auto-group is enabled. [Retail policy](https://github.com/magrathean-uk/foldnex/blob/2201cb1/docs/legal/privacy.md)
 
-The guidance below describes source version 2.5.0. Check the installed version at `chrome://extensions`.
+The guidance below describes source version 2026.12.0. Check the installed version at `chrome://extensions`.
 
 ## Include enough detail to reproduce
 

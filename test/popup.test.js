@@ -713,7 +713,7 @@ test('Cloud setup with a saved Anthropic key asks Chrome first, on the click its
   const { version } = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
   assert.equal(popup.byId('appVersion').textContent, `Foldnex ${version.split('.').slice(0, 2).join('.')}`, 'the static text matches the manifest');
   const optionsHtml = await readFile(new URL('../options/options.html', import.meta.url), 'utf8');
-  assert.ok(optionsHtml.includes(`>Foldnex v${version}<`), 'Settings shows the manifest version');
+  assert.ok(optionsHtml.includes(`>Foldnex ${version}<`), 'Settings shows the manifest version');
 });
 
 test('L1: the setup card takes clicks only after the settings snapshot, and a stale snapshot never asks Chrome after the gesture is gone', async () => {

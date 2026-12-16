@@ -1787,7 +1787,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // The sidebar shows the installed version; the HTML holds the same text as a fallback.
   const version = chrome.runtime?.getManifest?.()?.version;
   const versionLabel = document.getElementById('appVersion');
-  if (version && versionLabel) versionLabel.textContent = `Foldnex v${version}`;
+  if (version && versionLabel) versionLabel.textContent = `Foldnex ${version}`;
   try {
     await loadSettings();
   } catch (error) {

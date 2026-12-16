@@ -2,6 +2,10 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
+## 2026.12.0
+
+Version release, 16 December 2026: calendar version numbering. No change in behaviour or permissions from 2.5.0.
+
 ## 2.5.0
 
 Interface release, 3 December 2026, for the existing Chrome Web Store item. Permissions are unchanged from 2.4.1.
