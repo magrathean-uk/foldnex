@@ -30,6 +30,7 @@ import {
 import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
 import { hasOpenaiProfile, loadSettings as loadSavedSettings, saveEngineChoice, saveProviderSecrets } from '../src/settings.js';
+import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
 import { PROVIDER_USAGE_KEY, readProviderUsageSummary, clearProviderUsage } from '../src/provider-usage.js';
 
 // DOM elements - Navigation
@@ -423,6 +424,8 @@ function ollamaAddressAccepted(savedBaseUrl) {
 }
 
 let lastRunAt = null;
+let runHistoryCleared = false;
+const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
 let providerUsageCalls = null;
 let rulesLoaded = false;
 
@@ -454,7 +457,7 @@ function renderFigures() {
   const calls = providerUsageCalls;
   setFigure('figRequests', calls === null ? 'Unavailable' : calls.toLocaleString(), 'figRequestsUnit',
     calls === null ? '' : calls === 1 ? 'request' : 'requests');
-  const runDate = lastRunAt === null ? 'Unavailable' : formatRunDate(lastRunAt) || 'None';
+  const runDate = lastRunAt === null ? 'Unavailable' : formatRunDate(lastRunAt) || (runHistoryCleared ? 'Cleared' : 'None');
   setFigure('figEngineLastRun', runDate);
   setFigure('figBehaviourLastRun', runDate);
 
@@ -1019,14 +1022,29 @@ async function loadSettings() {
 
 async function loadRunDiagnostics() {
   if (!diagEngine) return;
-  const { foldnex_last_run: run } = await chrome.storage.local.get('foldnex_last_run');
+  const fields = [diagSource, diagOutcome, diagTokens, diagLatency, diagQuality, diagFallback, diagReasoning, diagReasoningTokens];
+  let run;
+  let clearedAt = null;
+  try {
+    const data = await chrome.storage.local.get(['foldnex_last_run', RUN_CLEARED_KEY]);
+    run = data.foldnex_last_run;
+    clearedAt = data[RUN_CLEARED_KEY];
+  } catch {
+    // An unreadable history is not an empty one.
+    lastRunAt = null;
+    runHistoryCleared = false;
+    renderFigures();
+    diagEngine.textContent = 'Unavailable';
+    for (const field of fields) field.textContent = 'Unavailable';
+    return;
+  }
   lastRunAt = Number(run?.timestamp) || 0;
+  runHistoryCleared = !run && clearedAt !== undefined && clearedAt !== null;
   renderFigures();
   if (!run) {
-    diagEngine.textContent = 'No run recorded';
-    for (const field of [diagSource, diagOutcome, diagTokens, diagLatency, diagQuality, diagFallback, diagReasoning, diagReasoningTokens]) {
-      field.textContent = 'None';
-    }
+    const cleared = runHistoryCleared;
+    diagEngine.textContent = cleared ? 'History cleared' : 'No run recorded';
+    for (const field of fields) field.textContent = cleared ? 'Cleared' : 'None';
     return;
   }
 
@@ -1062,7 +1080,12 @@ async function loadRunDiagnostics() {
     : sharedCloudResult ? 'No new request tokens · shared result'
       : didModelWork ? 'Provider usage not reported' : 'Local or cache result';
   diagLatency.textContent = run.latencyMs ? `${run.latencyMs} ms total` : 'Not recorded';
-  diagQuality.textContent = run.qualityFlags?.length ? run.qualityFlags.join(' · ') : 'Passed';
+  // Fixed codes and numbers become plain descriptions here. Older records may
+  // hold free text (which can name groups): known shapes map to a code, the rest is withheld.
+  const quality = normaliseQuality(run.qualityFlags, run.qualityValues);
+  const qualityLines = quality.codes.map(code => describeQualityCode(code, quality.values[code])).filter(Boolean);
+  if (quality.unrecognised > 0) qualityLines.push('Older record: details not shown');
+  diagQuality.textContent = qualityLines.length ? qualityLines.join(' · ') : 'Passed';
   // Older records may contain arbitrary text. Display only known classes and details.
   const fallbackCodes = new Set(['permission', 'refusal', 'max_tokens', 'timeout', 'quota', 'auth', 'network', 'rejected', 'provider_error']);
   const fixedDetails = new Set([
@@ -1133,7 +1156,9 @@ async function loadProviderUsage() {
 
 btnClearDiagnostics.addEventListener('click', async () => {
   if (!confirm('Clear Foldnex run history?')) return;
+  // Only run records: rules, memory and provider totals live under other keys.
   await chrome.storage.local.remove(['foldnex_last_run', 'foldnex_run_history_v1']);
+  await chrome.storage.local.set({ [RUN_CLEARED_KEY]: Date.now() });
   await loadRunDiagnostics();
   showToast('Run history cleared.');
 });
@@ -1808,7 +1833,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   }
   if (areaName === 'local') {
     if (changes[LearningCache.STORAGE_KEY]) loadLearnedRules();
-    if (changes.foldnex_last_run) loadRunDiagnostics();
+    if (changes.foldnex_last_run || changes[RUN_CLEARED_KEY]) loadRunDiagnostics();
     if (changes[PROVIDER_USAGE_KEY]) loadProviderUsage();
     const credentialKeys = [...Object.keys(PROVIDER_CATALOG).map(apiKeyStorageKey), 'openaiOAuthToken'];
     if (credentialKeys.some(key => changes[key])) refreshEngineStatuses();

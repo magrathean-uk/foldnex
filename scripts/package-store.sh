@@ -32,6 +32,7 @@ FILES=(
   src/local-engine.js
   src/planner.js
   src/provider-usage.js
+  src/run-quality.js
   src/settings.js
   src/site-clusterer.js
   icons/icon16.png

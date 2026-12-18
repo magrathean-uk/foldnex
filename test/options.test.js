@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as ai from '../src/ai-engine.js';
+import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
 import { hasOpenaiProfile } from '../src/settings.js';
 import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
@@ -126,6 +127,7 @@ async function openOptions({
   const context = vm.createContext({
     ...ai,
     hasOpenaiProfile,
+    describeQualityCode, normaliseQuality,
     URL, Blob,
     isLocalOllama,
     // The page's own chrome lives in this context, not in the test's realm.
@@ -768,14 +770,46 @@ test('clearing run history removes the latest and retained runs but leaves provi
     run: { source: 'offline', strategy: 'task' },
     storedLocal: {
       foldnex_run_history_v1: [{ source: 'offline' }],
-      foldnex_provider_usage_v1: { calls: 2 }
+      foldnex_provider_usage_v1: { calls: 2 },
+      foldnex_learned_rules: [{ pattern: 'example.test', name: 'Synthetic' }]
     }
   });
   await options.byId('btnClearDiagnostics').fire('click');
   assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false);
   assert.equal(Object.hasOwn(options.local, 'foldnex_run_history_v1'), false);
   assert.equal(options.local.foldnex_provider_usage_v1.calls, 2);
-  assert.equal(options.byId('diagEngine').textContent, 'No run recorded');
+  assert.equal(options.local.foldnex_learned_rules.length, 1);
+  // Cleared is not the same as never recorded, and rules and usage stay.
+  assert.equal(options.byId('diagEngine').textContent, 'History cleared');
+  assert.equal(options.byId('diagQuality').textContent, 'Cleared');
+  assert.equal(options.byId('figBehaviourLastRun').textContent, 'Cleared');
+});
+
+test('a device with no run history says none, not cleared', async () => {
+  const none = await openOptions();
+  assert.equal(none.byId('diagEngine').textContent, 'No run recorded');
+  assert.equal(none.byId('figBehaviourLastRun').textContent, 'None');
+});
+
+test('quality codes render as plain descriptions and older free text is never shown raw', async () => {
+  const options = await openOptions({ run: {
+    provider: 'offline', strategy: 'task', source: 'offline',
+    qualityFlags: ['oversized', 'too_many', 'plan_timeout'], qualityValues: { oversized: 24, too_many: 12 }
+  } });
+  assert.equal(options.byId('diagQuality').textContent,
+    'A group was too broad at 24 tabs · 12 groups exceeded the maximum · The model plan arrived too late for this click');
+
+  // Older records: known sentences map to a code, others are withheld.
+  await options.updateRun({ provider: 'offline', strategy: 'task', source: 'offline', qualityFlags: [
+    'The group "Secret Holiday Plans" is too broad at 31 tabs',
+    'The regional group "Quiet Project" contains Japan tabs outside its label; move them',
+    'Something a person typed: Private Name'
+  ] });
+  const text = options.byId('diagQuality').textContent;
+  assert.match(text, /too broad at 31 tabs/);
+  assert.match(text, /regional group held tabs/);
+  assert.match(text, /Older record: details not shown/);
+  assert.doesNotMatch(text, /Secret Holiday|Quiet Project|Private Name|Japan/);
 });
 
 test('links route a Settings tab that is already open, including repeat visits', async () => {

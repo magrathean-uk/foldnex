@@ -96,3 +96,34 @@ test('the scrub tolerates malformed stored values', async () => {
   installStorage({ foldnex_last_run: null, foldnex_run_history_v1: { not: 'an array' } });
   await scrubRunRecordNames();
 });
+
+test('a quality warning is stored as a fixed code and number, never the group name', async () => {
+  installBrowser(makeTabs(903, 90300, { count: 14 }));
+  const provider = installProvider({ answer: rows => ({ folders: [{ name: 'Side Project', ids: rows.map(([id]) => id) }] }) });
+  try {
+    const result = await executeTabGrouping(903, OPENAI);
+    const { foldnex_last_run: run, foldnex_run_history_v1: history } = await chrome.storage.local.get(['foldnex_last_run', 'foldnex_run_history_v1']);
+    assert.ok(run.qualityFlags.includes('oversized'), JSON.stringify(run.qualityFlags));
+    assert.ok(run.qualityFlags.every(flag => /^[a-z_]+$/.test(flag)));
+    assert.ok(Number.isInteger(run.qualityValues.oversized));
+    noNames(run);
+    noNames(history);
+    noNames(result.qualityFlags);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('the scrub turns older quality descriptions into codes and withholds unknown text', async () => {
+  const old = {
+    timestamp: 5,
+    qualityFlags: ['The group "Japan Holiday" is too broad at 22 tabs', 'plan_timeout', 'free text Side Project']
+  };
+  const { local } = installStorage({ foldnex_last_run: old, foldnex_run_history_v1: [old] });
+  await scrubRunRecordNames();
+  for (const record of [local.foldnex_last_run, local.foldnex_run_history_v1[0]]) {
+    assert.deepEqual(record.qualityFlags, ['oversized', 'plan_timeout']);
+    assert.deepEqual(record.qualityValues, { oversized: 22 });
+    noNames(record);
+  }
+});

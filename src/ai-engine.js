@@ -1002,6 +1002,7 @@ export function assessGroupingQuality(groups, tabsOrCount) {
   const range = getAdaptiveGroupRange(tabCount);
   const issues = findRegionalLabelIssues(groups, tabs);
   const codes = new Set(issues.length > 0 ? ['regional'] : []);
+  const values = {};
   const genericOversize = (groups || []).find(group => (
     GENERIC_GROUP_NAMES.has(String(group.name || '').trim().toLowerCase()) &&
     (group.tabIds?.length || 0) > 2
@@ -1015,13 +1016,15 @@ export function assessGroupingQuality(groups, tabsOrCount) {
   if (dominant) {
     issues.push(`The group "${dominant.name}" is too broad at ${dominant.tabIds.length} tabs`);
     codes.add('oversized');
+    values.oversized = dominant.tabIds.length;
   }
   // There is no lower bound: a less varied window correctly gets fewer groups.
   if ((groups || []).length > MAX_GROUPS) {
     issues.push(`${(groups || []).length} groups exceed the maximum of ${MAX_GROUPS}`);
     codes.add('too_many');
+    values.too_many = groups.length;
   }
-  return { passed: issues.length === 0, issues, codes: [...codes], range };
+  return { passed: issues.length === 0, issues, codes: [...codes], values, range };
 }
 
 /** A compact error message and the rejected parameter name, if the body names one. */

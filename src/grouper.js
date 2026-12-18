@@ -45,9 +45,11 @@ import { clusterTabsBySite, isSocialSite } from './site-clusterer.js';
 import { markProgrammaticGroupUpdate } from './group-state.js';
 import { createTrace, noopTrace } from './debug-trace.js';
 import { loadSettings } from './settings.js';
+import { QUALITY_CODES, normaliseQuality } from './run-quality.js';
 
 const RUN_HISTORY_KEY = 'foldnex_run_history_v1';
 const RUN_HISTORY_LIMIT = 20;
+const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
 // Cloud engines and Ollama now plan the window in one request; results
 // cached under the label pipeline are not reused.
 const PROMPT_VERSION = 'plan-v1-window';
@@ -137,6 +139,7 @@ export function mergeGroupsByName(groups) {
 
 async function recordRun(run) {
   const data = await chrome.storage.local.get(RUN_HISTORY_KEY);
+  await chrome.storage.local.remove?.(RUN_CLEARED_KEY);
   const history = Array.isArray(data[RUN_HISTORY_KEY]) ? data[RUN_HISTORY_KEY] : [];
   history.unshift(run);
   await chrome.storage.local.set({
@@ -145,18 +148,27 @@ async function recordRun(run) {
   });
 }
 
-/** Remove the group names that earlier versions kept in run records. Idempotent; writes only on change. */
+/** Remove the group names and quality descriptions that earlier versions kept in run records. Idempotent; writes only on change. */
 export async function scrubRunRecordNames() {
   const keys = ['foldnex_last_run', RUN_HISTORY_KEY];
   const data = await chrome.storage.local.get(keys);
   const strip = record => {
-    if (!record || typeof record !== 'object' || !Array.isArray(record.groups)) return null;
-    if (!record.groups.some(group => group && typeof group === 'object' && 'name' in group)) return null;
-    return { ...record, groups: record.groups.map(group => {
-      if (!group || typeof group !== 'object' || !('name' in group)) return group;
-      const { name: _name, ...rest } = group;
-      return rest;
-    }) };
+    if (!record || typeof record !== 'object') return null;
+    let next = null;
+    if (Array.isArray(record.groups) && record.groups.some(group => group && typeof group === 'object' && 'name' in group)) {
+      next = { ...record, groups: record.groups.map(group => {
+        if (!group || typeof group !== 'object' || !('name' in group)) return group;
+        const { name: _name, ...rest } = group;
+        return rest;
+      }) };
+    }
+    // Older quality entries were descriptions that could name groups: keep fixed codes only.
+    const flags = record.qualityFlags;
+    if (Array.isArray(flags) && flags.some(flag => typeof flag !== 'string' || !QUALITY_CODES.includes(flag))) {
+      const quality = normaliseQuality(flags, record.qualityValues);
+      next = { ...(next || record), qualityFlags: quality.codes, qualityValues: quality.values };
+    }
+    return next;
   };
   const update = {};
   const last = strip(data.foldnex_last_run);
@@ -1265,6 +1277,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   let aiMeta = null;
   let qualityIssues = [];
   let qualityCodes = [];
+  let qualityValues = {};
   let deadlineHit = false;
   let labelSources = { cache: 0, model: 0, siteAffinity: 0, site: 0, lexicon: 0, tokenAttach: 0, review: 0 };
   let modelCalls = {};
@@ -1471,7 +1484,9 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     if (!keepsPolicy) finalGroups = enforceGroupCeiling(finalGroups, { ceiling, protectedNames: lockedNames });
 
     const quality = assessGroupingQuality(finalGroups, groupableTabs);
-    qualityIssues = [...new Set([...qualityIssues, ...quality.issues])];
+    // Fixed codes only: the descriptions name groups, so they are never kept.
+    qualityIssues = [...new Set([...qualityIssues, ...quality.codes])];
+    qualityValues = quality.values;
     qualityCodes = quality.codes;
     planForStore = {
       K: keepsPolicy ? MAX_GROUPS : ceiling,
@@ -1620,6 +1635,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       latencyMs: Math.round(performance.now() - runStartedAt),
       providerLatencyMs: Number(aiMeta?.latencyMs || 0),
       qualityFlags: qualityIssues,
+      qualityValues,
       fallbackCode,
       fallbackDetail: fallbackReason,
       groupCeiling: ceiling,

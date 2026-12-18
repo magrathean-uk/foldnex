@@ -87,9 +87,11 @@ function parsePopup(html) {
   return root;
 }
 
-function makeArea(store, areaName, listeners) {
+function makeArea(store, areaName, listeners, reads = null, failRuns = false) {
   return {
     async get(keys) {
+      reads?.push({ areaName, keys });
+      if (failRuns && [].concat(keys ?? []).includes('foldnex_last_run')) throw new Error('synthetic read failure');
       if (keys === undefined || keys === null) return { ...store };
       const list = Array.isArray(keys) ? keys : [keys];
       return Object.fromEntries(list.filter(key => key in store).map(key => [key, store[key]]));
@@ -109,7 +111,7 @@ function makeArea(store, areaName, listeners) {
 let popupInstance = 0;
 
 /** Load a fresh popup instance over the given storage; every touch of Chrome's Prompt API is counted. */
-async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null } = {}) {
+async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null, failRuns = false } = {}) {
   const root = parsePopup(POPUP_HTML);
   const documentListeners = {};
   globalThis.document = {
@@ -124,13 +126,14 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
   let promptApi = 0;
   Object.defineProperty(globalThis, 'LanguageModel', { configurable: true, get() { promptApi++; return {}; } });
   const listeners = [];
+  const reads = [];
   const opened = [];
   const sent = [];
   const runtimeListeners = [];
   globalThis.chrome = {
     storage: {
       sync: makeArea(sync, 'sync', listeners),
-      local: makeArea(local, 'local', listeners),
+      local: makeArea(local, 'local', listeners, reads, failRuns),
       onChanged: { addListener: listener => listeners.push(listener) }
     },
     tabs: {
@@ -169,7 +172,7 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
   const byId = id => globalThis.document.getElementById(id);
   const choice = name => root.querySelectorAll('.setup-choice').find(element => element.dataset.choice === name);
   const deliver = message => runtimeListeners.forEach(listener => listener(message, {}, () => {}));
-  return { root, byId, choice, sync, local, opened, sent, deliver, promptApi: () => promptApi };
+  return { root, byId, choice, sync, local, opened, sent, deliver, reads, promptApi: () => promptApi };
 }
 
 function allText(root) {
@@ -1108,4 +1111,39 @@ test('a settings change withdraws the old destination and the action until the n
   await pending;
   await sleep(30);
   assert.match(popup.byId('decisionDestination').textContent, /By site category/);
+});
+
+const RUN = { timestamp: Date.now() - 5 * 60000, groupsCreated: 3, source: 'cloud-plan', provider: 'openai', model: 'synthetic-model', strategy: 'task' };
+const runReads = popup => popup.reads.filter(read => read.areaName === 'local' && [].concat(read.keys ?? []).includes('foldnex_last_run'));
+
+test('an ordinary popup labels the shared run as the last cleanup on this device', async () => {
+  const first = await openPopup({ local: { foldnex_last_run: RUN }, activeWindowId: 1 });
+  const second = await openPopup({ local: { foldnex_last_run: RUN }, activeWindowId: 2 });
+  for (const popup of [first, second]) {
+    assert.match(popup.byId('statLastGrouped').textContent, /^Last cleanup on this device: 5 min ago$/);
+    assert.match(popup.byId('statLastGrouped').title, /any window/);
+  }
+});
+
+test('a private popup never requests or shows the previous ordinary run, tooltip included', async () => {
+  const popup = await openPopup({ incognito: true, local: { foldnex_last_run: RUN, foldnex_run_history_cleared_at: 1 }, sync: { provider: 'openai' } });
+  assert.equal(runReads(popup).length, 0, JSON.stringify(popup.reads));
+  assert.equal(popup.reads.some(read => [].concat(read.keys ?? []).includes('foldnex_run_history_cleared_at')), false);
+  assert.equal(popup.byId('statLastGrouped').textContent, 'Private cleanups are not recorded');
+  assert.equal(popup.byId('statLastGrouped').title, '');
+  assert.doesNotMatch(allText(popup.root), /synthetic-model|cloud-plan/);
+  // A storage change in the shared run does not make the private popup read it.
+  popup.local.foldnex_last_run = { ...RUN, timestamp: Date.now() };
+  await chrome.storage.local.set({ foldnex_last_run: popup.local.foldnex_last_run });
+  await sleep(30);
+  assert.equal(runReads(popup).length, 0);
+});
+
+test('the popup tells no history, a cleared history and an unreadable one apart', async () => {
+  const none = await openPopup();
+  assert.equal(none.byId('statLastGrouped').textContent, 'No cleanup recorded on this device');
+  const cleared = await openPopup({ local: { foldnex_run_history_cleared_at: 1 } });
+  assert.equal(cleared.byId('statLastGrouped').textContent, 'Cleanup history cleared');
+  const unreadable = await openPopup({ local: { foldnex_last_run: RUN }, failRuns: true });
+  assert.equal(unreadable.byId('statLastGrouped').textContent, 'Cleanup history unavailable');
 });

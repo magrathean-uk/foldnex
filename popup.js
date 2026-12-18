@@ -89,6 +89,14 @@ let engineStatusRevision = 0;
 // A private window's popup never looks for one.
 let popupWindowId = null;
 let popupIncognito = false;
+// Run history is read only once this popup knows its window is ordinary.
+let windowKnown = false;
+let windowResolution = Promise.resolve();
+const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
+async function historyAllowed() {
+  await windowResolution;
+  return windowKnown && !popupIncognito;
+}
 // Set while the status promises a late plan, until it is offered or fails.
 let planPendingWindowId = null;
 // While a cleanup runs, a late-plan event for its window waits for the
@@ -181,10 +189,14 @@ function noteActiveTab(activeTab) {
   const wasIncognito = popupIncognito;
   popupWindowId = activeTab.windowId;
   popupIncognito = Boolean(activeTab.incognito);
+  windowKnown = true;
   windowKicker.textContent = popupIncognito ? 'Private window' : 'This window';
   if (popupIncognito) showPlanOffer(false);
   // The engine row and note say what a private window does.
-  if (popupIncognito !== wasIncognito) refreshEngineStatus().catch(() => {});
+  if (popupIncognito !== wasIncognito) {
+    refreshEngineStatus().catch(() => {});
+    refreshStats().catch(() => {});
+  }
 }
 
 function hideStatus() {
@@ -403,7 +415,7 @@ async function resolveWindow() {
 }
 
 btnRetryScan.addEventListener('click', () => {
-  resolveWindow().catch(() => {});
+  windowResolution = resolveWindow().catch(() => {});
   refreshTabCount();
   refreshEngineStatus();
 });
@@ -611,15 +623,17 @@ function renderEngineView() {
 
 async function updateEngineStatus() {
   const revision = ++engineStatusRevision;
+  // A private popup never requests the device's earlier ordinary run.
+  const readHistory = await historyAllowed();
   const [syncSettings, runData] = await Promise.all([
     loadSettings(),
-    chrome.storage.local.get('foldnex_last_run').catch(() => ({}))
+    readHistory ? chrome.storage.local.get('foldnex_last_run').catch(() => ({})) : {}
   ]);
   if (revision !== engineStatusRevision) return;
   const secrets = syncSettings;
   loadedSettings = syncSettings;
   setSetupChoicesActive();
-  const lastRun = latestPopupRun || runData.foldnex_last_run;
+  const lastRun = readHistory ? latestPopupRun || runData.foldnex_last_run : null;
 
   const provider = resolveProvider(syncSettings.provider);
   const groupingStrategy = syncSettings.groupingStrategy === 'site' ? 'site' : 'task';
@@ -736,16 +750,35 @@ async function updateEngineStatus() {
  */
 async function refreshStats() {
   try {
-    const localData = await chrome.storage.local.get('foldnex_last_run');
-    if (localData.foldnex_last_run) {
-      const { timestamp, groupsCreated, source, model } = localData.foldnex_last_run;
-      const lastRunText = `last cleanup ${lastCleanupWhen(timestamp)}`;
-      statLastGrouped.textContent = lastRunText;
-      const groups = Number(groupsCreated) || 0;
-      statLastGrouped.title = `${lastRunText} · ${groups} ${groups === 1 ? 'group' : 'groups'} · ${source || 'unknown'}${model ? ` · ${model}` : ''}`;
-    } else {
-      statLastGrouped.textContent = 'No cleanup yet';
+    if (!await historyAllowed()) {
+      // Nothing is read: a private window shows no earlier ordinary run.
+      statLastGrouped.textContent = windowKnown ? 'Private cleanups are not recorded' : 'Cleanup history unavailable';
       statLastGrouped.title = '';
+    } else {
+      let localData = null;
+      try {
+        localData = await chrome.storage.local.get(['foldnex_last_run', RUN_CLEARED_KEY]);
+      } catch {
+        localData = null;
+      }
+      // A window or private switch while reading must not show this answer.
+      if (!await historyAllowed()) return;
+      if (localData === null) {
+        statLastGrouped.textContent = 'Cleanup history unavailable';
+        statLastGrouped.title = '';
+      } else if (localData.foldnex_last_run) {
+        const { timestamp, groupsCreated, source, model } = localData.foldnex_last_run;
+        const lastRunText = `Last cleanup on this device: ${lastCleanupWhen(timestamp)}`;
+        statLastGrouped.textContent = lastRunText;
+        const groups = Number(groupsCreated) || 0;
+        statLastGrouped.title = `${lastRunText} (any window) · ${groups} ${groups === 1 ? 'group' : 'groups'} · ${source || 'unknown'}${model ? ` · ${model}` : ''}`;
+      } else if (localData[RUN_CLEARED_KEY] !== undefined) {
+        statLastGrouped.textContent = 'Cleanup history cleared';
+        statLastGrouped.title = '';
+      } else {
+        statLastGrouped.textContent = 'No cleanup recorded on this device';
+        statLastGrouped.title = '';
+      }
     }
 
     const { oneClickIconMode } = await chrome.storage.sync.get('oneClickIconMode');
@@ -1238,10 +1271,11 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
   if (areaName === 'local') {
     if (changes.foldnex_last_run) latestPopupRun = null;
+    // Run history changes matter only to an ordinary window; both refreshes skip reads in a private one.
     if (changes.foldnex_last_run || Object.keys(changes).some(key => key === 'geminiApiKey' || key === 'openaiOAuthToken' || key.endsWith('ApiKey'))) {
       refreshEngineStatus();
     }
-    if (changes[LearningCache.STORAGE_KEY] || changes.foldnex_last_run) {
+    if (changes[LearningCache.STORAGE_KEY] || changes.foldnex_last_run || changes[RUN_CLEARED_KEY]) {
       refreshStats();
     }
   }
@@ -1250,7 +1284,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 // Initial boot
 document.addEventListener('DOMContentLoaded', async () => {
   // Opening the popup prepares nothing: it only reads a late plan waiting for this window.
-  resolveWindow().catch(() => {});
+  windowResolution = resolveWindow().catch(() => {});
   // The footer shows the installed version; the HTML holds the same text as a fallback.
   const version = chrome.runtime.getManifest?.()?.version;
   const versionLabel = document.getElementById('appVersion');
