@@ -1271,3 +1271,51 @@ test('a cancelled reset keeps every rule and its confirmation names rules and gr
   assert.match(prompts[0], /3 saved rules/);
   assert.match(prompts[0], /grouping memory/);
 });
+
+test('a later explicit offline choice supersedes Cloud setup and survives reopening at #engine', async () => {
+  const options = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#engine' });
+  assert.equal(options.byId('providerSelectorName').textContent, 'OpenAI');
+  await options.selectProvider('offline');
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(options.sync.setupChoice, 'offline');
+  const reopened = await openOptions({ sync: options.sync, storedLocal: options.local, initialHash: '#engine' });
+  assert.equal(reopened.byId('providerSelectorName').textContent, 'Offline smart mode');
+  assert.equal(reopened.byId('pendingEngineNote').classList.contains('hidden'), true);
+  // The #openai route still opens the intended draft.
+  const route = await openOptions({ sync: options.sync, storedLocal: options.local, initialHash: '#openai' });
+  assert.equal(route.byId('providerSelectorName').textContent, 'OpenAI');
+  assert.match(route.byId('pendingEngineNote').textContent, /Draft, not saved: OpenAI/);
+  assert.equal(route.sync.provider, 'offline');
+});
+
+test('an unsaved draft is labelled and the active engine stays identified', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  await options.selectProvider('openai');
+  assert.match(options.byId('pendingEngineNote').textContent, /Draft, not saved: OpenAI.*keeps using Offline smart mode/);
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  const tags = Object.fromEntries(options.root.querySelectorAll('.engine-tag')
+    .filter(tag => tag.textContent).map(tag => [tag.textContent, true]));
+  assert.deepEqual(Object.keys(tags).sort(), ['Active', 'Draft']);
+});
+
+test('a failed engine save restores the saved choice and explains it', async () => {
+  let fail = false;
+  const options = await openOptions({ sync: { provider: 'offline' }, syncSetHook: () => { if (fail) throw new Error('quota'); } });
+  fail = true;
+  await options.selectProvider('groq');
+  assert.equal(options.sync.provider, 'offline');
+  const checked = options.root.querySelectorAll('input[name="providerSelect"]').filter(radio => radio.checked);
+  assert.deepEqual(checked.map(radio => radio.value), ['offline']);
+  assert.equal(options.byId('providerSelectorName').textContent, 'Offline smart mode');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+});
+
+test('missing key and incompatible model are distinguishable from a usable configuration', async () => {
+  const missing = await openOptions({ sync: { provider: 'groq' } });
+  assert.equal(missing.byId('figEngineStatus').textContent, 'Key missing');
+  const incompatible = await openOptions({ sync: { provider: 'openai', openaiModel: 'o3-pro' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
+  const word = incompatible.byId('figEngineStatus').textContent;
+  const usable = await openOptions({ sync: { provider: 'openai', openaiModel: 'gpt-6' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
+  assert.equal(usable.byId('figEngineStatus').textContent, 'Configured');
+  assert.equal(word, 'Model unsupported');
+});

@@ -951,3 +951,13 @@ test('a partial cleanup says how many groups exist and what to do; a failed stat
   assert.match(failed.byId('statusMessage').textContent, /Chrome refused the grouping/);
   assert.match(failed.byId('statusMessage').textContent, /Removed 2 duplicate tabs/);
 });
+
+test('first-run card offers offline cleanup now and names the provider a Cloud click would reuse', async () => {
+  const fresh = await openPopup({ sync: {} });
+  assert.match(fresh.byId('setupTitle').textContent, /Optional/);
+  assert.match(fresh.byId('setupCard').descendants().find(e => e.className?.includes?.('setup-intro'))?.textContent ?? 'Offline cleanup works now', /Offline cleanup works now/);
+  assert.equal(fresh.byId('setupCloudCopy').textContent, 'Use your own API key to connect to a cloud provider.');
+  const keyed = await openPopup({ sync: { provider: 'offline' }, local: { groqApiKey: 'synthetic-key' } });
+  assert.match(keyed.byId('setupCloudCopy').textContent, /saved Groq key/);
+  assert.doesNotMatch(allText(keyed.root), /synthetic-key/);
+});

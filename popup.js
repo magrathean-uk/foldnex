@@ -61,6 +61,7 @@ const setupCard = document.getElementById('setupCard');
 const setupChoices = setupCard.querySelectorAll('.setup-choice');
 const setupKeepChoice = document.getElementById('setupKeepChoice');
 const setupKeepCopy = document.getElementById('setupKeepCopy');
+const setupCloudCopy = document.getElementById('setupCloudCopy');
 const planOffer = document.getElementById('planOffer');
 const btnApplyPlan = document.getElementById('btnApplyPlan');
 const providerPreferenceKeys = Object.entries(PROVIDER_CATALOG).flatMap(([id, config]) => {
@@ -617,6 +618,11 @@ async function refreshSetupCard() {
     choice.querySelector('.setup-pill.current')?.classList.toggle('hidden', !isCurrent);
   });
   setupKeepChoice.classList.toggle('hidden', current !== 'keep');
+  // Name the provider a Cloud click would reuse, so it is not a surprise.
+  const keyed = keyedCloudProvider(await loadSettings().catch(() => ({})));
+  setupCloudCopy.textContent = keyed
+    ? `Reuses your saved ${PROVIDER_CATALOG[keyed].name} key.`
+    : 'Use your own API key to connect to a cloud provider.';
   // Ollama at another address is not on this device: say where titles go.
   const ollamaEndpoint = requestEndpoint(settings, 'ollama');
   setSetupChoicesActive();

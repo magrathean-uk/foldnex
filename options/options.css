@@ -586,3 +586,5 @@ kbd {
   .btn.line, .form-input, .form-select { border: 1px solid ButtonText; }
   .gmark { forced-color-adjust: none; }
 }
+
+.engine-tag { margin-left: 6px; font-size: 0.85em; font-weight: var(--weight-semibold); color: var(--text-2); }

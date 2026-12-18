@@ -261,12 +261,14 @@ function providerSection(id, provider) {
 }
 
 const engineStatusElements = new Map();
+const engineTagElements = new Map();
 // Status words per engine, from the saved credentials and Chrome's host access.
 const engineStatuses = {};
 
 function renderProviderList() {
   providerList.textContent = '';
   engineStatusElements.clear();
+  engineTagElements.clear();
   for (const group of PROVIDER_GROUPS) {
     const legacy = group.section === 'legacy';
     const section = document.createElement(legacy ? 'details' : 'div');
@@ -298,6 +300,10 @@ function renderProviderList() {
       name.textContent = provider.name;
       const description = document.createElement('span');
       description.textContent = provider.description;
+      const tag = document.createElement('span');
+      tag.className = 'engine-tag hidden';
+      engineTagElements.set(id, tag);
+      name.append(' ', tag);
       copy.append(name, description);
       // Each row ends in its status word (Ready, Configured, Access needed, Not set up).
       const status = document.createElement('span');
@@ -361,6 +367,12 @@ async function refreshEngineStatuses() {
   } catch {
     stored = null;
   }
+  let storedSync = {};
+  try {
+    storedSync = await chrome.storage.sync.get(['openaiModel']);
+  } catch {
+    storedSync = {};
+  }
   let anthropicAccess = false;
   try {
     anthropicAccess = await hasProviderHostAccess('anthropic');
@@ -382,8 +394,11 @@ async function refreshEngineStatuses() {
       if (id === 'ollama' && status.tone === 'st-ok' && !ollamaAddressAccepted(savedOllamaBaseUrl)) {
         status = { word: 'Address refused', tone: 'st-warn' };
       }
-    } else if (!hasKey) status = { word: 'Not set up', tone: 'st-n' };
-    else if (providerHostPermission(id) && !anthropicAccess) status = { word: 'Access needed', tone: 'st-warn' };
+    } else if (!hasKey) {
+      status = savedProvider === id ? { word: 'Key missing', tone: 'st-warn' } : { word: 'Not set up', tone: 'st-n' };
+    } else if (id === 'openai' && storedSync.openaiModel && isOpenAIResponsesOnlyModel(storedSync.openaiModel)) {
+      status = { word: 'Model unsupported', tone: 'st-warn' };
+    } else if (providerHostPermission(id) && !anthropicAccess) status = { word: 'Access needed', tone: 'st-warn' };
     else status = { word: 'Configured', tone: 'st-ok' };
     engineStatuses[id] = status;
   }
@@ -426,6 +441,7 @@ function setFigure(id, text, unitId, unit) {
 
 /** The four band figures on each section, from the same data the page shows below them. */
 function renderFigures() {
+  renderEngineTags();
   const engine = PROVIDER_CATALOG[resolveProvider(savedProvider)];
   setFigure('figEngine', engine?.name || 'Unavailable');
   setStatusWord(document.getElementById('figEngineStatus'), engineStatuses[resolveProvider(savedProvider)]);
@@ -832,10 +848,29 @@ function renderOnDeviceSettings() {
 }
 
 function renderPendingNote() {
+  renderEngineTags();
   pendingEngineNote.classList.toggle('hidden', !pendingCloudProvider);
   if (!pendingCloudProvider) return;
   const current = PROVIDER_CATALOG[resolveProvider(savedProvider)].name;
-  pendingEngineNote.textContent = `Foldnex keeps using ${current} until you save a key for ${PROVIDER_CATALOG[pendingCloudProvider].name}.`;
+  const draft = PROVIDER_CATALOG[pendingCloudProvider].name;
+  pendingEngineNote.textContent = `Draft, not saved: ${draft}. Foldnex keeps using ${current} until you save a key for ${draft}.`;
+}
+
+/** Row tags: Active for the saved engine, Draft for an unsaved Cloud setup shown in the details. */
+function renderEngineTags() {
+  const active = resolveProvider(savedProvider);
+  for (const [id, element] of engineTagElements) {
+    const draft = pendingCloudProvider === id && id !== active;
+    element.textContent = id === active ? 'Active' : draft ? 'Draft' : '';
+    element.classList.toggle('hidden', id !== active && !draft);
+  }
+}
+
+/** The setupChoice that matches a deliberate engine selection, so it supersedes an earlier Cloud setup answer. */
+function setupChoiceForSelection(provider) {
+  if (isCloudProvider(provider)) return 'cloud';
+  if (provider === 'ollama') return onDeviceProvider(provider) ? 'offline' : 'cloud';
+  return 'offline';
 }
 
 /** Finish Cloud setup: the engine becomes active once a key for it is saved. */
@@ -878,13 +913,14 @@ getProviderRadios().forEach(radio => {
       return;
     }
     pendingCloudProvider = null;
-    renderPendingNote();
+    const previousProvider = savedProvider;
     savedProvider = provider;
+    renderPendingNote();
     updateProviderPanels(provider);
     let saveError = null;
     let savePromise;
     try {
-      savePromise = saveEngineChoice({ provider }).catch(error => {
+      savePromise = saveEngineChoice({ provider, setupChoice: setupChoiceForSelection(provider) }).catch(error => {
         saveError = error;
       });
     } catch (error) {
@@ -896,7 +932,16 @@ getProviderRadios().forEach(radio => {
     if (!saveError) {
       showToast(`${PROVIDER_CATALOG[provider].name} selected.`);
     } else {
-      showToast('The engine changed here, but Chrome could not save the selection.', 'error');
+      // Nothing was saved: show the engine that is still active, not the unsaved choice.
+      if (savedProvider === provider) {
+        savedProvider = previousProvider;
+        const previousRadio = document.querySelector(`input[name="providerSelect"][value="${previousProvider}"]`);
+        getProviderRadios().forEach(radio => { radio.checked = radio === previousRadio; });
+        updateProviderPanels(previousProvider);
+        showSelectedEngine(previousProvider);
+        renderPendingNote();
+      }
+      showToast(`Chrome could not save the selection, so ${PROVIDER_CATALOG[resolveProvider(previousProvider)].name} remains active.`, 'error');
     }
   });
 });
