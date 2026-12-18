@@ -111,7 +111,7 @@ function makeArea(store, areaName, listeners, reads = null, failRuns = false) {
 let popupInstance = 0;
 
 /** Load a fresh popup instance over the given storage; every touch of Chrome's Prompt API is counted. */
-async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null, failRuns = false } = {}) {
+async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null, failRuns = false, commands = [] } = {}) {
   const root = parsePopup(POPUP_HTML);
   const documentListeners = {};
   globalThis.document = {
@@ -150,7 +150,7 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
     windows: { async update() {} },
     ...(groups ? { tabGroups: { TAB_GROUP_ID_NONE: -1, async query(query = {}) { return groups.filter(group => query.windowId === undefined || group.windowId === query.windowId).map(group => ({ ...group })); } } } : {}),
     ...(permissions ? { permissions } : {}),
-    commands: { async getAll() { return []; } },
+    commands: { async getAll() { return commands; } },
     runtime: {
       getURL: path => `chrome-extension://foldnex/${path}`,
       async sendMessage(message) {
@@ -1381,4 +1381,19 @@ test('a failed offer lookup is shown as a failure, not as no offer, and can be c
   lookup = { ok: true, offer: { windowId: 63, groups: 2, createdAt: Date.now() } };
   await popup.byId('btnRetryOffer').click();
   await sleep(10);
+});
+
+test('the popup shows the shortcut Chrome has assigned and hides it when none is', async () => {
+  const mac = await openPopup({ commands: [{ name: 'group-tabs', shortcut: '⇧⌘Y' }, { name: 'ungroup-tabs', shortcut: 'Alt+U' }] });
+  assert.equal(mac.byId('tabShortcut').textContent, '⇧⌘Y');
+  assert.equal(mac.byId('tabShortcut').classList.contains('hidden'), false);
+
+  const other = await openPopup({ commands: [{ name: 'group-tabs', shortcut: 'Ctrl+Shift+Y' }] });
+  assert.equal(other.byId('tabShortcut').textContent, 'Ctrl + Shift + Y', 'a reassigned key replaces the suggestion');
+
+  const mapped = await openPopup({ commands: [{ name: 'group-tabs', shortcut: 'Command+Shift+G' }] });
+  assert.equal(mapped.byId('tabShortcut').textContent, '⌘⇧G');
+
+  const none = await openPopup({ commands: [{ name: 'group-tabs', shortcut: '' }] });
+  assert.equal(none.byId('tabShortcut').classList.contains('hidden'), true, 'an unassigned shortcut is not advertised');
 });

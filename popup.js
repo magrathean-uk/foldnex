@@ -3,6 +3,7 @@
  */
 
 import { LearningCache } from './src/cache-engine.js';
+import { describeCommand } from './src/shortcuts.js';
 import {
   ANTHROPIC_HOST,
   CLOUD_PROVIDER_MODES,
@@ -1545,11 +1546,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (version && versionLabel) versionLabel.textContent = `Foldnex ${version.split('.').slice(0, 2).join('.')}`;
   renderProviderSelect();
   chrome.commands.getAll().then(commands => {
-    const shortcut = commands.find(command => command.name === 'group-tabs')?.shortcut;
-    if (!shortcut) return;
-    tabShortcut.textContent = shortcut.replace('Command+Shift+', '⌘⇧');
-    tabShortcut.title = shortcut;
-    tabShortcut.classList.remove('hidden');
+    const { assigned } = describeCommand(commands, 'group-tabs');
+    tabShortcut.classList.toggle('hidden', !assigned);
+    if (!assigned) return;
+    tabShortcut.textContent = assigned;
+    tabShortcut.title = 'Current Chrome shortcut';
   }).catch(() => {});
   await Promise.all([
     refreshTabCount(),

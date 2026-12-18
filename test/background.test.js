@@ -878,7 +878,9 @@ test('getOperationState shows the phase of a running cleanup; a dispatched reque
   try {
     await import('../background.js?operation-state-running');
     await chrome.storage.local.set({ openaiApiKey: 'test-only' });
-    assert.deepEqual(await state(), { windowId: W, active: null, other: null, recent: null, lateReply: false, now: (await state()).now });
+    const idle = await state();
+    assert.ok(Number.isFinite(idle.now));
+    assert.deepEqual(idle, { windowId: W, active: null, other: null, recent: null, lateReply: false, now: idle.now });
 
     const cleanup = message({ type: 'TRIGGER_GROUPING', windowId: W });
     assert.ok(await waitFor(async () => (await state()).active?.phase === 'requesting'), 'the request is dispatched');
@@ -1153,4 +1155,188 @@ test('a failed offer lookup is reported as a failure, never as no offer, and a d
   assert.equal(failed.offer, null);
   assert.deepEqual(await message({ type: 'GET_PLAN_OFFER', windowId: W }), { ok: true, offer: null });
   assert.deepEqual(await message({ type: 'DISMISS_PLAN_OFFER' }), { success: false, error: 'No target window' });
+});
+
+/* ------------------------------------------------------------------------ */
+/* Toolbar badges and titles (#13)                                          */
+/* ------------------------------------------------------------------------ */
+
+/** Records the badge, colour and title each tab last received, and every text set in order. */
+function recordToolbar() {
+  const shown = new Map();
+  const texts = [];
+  const set = (tabId, field, value) => {
+    assert.ok(Number.isInteger(tabId), `${field} is set for a tab, never globally`);
+    shown.set(tabId, { ...(shown.get(tabId) || {}), [field]: value });
+  };
+  chrome.action.setBadgeText = async ({ tabId, text }) => {
+    if (tabId === undefined) return; // the worker's one-off clear at start-up
+    set(tabId, 'text', text);
+    texts.push([tabId, text]);
+  };
+  chrome.action.setBadgeBackgroundColor = async ({ tabId, color }) => { set(tabId, 'colour', color); };
+  chrome.action.setTitle = async ({ tabId, title }) => { set(tabId, 'title', title); };
+  return { shown, texts };
+}
+
+test('toolbar feedback reaches only the window that did the work, for a direct click, both commands and Apply', async () => {
+  const W = 260;
+  const OTHER = 261;
+  const tabs = [...makeTopicTabs(W, 26000, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 26100, { dev: 3 })];
+  const { sync, session } = installBrowser(tabs, { sync: { groupingStrategy: 'site', setupChoice: 'offline', provider: 'offline' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.runtime.sendMessage = async () => {};
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const wTabs = tabs.filter(tab => tab.windowId === W).map(tab => tab.id);
+  const otherTabs = tabs.filter(tab => tab.windowId === OTHER).map(tab => tab.id);
+  const textOf = id => toolbar.shown.get(id)?.text;
+  try {
+    await import('../background.js?toolbar-feedback');
+
+    // Direct toolbar click.
+    await listeners.actionClicked({ windowId: W });
+    await sleep(40); // the worker does not wait for the toolbar to paint
+    for (const id of wTabs) {
+      assert.match(textOf(id), /^\d+G$/, 'groups created, not tabs');
+      assert.match(toolbar.shown.get(id).title, /^Foldnex cleanup: created \d+ groups?/);
+    }
+    for (const id of otherTabs) assert.equal(toolbar.shown.get(id), undefined, 'another window shows nothing');
+    assert.ok(toolbar.texts.some(([, text]) => text === '...'), 'loading was shown');
+    assert.ok(toolbar.texts.every(([, text]) => text.length <= 4));
+
+    // The shortcut that ungroups shows tabs ungrouped, in its window only.
+    await listeners.command('ungroup-tabs', { windowId: W });
+    await sleep(40); // the worker does not wait for the toolbar to paint
+    for (const id of wTabs) {
+      assert.match(textOf(id), /^6U$/);
+      assert.match(toolbar.shown.get(id).title, /^Foldnex ungroup: ungrouped 6 tabs/);
+    }
+    for (const id of otherTabs) assert.equal(toolbar.shown.get(id), undefined);
+
+    // Ungrouping again changes nothing, and says so.
+    await listeners.command('ungroup-tabs', { windowId: W });
+    await sleep(40); // the worker does not wait for the toolbar to paint
+    assert.equal(textOf(wTabs[0]), '=');
+    assert.match(toolbar.shown.get(wTabs[0]).title, /nothing changed/);
+
+    // The shortcut that groups, in the other window: the first window keeps its own state.
+    await listeners.command('group-tabs', { windowId: OTHER });
+    await sleep(40); // the worker does not wait for the toolbar to paint
+    for (const id of otherTabs) assert.match(textOf(id), /^\d+G$/);
+    assert.equal(textOf(wTabs[0]), '=', 'the result for the other window is not shown here');
+
+    // Apply: a stored offer is applied and reported as groups created.
+    Object.assign(sync, { provider: 'openai', groupingStrategy: 'task' });
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    const groupable = getGroupableTabs(await chrome.tabs.query({ windowId: W }));
+    await PlanOfferStore.put(W, {
+      signature: await tabSetSignature(groupable),
+      scope: getRunScope(await loadGroupingSettings()).cacheScope,
+      locked: lockedPartitionKey((await buildLockedGroups(groupable)).locked),
+      membership: groupable.map(tab => [tab.id, Number.isInteger(tab.groupId) ? tab.groupId : -1]).sort((a, b) => a[0] - b[0]),
+      groups: [{ name: 'Food Plan', color: 'red', tabIds: groupable.slice(0, 3).map(tab => tab.id), kind: 'folder' },
+        { name: 'Trip Plan', color: 'blue', tabIds: groupable.slice(3).map(tab => tab.id), kind: 'folder' }]
+    }, { epoch: await readResetEpoch() });
+    const applied = await message({ type: 'APPLY_PLAN_OFFER', windowId: W });
+    await sleep(40); // the worker does not wait for the toolbar to paint
+    assert.equal(applied.result.success, true);
+    assert.equal(textOf(wTabs[0]), '2G');
+    assert.match(toolbar.shown.get(wTabs[0]).title, /^Foldnex late grouping: created 2 groups/);
+    assert.match(textOf(otherTabs[0]), /^\d+G$/, 'the other window still shows its own result');
+
+    // Applying an offer that no longer exists is a neutral "nothing changed", not a success.
+    await message({ type: 'APPLY_PLAN_OFFER', windowId: W });
+    await sleep(40); // the worker does not wait for the toolbar to paint
+    assert.equal(textOf(wTabs[0]), '=');
+    assert.match(toolbar.shown.get(wTabs[0]).title, /^Foldnex late grouping: nothing changed/);
+  } finally {
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a refused second operation leaves the running operation\'s badge alone', async () => {
+  const W = 262;
+  const tabs = makeTopicTabs(W, 26200, { food: 3, travel: 3 });
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.runtime.sendMessage = async () => {};
+  const plan = installHeldPlanFetch();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  try {
+    await import('../background.js?toolbar-refused');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    const first = message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.ok(await waitFor(() => toolbar.shown.get(26200)?.text === '...'));
+    await message({ type: 'UNGROUP_ALL', windowId: W });
+    await listeners.command('ungroup-tabs', { windowId: W });
+    await sleep(40); // the worker does not wait for the toolbar to paint
+    assert.equal(toolbar.shown.get(26200).text, '...', 'a refused Ungroup does not replace loading');
+    plan.release();
+    await first;
+    assert.match(toolbar.shown.get(26200).text, /^\d+G$/);
+  } finally {
+    plan.restore();
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a late answer shows waiting on its window, then a plan cue in direct mode that clears with the offer', async () => {
+  const W = 263;
+  const OTHER = 264;
+  const tabs = [...makeTopicTabs(W, 26300, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 26400, { dev: 3 })];
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', oneClickIconMode: true, groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.action.setPopup = async () => {};
+  chrome.runtime.sendMessage = async () => {};
+  const plan = installHeldPlanFetch();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const textOf = id => toolbar.shown.get(id)?.text;
+  try {
+    await import('../background.js?toolbar-late-offer');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    const done = await message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.equal(done.result.source, 'plan-pending');
+    await sleep(40);
+    assert.equal(textOf(26300), 'WAIT');
+    assert.match(toolbar.shown.get(26300).title, /late grouping is being prepared for this window/);
+    assert.equal(textOf(26400), undefined);
+
+    plan.release();
+    assert.ok(await waitFor(() => textOf(26300) === 'PLAN' && /waiting/.test(toolbar.shown.get(26300).title)), 'the waiting offer is visible on the window\'s tabs');
+    assert.match(toolbar.shown.get(26300).title, /late grouping is waiting/);
+    assert.equal(textOf(26400), undefined, 'another window shows no cue');
+
+    // A tab that changes the window makes the offer stale: the cue is taken back with it.
+    tabs.push({ ...makeTopicTabs(W, 26350, { dev: 1 })[0], index: 6 });
+    await listeners.tabCreated(tabs.at(-1));
+    assert.ok(await waitFor(() => textOf(26300) === '' && textOf(26350) === '', 1500), 'a stale offer no longer shows its cue');
+    assert.equal(toolbar.shown.get(26350).title, 'Foldnex - Clean up and group tabs');
+    assert.equal(await PlanOfferStore.get(W), null);
+
+    // Keeping the current grouping also drops a waiting offer, and the cue reverts to idle.
+    const groupable = getGroupableTabs(await chrome.tabs.query({ windowId: W }));
+    await PlanOfferStore.put(W, {
+      signature: await tabSetSignature(groupable),
+      scope: getRunScope(await loadGroupingSettings()).cacheScope,
+      locked: lockedPartitionKey((await buildLockedGroups(groupable)).locked),
+      membership: groupable.map(tab => [tab.id, Number.isInteger(tab.groupId) ? tab.groupId : -1]).sort((a, b) => a[0] - b[0]),
+      groups: [{ name: 'Food Plan', color: 'red', tabIds: groupable.slice(0, 3).map(tab => tab.id), kind: 'folder' },
+        { name: 'Trip Plan', color: 'blue', tabIds: groupable.slice(3).map(tab => tab.id), kind: 'folder' }]
+    }, { epoch: await readResetEpoch() });
+    await message({ type: 'GET_PLAN_OFFER', windowId: W });
+    assert.ok(await waitFor(() => textOf(26300) === 'PLAN', 1500));
+    assert.deepEqual(await message({ type: 'DISMISS_PLAN_OFFER', windowId: W }), { success: true });
+    await sleep(40);
+    assert.equal(textOf(26300), '');
+    assert.equal(toolbar.shown.get(26300).title, 'Foldnex - Clean up and group tabs');
+  } finally {
+    plan.restore();
+    sync.groupingStrategy = 'site';
+  }
 });

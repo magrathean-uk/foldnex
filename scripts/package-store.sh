@@ -35,7 +35,9 @@ FILES=(
   src/provider-usage.js
   src/run-quality.js
   src/settings.js
+  src/shortcuts.js
   src/site-clusterer.js
+  src/toolbar.js
   icons/icon16.png
   icons/icon32.png
   icons/icon48.png

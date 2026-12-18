@@ -7,6 +7,7 @@ import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, scrub
 import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore } from './src/cache-engine.js';
 import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
 import { createOperationTracker } from './src/operation-state.js';
+import { createToolbar, DEFAULT_IDLE_TITLE } from './src/toolbar.js';
 import { createBackgroundClassifier } from './src/background-classifier.js';
 import { loadSettings, saveEngineChoice } from './src/settings.js';
 import {
@@ -22,7 +23,6 @@ import {
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 
 // Transient runtime locks & timers
-let activeBadgeTimer = null;
 
 // The one operation in flight (also the shared lock) and each window's recent
 // outcome. Private windows are kept in memory only.
@@ -80,56 +80,15 @@ async function autoGroupForTabEvents() {
   return (await autoGroupSetting) && Date.now() >= startupQuietUntil;
 }
 
-function clearBadgeTimer() {
-  if (activeBadgeTimer) {
-    clearTimeout(activeBadgeTimer);
-    activeBadgeTimer = null;
-  }
-}
-
-// Visual badge feedback helpers
-function setBadgeLoading() {
-  clearBadgeTimer();
-  chrome.action.setBadgeText({ text: '...' });
-  chrome.action.setBadgeBackgroundColor({ color: '#6366f1' });
-}
-
-function setBadgeSuccess(count) {
-  clearBadgeTimer();
-  chrome.action.setBadgeText({ text: count > 0 ? `${count}` : '✓' });
-  chrome.action.setBadgeBackgroundColor({ color: '#10b981' });
-  activeBadgeTimer = setTimeout(() => {
-    chrome.action.setBadgeText({ text: '' });
-    activeBadgeTimer = null;
-  }, 2200);
-}
-
-// A partial or failed outcome never shows the green success badge.
-function setBadgeOutcome(result, count) {
-  if (result?.outcome === 'failed') setBadgeError();
-  else if (result?.outcome === 'partial') setBadgePartial(count);
-  else setBadgeSuccess(count);
-}
-
-function setBadgePartial(count) {
-  clearBadgeTimer();
-  chrome.action.setBadgeText({ text: count > 0 ? `${count}!` : '!' });
-  chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' });
-  activeBadgeTimer = setTimeout(() => {
-    chrome.action.setBadgeText({ text: '' });
-    activeBadgeTimer = null;
-  }, 3000);
-}
-
-function setBadgeError() {
-  clearBadgeTimer();
-  chrome.action.setBadgeText({ text: '!' });
-  chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
-  activeBadgeTimer = setTimeout(() => {
-    chrome.action.setBadgeText({ text: '' });
-    activeBadgeTimer = null;
-  }, 3500);
-}
+// Badge and title feedback, set per tab for the window that did the work (see
+// src/toolbar.js). It needs no global badge, so another window never shows it.
+const toolbar = createToolbar({
+  action: chrome.action,
+  queryTabs: windowId => chrome.tabs.query({ windowId }),
+  idleTitle: chrome.runtime.getManifest?.()?.action?.default_title || DEFAULT_IDLE_TITLE
+});
+// Late requests that settled, so a result that arrives after them cannot show "waiting".
+const lateSettledCount = new Map();
 
 function tellPopup(message) {
   try {
@@ -141,6 +100,8 @@ function tellPopup(message) {
 
 /** Tell an open popup that a late plan is waiting for a window (it re-reads it through GET_PLAN_OFFER). */
 function announcePlanOffer(windowId) {
+  lateSettledCount.set(windowId, (lateSettledCount.get(windowId) || 0) + 1);
+  toolbar.setPending(windowId, false);
   operations.lateSettled(windowId);
   reconcileOfferPopups(windowId);
   tellPopup({ type: 'PLAN_OFFER_READY', windowId });
@@ -148,6 +109,8 @@ function announcePlanOffer(windowId) {
 
 /** Tell an open popup that a late plan will not be offered after all. */
 function announcePlanFailed(windowId) {
+  lateSettledCount.set(windowId, (lateSettledCount.get(windowId) || 0) + 1);
+  toolbar.setPending(windowId, false);
   operations.lateSettled(windowId);
   reconcileOfferPopups(windowId);
   tellPopup({ type: 'PLAN_OFFER_FAILED', windowId });
@@ -185,25 +148,21 @@ async function triggerOneClickGrouping(windowId) {
 
   let result = null;
   let threw = false;
+  const settledBefore = lateSettledCount.get(windowId) || 0;
   try {
     // Cancel any Auto-group attach in flight so it cannot move a tab mid-cleanup.
     await pauseAndSettleAttaches();
-    setBadgeLoading();
+    toolbar.loading(windowId, 'cleanup');
     result = await executeTabGrouping(windowId, null, {
       onPlanOffer: announcePlanOffer,
       onPlanFailed: announcePlanFailed,
       onPhase: update => operation.phase(update)
     });
-    if (result.success) {
-      setBadgeOutcome(result, result.groupsCreated);
-    } else {
-      setBadgeError();
-    }
     return result;
   } catch (err) {
     threw = true;
     console.error('[Foldnex] Grouping failed:', err);
-    setBadgeError();
+    toolbar.finish(windowId, 'cleanup', null, { error: true, duplicatesClosed: err.duplicateTabsClosed });
 
     // If key/model missing, open options page for friendly user onboarding
     if (err.message.includes('not configured') || err.message.includes('API key') || err.message.includes('unsupported')) {
@@ -211,6 +170,11 @@ async function triggerOneClickGrouping(windowId) {
     }
     throw err;
   } finally {
+    if (!threw) {
+      // A late reply that already settled is not "still waiting".
+      const settled = (lateSettledCount.get(windowId) || 0) !== settledBefore;
+      toolbar.finish(windowId, 'cleanup', settled && result?.planPending ? { ...result, planPending: false } : result);
+    }
     operation.finish(result, { error: threw, lateReply: Boolean(result?.planPending) });
     backgroundClassifier.resume();
   }
@@ -230,6 +194,7 @@ async function ungroupWindow(windowId) {
   try {
     operation.phase({ phase: 'ungrouping' });
     await pauseAndSettleAttaches();
+    toolbar.loading(windowId, 'ungroup');
     result = await ungroupAllTabs(windowId);
     await backgroundClassifier.noteWindowUngrouped(windowId);
     return result;
@@ -237,6 +202,7 @@ async function ungroupWindow(windowId) {
     threw = true;
     throw err;
   } finally {
+    toolbar.finish(windowId, 'ungroup', result, { error: threw });
     operation.finish(result, { error: threw });
     backgroundClassifier.resume();
   }
@@ -288,11 +254,9 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
     await triggerOneClickGrouping(tab?.windowId);
   } else if (command === 'ungroup-tabs') {
     try {
-      const res = await ungroupWindow(tab?.windowId);
-      setBadgeOutcome(res, res.ungroupedCount);
+      await ungroupWindow(tab?.windowId);
     } catch (err) {
       console.error('[Foldnex] Ungroup shortcut failed:', err);
-      setBadgeError();
     }
   }
 });
@@ -362,6 +326,8 @@ chrome.windows.onRemoved.addListener((windowId) => {
     console.warn('[Foldnex] Failed to clear a closed window plan offer:', err);
   });
   offerPopupWindows.delete(windowId);
+  lateSettledCount.delete(windowId);
+  toolbar.forget(windowId);
 });
 
 /**
@@ -430,8 +396,10 @@ function reconcileOfferPopups(windowId, { direct = null, force = false } = {}) {
       if (offered) {
         offerPopupWindows.add(id);
         await setTabPopups(id, 'popup.html');
+        await toolbar.setOffered(id, true);
       } else if (offerPopupWindows.delete(id) || force) {
         await setTabPopups(id, isDirect ? '' : 'popup.html');
+        await toolbar.setOffered(id, false);
       }
     }
   }).catch(err => {
@@ -637,15 +605,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         operation.phase({ phase: 'applying' });
         await pauseAndSettleAttaches();
+        toolbar.loading(message.windowId, 'apply');
         result = await applyPlanOffer(message.windowId);
-        if (result.success) setBadgeSuccess(result.groupsCreated);
-        else if (result.reason === 'failed') setBadgeOutcome({ outcome: result.groupsCreated > 0 ? 'partial' : 'failed' }, result.groupsCreated);
         sendResponse({ success: true, result });
       } catch (err) {
         threw = true;
-        setBadgeError();
         sendResponse({ success: false, error: err.message });
       } finally {
+        toolbar.finish(message.windowId, 'apply', result, { error: threw });
         operation.finish(result, { error: threw });
         backgroundClassifier.resume();
       }

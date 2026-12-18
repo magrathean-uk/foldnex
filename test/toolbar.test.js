@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { badgeCount, BADGE_MAX, createToolbar, describeOutcome } from '../src/toolbar.js';
+import { describeCommand, formatShortcut } from '../src/shortcuts.js';
+
+/** A toolbar over synthetic windows; each tab keeps the last badge, colour and title set for it. */
+function setup(windows = { 1: [101, 102], 2: [201] }) {
+  const tabs = new Map();
+  const calls = [];
+  const timers = [];
+  const record = (id, field, value) => {
+    tabs.set(id, { ...(tabs.get(id) || {}), [field]: value });
+    calls.push([id, field, value]);
+  };
+  const action = {
+    async setBadgeText({ tabId, text }) { record(tabId, 'text', text); },
+    async setBadgeBackgroundColor({ tabId, color }) { record(tabId, 'colour', color); },
+    async setTitle({ tabId, title }) { record(tabId, 'title', title); }
+  };
+  const toolbar = createToolbar({
+    action,
+    queryTabs: async windowId => (windows[windowId] || []).map(id => ({ id, windowId })),
+    idleTitle: 'Idle title',
+    timers: {
+      set(fn, ms) { const timer = { fn, ms, live: true }; timers.push(timer); return timer; },
+      clear(timer) { timer.live = false; }
+    }
+  });
+  const fire = timer => { if (timer.live) { timer.live = false; timer.fn(); } };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  return { toolbar, tabs, calls, timers, fire, settle };
+}
+
+test('badge counts never exceed four characters, even for very large counts', () => {
+  for (const suffix of ['', 'G', 'U', 'D', '!']) {
+    for (const n of [0, 1, 9, 10, 99, 100, 999, 1000, 1234, 9999, 12000, 99999, 100000, 5000000]) {
+      assert.ok(badgeCount(n, suffix).length <= BADGE_MAX, `${n}${suffix} -> ${badgeCount(n, suffix)}`);
+    }
+  }
+  assert.equal(badgeCount(7, 'G'), '7G');
+  assert.equal(badgeCount(999, 'G'), '999G');
+  assert.equal(badgeCount(12000, 'G'), '12kG');
+  assert.equal(badgeCount(5000000, 'U'), '99+U');
+  assert.equal(badgeCount(-3, 'G'), '0G');
+});
+
+test('every outcome has its own badge and a title naming operation, outcome and units', () => {
+  const shown = new Map();
+  const cases = {
+    cleanupGrouped: ['cleanup', { success: true, outcome: 'complete', groupsCreated: 3 }],
+    cleanupGroupedClosed: ['cleanup', { success: true, outcome: 'complete', groupsCreated: 3, duplicateTabsClosed: 2 }],
+    cleanupDuplicateOnly: ['cleanup', { success: true, outcome: 'complete', groupsCreated: 0, duplicateTabsClosed: 4 }],
+    cleanupUnchanged: ['cleanup', { success: true, outcome: 'unchanged', groupsCreated: 0 }],
+    cleanupPending: ['cleanup', { success: true, outcome: 'unchanged', groupsCreated: 0, planPending: true }],
+    cleanupOffer: ['cleanup', { success: true, outcome: 'unchanged', groupsCreated: 0, planOffer: true }],
+    cleanupPartial: ['cleanup', { success: true, outcome: 'partial', groupsCreated: 2 }],
+    cleanupFailed: ['cleanup', { success: true, outcome: 'failed', groupsCreated: 0 }],
+    ungrouped: ['ungroup', { ungroupedCount: 5, outcome: 'complete' }],
+    ungroupNothing: ['ungroup', { ungroupedCount: 0, outcome: 'unchanged' }],
+    ungroupPartial: ['ungroup', { ungroupedCount: 5, outcome: 'partial' }],
+    ungroupFailed: ['ungroup', { ungroupedCount: 0, outcome: 'failed' }],
+    applied: ['apply', { success: true, groupsCreated: 2 }],
+    applyChanged: ['apply', { success: false, reason: 'changed' }],
+    applyPartial: ['apply', { success: false, reason: 'failed', groupsCreated: 1 }],
+    applyFailed: ['apply', { success: false, reason: 'failed', groupsCreated: 0 }]
+  };
+  for (const [name, [kind, result]] of Object.entries(cases)) {
+    const outcome = describeOutcome(kind, result);
+    assert.ok(outcome.text.length <= BADGE_MAX, name);
+    assert.match(outcome.title, /^Foldnex (cleanup|late grouping|ungroup): /, name);
+    shown.set(name, outcome);
+  }
+  // The same pair of badge and title is never reused for a different meaning.
+  const keys = [...shown].map(([name, o]) => [name, `${o.text}|${o.title}`]);
+  assert.equal(new Set(keys.map(([, key]) => key)).size, keys.length);
+
+  assert.equal(shown.get('cleanupGrouped').text, '3G');
+  assert.match(shown.get('cleanupGrouped').title, /created 3 groups/);
+  assert.match(shown.get('cleanupGroupedClosed').title, /created 3 groups; closed 2 duplicate tabs/);
+  assert.equal(shown.get('cleanupDuplicateOnly').text, '4D');
+  assert.match(shown.get('cleanupDuplicateOnly').title, /closed 4 duplicate tabs; no groups changed/);
+  assert.equal(shown.get('cleanupUnchanged').text, '=');
+  assert.match(shown.get('cleanupUnchanged').title, /nothing changed/);
+  assert.equal(shown.get('cleanupPending').text, 'WAIT');
+  assert.equal(shown.get('cleanupOffer').text, 'PLAN');
+  assert.equal(shown.get('cleanupPartial').text, '2!');
+  assert.match(shown.get('cleanupPartial').title, /partial/);
+  assert.equal(shown.get('cleanupFailed').text, 'ERR');
+  assert.equal(shown.get('ungrouped').text, '5U');
+  assert.match(shown.get('ungrouped').title, /ungrouped 5 tabs/);
+  assert.equal(shown.get('ungroupPartial').text, '5!');
+  assert.equal(shown.get('applied').text, '2G');
+  assert.equal(shown.get('applyPartial').text, '1!');
+  assert.equal(shown.get('applyFailed').text, 'ERR');
+  // Success, partial, failed and neutral each have a different colour.
+  const colours = new Set(['cleanupGrouped', 'cleanupPartial', 'cleanupFailed', 'cleanupUnchanged'].map(name => shown.get(name).colour));
+  assert.equal(colours.size, 4);
+  assert.equal(describeOutcome('cleanup', { success: false }).text, 'ERR');
+  // A thrown cleanup that had already closed duplicates says so.
+  assert.match(describeOutcome('cleanup', null, { error: true, duplicatesClosed: 2 }).title, /failed; closed 2 duplicate tabs/);
+  // Large counts stay within the limit.
+  assert.equal(describeOutcome('cleanup', { success: true, groupsCreated: 123456 }).text.length <= BADGE_MAX, true);
+  assert.equal(describeOutcome('ungroup', { ungroupedCount: 123456, outcome: 'complete' }).text.length <= BADGE_MAX, true);
+});
+
+test('a result is shown only on the tabs of its own window and the idle title returns on expiry', async () => {
+  const { toolbar, tabs, timers, fire, settle } = setup();
+  await toolbar.loading(1, 'cleanup');
+  assert.equal(tabs.get(101).text, '...');
+  assert.match(tabs.get(101).title, /cleaning up tabs in this window/);
+  assert.equal(tabs.get(201), undefined, 'the other window shows nothing');
+
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 3 });
+  assert.equal(tabs.get(101).text, '3G');
+  assert.equal(tabs.get(102).text, '3G');
+  assert.equal(tabs.get(201), undefined);
+
+  fire(timers.at(-1));
+  await settle();
+  assert.equal(tabs.get(101).text, '');
+  assert.equal(tabs.get(101).title, 'Idle title');
+});
+
+test('switching between windows never attributes a result to the wrong window', async () => {
+  const { toolbar, tabs, timers, fire, settle } = setup();
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 3 });
+  const firstTimer = timers.at(-1);
+  await toolbar.loading(2, 'ungroup');
+  await toolbar.finish(2, 'ungroup', { ungroupedCount: 4, outcome: 'complete' });
+  assert.equal(tabs.get(201).text, '4U');
+  assert.equal(tabs.get(101).text, '3G', 'window 1 keeps its own result');
+
+  // Window 1's timer expiring leaves window 2's newer result in place.
+  fire(firstTimer);
+  await settle();
+  assert.equal(tabs.get(101).text, '');
+  assert.equal(tabs.get(201).text, '4U');
+  assert.match(tabs.get(201).title, /ungrouped 4 tabs/);
+});
+
+test('a stale timer cannot clear newer work in the same window', async () => {
+  const { toolbar, tabs, timers, fire, settle } = setup();
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 1 });
+  const stale = timers.at(-1);
+  await toolbar.loading(1, 'cleanup');
+  assert.equal(stale.live, false, 'starting work cancels the earlier timer');
+  stale.live = true; // even if the earlier timer still fires
+  fire(stale);
+  await settle();
+  assert.equal(tabs.get(101).text, '...', 'loading stays');
+
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'partial', groupsCreated: 1 });
+  const partial = timers.at(-1);
+  await toolbar.loading(1, 'apply');
+  partial.live = true;
+  fire(partial);
+  await settle();
+  assert.equal(tabs.get(101).text, '...');
+  assert.match(tabs.get(101).title, /applying a late grouping/);
+});
+
+test('a waiting late grouping shows on its window only and reverts to idle when it clears', async () => {
+  const { toolbar, tabs } = setup();
+  await toolbar.setOffered(1, true);
+  assert.equal(tabs.get(101).text, 'PLAN');
+  assert.match(tabs.get(102).title, /late grouping is waiting/);
+  assert.equal(tabs.get(201), undefined);
+
+  await toolbar.setOffered(1, false);
+  assert.equal(tabs.get(101).text, '');
+  assert.equal(tabs.get(101).title, 'Idle title');
+});
+
+test('a transient result gives way to a waiting offer, then to idle', async () => {
+  const { toolbar, tabs, timers, fire, settle } = setup();
+  await toolbar.setOffered(1, true);
+  await toolbar.finish(1, 'apply', { success: false, reason: 'changed' });
+  assert.equal(tabs.get(101).text, '=');
+  fire(timers.at(-1));
+  await settle();
+  assert.equal(tabs.get(101).text, 'PLAN', 'the offer is still waiting');
+  await toolbar.setOffered(1, false);
+  assert.equal(tabs.get(101).title, 'Idle title');
+});
+
+test('a late request in flight shows WAIT, and its settling clears it', async () => {
+  const { toolbar, tabs, timers, fire, settle } = setup();
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'unchanged', groupsCreated: 0, planPending: true });
+  assert.equal(tabs.get(101).text, 'WAIT');
+  fire(timers.at(-1));
+  await settle();
+  assert.equal(tabs.get(101).text, 'WAIT', 'it persists past the result expiry');
+  await toolbar.setPending(1, false);
+  assert.equal(tabs.get(101).text, '');
+  assert.equal(tabs.get(101).title, 'Idle title');
+});
+
+test('shortcuts follow what Chrome reports on Mac and other desktop platforms', () => {
+  assert.equal(formatShortcut('Alt+G'), 'Alt + G');
+  assert.equal(formatShortcut('Ctrl+Shift+U'), 'Ctrl + Shift + U');
+  assert.equal(formatShortcut('Command+Shift+G'), '⌘⇧G');
+  assert.equal(formatShortcut('MacCtrl+Alt+U'), '⌃⌥U');
+  assert.equal(formatShortcut('⇧⌘G'), '⇧⌘G');
+  assert.equal(formatShortcut(''), '');
+  assert.equal(formatShortcut(undefined), '');
+
+  const suggested = { default: 'Alt+G', mac: 'Command+Shift+G' };
+  const assigned = describeCommand([{ name: 'group-tabs', shortcut: 'Ctrl+Shift+Y' }], 'group-tabs', suggested);
+  assert.deepEqual(assigned, { assigned: 'Ctrl + Shift + Y', unassigned: false, suggested: '' });
+  const reassigned = describeCommand([{ name: 'group-tabs', shortcut: '⇧⌘Y' }], 'group-tabs', suggested);
+  assert.equal(reassigned.assigned, '⇧⌘Y');
+  const unassigned = describeCommand([{ name: 'group-tabs', shortcut: '' }, { name: 'ungroup-tabs', shortcut: 'Alt+U' }], 'group-tabs', suggested);
+  assert.deepEqual(unassigned, { assigned: '', unassigned: true, suggested: 'Alt + G (Mac ⌘⇧G)' });
+  assert.equal(describeCommand([], 'ungroup-tabs', suggested).unassigned, true);
+  assert.equal(describeCommand(null, 'group-tabs').suggested, '');
+});

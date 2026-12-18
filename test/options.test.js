@@ -8,10 +8,12 @@ import { hasOpenaiProfile } from '../src/settings.js';
 import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
 import { ExactResultCache, LearningCache as RealLearningCache } from '../src/cache-engine.js';
+import { describeCommand } from '../src/shortcuts.js';
 
 const OPTIONS_HTML = await readFile(new URL('../options/options.html', import.meta.url), 'utf8');
 const OPTIONS_SCRIPT = (await readFile(new URL('../options/options.js', import.meta.url), 'utf8'))
   .replace(/^import[\s\S]*?from ['"][^'"]+['"];\s*/gm, '');
+const MANIFEST_COMMANDS = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8')).commands;
 const PROVIDER_NAME_XAI = ai.PROVIDER_CATALOG.xai.name;
 const PROVIDER_USAGE_KEY = 'foldnex_provider_usage_v1';
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -119,7 +121,7 @@ async function openOptions({
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
   permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null,
-  realRules = null, confirmAnswer = true, confirmPrompts = []
+  realRules = null, confirmAnswer = true, confirmPrompts = [], commands = undefined
 } = {}) {
   const root = parseOptions();
   const local = { ...storedLocal, ...(run ? { foldnex_last_run: run } : {}),
@@ -149,6 +151,7 @@ async function openOptions({
   const context = vm.createContext({
     ...ai,
     hasOpenaiProfile,
+    describeCommand,
     describeQualityCode, normaliseQuality,
     URL, Blob,
     isLocalOllama,
@@ -185,6 +188,8 @@ async function openOptions({
     ExactResultCache: realRules ? ExactResultCache : { clear: async () => {} },
     chrome: {
       storage: { sync: syncArea, local: makeArea(local, 'local'), onChanged: { addListener: listener => storageListeners.push(listener) } },
+      runtime: { getManifest: () => ({ version: '0.0.0', commands: MANIFEST_COMMANDS }) },
+      ...(commands === undefined ? {} : { commands: { async getAll() { if (commands instanceof Error) throw commands; return commands; } } }),
       ...(permissions ? { permissions } : {})
     },
     document: {
@@ -1867,4 +1872,22 @@ test('out-of-order catalogue answers: the newer request wins even when the older
   older.resolve(['gpt-6', 'older-model']);
   await a;
   assert.deepEqual(select.children.map(option => option.value), ['', 'gpt-6', 'newer-model']);
+});
+
+test('Settings shows the shortcuts Chrome has assigned and labels suggested defaults only for unassigned ones', async () => {
+  const assigned = await openOptions({ commands: [{ name: 'group-tabs', shortcut: 'Ctrl+Shift+Y' }, { name: 'ungroup-tabs', shortcut: '⇧⌘Z' }] });
+  assert.equal(assigned.byId('shortcutTabKeys').textContent, 'Ctrl + Shift + Y');
+  assert.equal(assigned.byId('shortcutTabKeys').classList.contains('hidden'), false);
+  assert.equal(assigned.byId('shortcutTabNote').textContent, '');
+  assert.equal(assigned.byId('shortcutUngroupKeys').textContent, '⇧⌘Z');
+  assert.doesNotMatch(OPTIONS_HTML, /Alt \+ G|Alt \+ U/, 'no hard-coded suggestion in the page');
+
+  const unassigned = await openOptions({ commands: [{ name: 'group-tabs', shortcut: '' }, { name: 'ungroup-tabs', shortcut: '' }] });
+  assert.equal(unassigned.byId('shortcutTabKeys').classList.contains('hidden'), true);
+  assert.match(unassigned.byId('shortcutTabNote').textContent, /^Not assigned\. Suggested default, not active: Alt \+ G \(Mac ⌘⇧G\)$/);
+  assert.match(unassigned.byId('shortcutUngroupNote').textContent, /Suggested default, not active: Alt \+ U/);
+
+  const unreadable = await openOptions({ commands: new Error('synthetic failure') });
+  assert.match(unreadable.byId('shortcutTabNote').textContent, /could not be read/);
+  assert.match(OPTIONS_HTML, /href="chrome:\/\/extensions\/shortcuts"/, 'the link to Chrome\'s shortcut settings stays');
 });

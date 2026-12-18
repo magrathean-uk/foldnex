@@ -3,6 +3,7 @@
  */
 
 import { ExactResultCache, LearningCache } from '../src/cache-engine.js';
+import { describeCommand } from '../src/shortcuts.js';
 import {
   CHROME_GROUP_COLORS,
   DEFAULT_PROVIDER,
@@ -2067,8 +2068,38 @@ window.addEventListener('hashchange', () => {
   openEngineSection().catch(error => console.warn('[Foldnex] Could not open the engine section.', error));
 });
 
+/** Show what Chrome has assigned to each command; the manifest's suggestion appears only while a command is unassigned. */
+async function renderShortcuts() {
+  const rows = [['group-tabs', 'shortcutTab'], ['ungroup-tabs', 'shortcutUngroup']];
+  let commands = null;
+  try {
+    commands = await chrome.commands?.getAll?.();
+  } catch {
+    commands = null;
+  }
+  const suggestions = chrome.runtime?.getManifest?.()?.commands || {};
+  for (const [name, prefix] of rows) {
+    const keys = document.getElementById(`${prefix}Keys`);
+    const note = document.getElementById(`${prefix}Note`);
+    if (!keys || !note) continue;
+    if (!Array.isArray(commands)) {
+      keys.classList.add('hidden');
+      note.textContent = "Chrome's shortcut list could not be read. Check chrome://extensions/shortcuts.";
+      continue;
+    }
+    const state = describeCommand(commands, name, suggestions[name]?.suggested_key);
+    keys.textContent = state.assigned;
+    keys.classList.toggle('hidden', state.unassigned);
+    note.textContent = state.assigned ? ''
+      : state.suggested ? `Not assigned. Suggested default, not active: ${state.suggested}` : 'Not assigned';
+  }
+}
+
 // Initial boot
 document.addEventListener('DOMContentLoaded', async () => {
+  renderShortcuts().catch(() => {});
+  // Returning from chrome://extensions/shortcuts shows the new assignment.
+  window.addEventListener('focus', () => { renderShortcuts().catch(() => {}); });
   // The sidebar shows the installed version; the HTML holds the same text as a fallback.
   const version = chrome.runtime?.getManifest?.()?.version;
   const versionLabel = document.getElementById('appVersion');
