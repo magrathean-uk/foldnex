@@ -67,6 +67,10 @@ const decisionDestination = document.getElementById('decisionDestination');
 const btnRetryScan = document.getElementById('btnRetryScan');
 const planOffer = document.getElementById('planOffer');
 const btnApplyPlan = document.getElementById('btnApplyPlan');
+const btnKeepPlan = document.getElementById('btnKeepPlan');
+const btnRetryOffer = document.getElementById('btnRetryOffer');
+const planOfferTitle = document.getElementById('planOfferTitle');
+const planOfferDetail = document.getElementById('planOfferDetail');
 const providerPreferenceKeys = Object.entries(PROVIDER_CATALOG).flatMap(([id, config]) => {
   if (id === 'gemini_api') return ['geminiModel', 'geminiReasoningEffort'];
   if (config.mode === 'compatible') return [providerSettingKey(id, 'model'), providerSettingKey(id, 'reasoningEffort'), providerSettingKey(id, 'baseUrl')];
@@ -164,6 +168,8 @@ function syncActionEnabled() {
   btnGroupTabs.disabled = working || Object.values(readiness).some(state => state !== 'ok');
   btnUngroup.disabled = working;
   btnApplyPlan.disabled = working;
+  btnKeepPlan.disabled = working;
+  btnRetryOffer.disabled = working;
 }
 
 function setReady(part, state) {
@@ -177,18 +183,65 @@ function setButtonRunning(running) {
   if (btnGroupText) btnGroupText.textContent = running ? 'Cleaning up' : BUTTON_LABEL;
 }
 
-function showPlanOffer(visible) {
+// What the offer strip last knew: the verified offer, or a failed lookup.
+let lastOffer = null;
+
+/** "just now", "2 minutes ago": how long the late grouping has been waiting. */
+function offerAge(createdAt, now = Date.now()) {
+  const minutes = Math.floor((now - Number(createdAt)) / 60000);
+  if (!Number.isFinite(minutes) || minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ago`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`;
+}
+
+/**
+ * The offer strip: nothing, a verified offer (count, age, Apply or Keep) or a
+ * failed lookup, which says so and offers another check instead of "none".
+ */
+function showPlanOffer(visible, { offer = undefined, failed = false } = {}) {
+  if (offer !== undefined) lastOffer = offer;
+  if (!visible) lastOffer = null;
+  const known = Number(lastOffer?.groups);
   planOffer.classList.toggle('hidden', !visible);
+  btnApplyPlan.classList.toggle('hidden', failed);
+  btnKeepPlan.classList.toggle('hidden', failed);
+  btnRetryOffer.classList.toggle('hidden', !failed);
+  if (failed) {
+    planOfferTitle.textContent = 'Could not check for a late grouping.';
+    planOfferDetail.textContent = 'Nothing has changed in this window.';
+  } else {
+    planOfferTitle.textContent = 'Late grouping ready.';
+    const proposed = Number.isInteger(known) && known > 0
+      ? `${known === 1 ? '1 group is' : `${known} groups are`} proposed${lastOffer?.createdAt ? `, found ${offerAge(lastOffer.createdAt)}` : ''}. `
+      : 'A grouping is proposed. ';
+    planOfferDetail.textContent = `${proposed}Your current grouping stays in place until you apply it.`;
+  }
   syncActionEnabled();
 }
 
-/** Ask the background whether a verified late plan is waiting for this window; true when shown. */
+/**
+ * Ask the background whether a verified late plan is waiting for this window;
+ * true when shown. A lookup that failed is shown as a failure, not as no offer.
+ */
 async function refreshPlanOffer(windowId) {
   if (!Number.isInteger(windowId) || popupIncognito) return false;
   const response = await chrome.runtime.sendMessage({ type: 'GET_PLAN_OFFER', windowId }).catch(() => null);
   if (windowId !== popupWindowId || popupIncognito) return false;
-  showPlanOffer(Boolean(response?.offer));
+  if (response === null || response?.ok === false) {
+    showPlanOffer(true, { offer: null, failed: true });
+    return false;
+  }
+  showPlanOffer(Boolean(response?.offer), { offer: response?.offer || null });
   return Boolean(response?.offer);
+}
+
+/** Add the count and age to a strip already shown on the worker's word; never hides it. */
+async function fillOfferDetails(windowId) {
+  if (!Number.isInteger(windowId) || popupIncognito) return;
+  const response = await chrome.runtime.sendMessage({ type: 'GET_PLAN_OFFER', windowId }).catch(() => null);
+  if (windowId !== popupWindowId || popupIncognito || !response?.offer) return;
+  if (!planOffer.classList.contains('hidden')) showPlanOffer(true, { offer: response.offer });
 }
 
 /**
@@ -1185,6 +1238,7 @@ btnGroupTabs.addEventListener('click', async () => {
     if (res.planOffer) {
       // The window is unchanged and its late plan is still waiting.
       showPlanOffer(true);
+      fillOfferDetails(popupWindowId).catch(() => {});
       settleCounts();
       showStatus(`${unchangedLead} The late grouping for this window is waiting below.`, 'warning');
       hideStatusAfter(4500);
@@ -1293,14 +1347,17 @@ btnApplyPlan.addEventListener('click', async () => {
     const res = response.result;
     showPlanOffer(false);
     if (res?.success) {
-      showStatus(`Applied the late grouping: ${res.groupsCreated} groups.`, 'success');
+      showStatus(`Applied the late grouping: ${res.groupsCreated === 1 ? '1 group' : `${res.groupsCreated} groups`}.`, 'success');
       refreshTabCount();
       refreshStats();
       renderGroupRegister(popupWindowId);
     } else if (res?.reason === 'changed') {
       showStatus('The window changed, so the late grouping was dropped. Run a cleanup again.', 'warning');
     } else if (res?.reason === 'failed') {
-      if (!res.groupsCreated) showPlanOffer(true);
+      if (!res.groupsCreated) {
+        showPlanOffer(true);
+        fillOfferDetails(popupWindowId).catch(() => {});
+      }
       else {
         // Chrome created some groups before refusing the rest: show them.
         refreshTabCount();
@@ -1318,6 +1375,24 @@ btnApplyPlan.addEventListener('click', async () => {
   } finally {
     ownActionRunning = false;
   }
+});
+
+// Event: keep the current grouping. The offer is dropped; nothing moves.
+btnKeepPlan.addEventListener('click', async () => {
+  if (operationView.active || operationView.other) return;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'DISMISS_PLAN_OFFER', windowId: popupWindowId });
+    if (!response?.success) throw new Error(response?.error || 'Could not drop the late grouping');
+    showPlanOffer(false);
+    showStatus('Kept the current grouping. The late grouping was dropped.', 'success');
+    hideStatusAfter(4500);
+  } catch (error) {
+    showStatus(`${error.message || 'Could not drop the late grouping.'} The offer is still waiting.`, 'error');
+  }
+});
+
+btnRetryOffer.addEventListener('click', () => {
+  refreshPlanOffer(popupWindowId).catch(() => {});
 });
 
 // A late plan that lands or fails while the popup is open: re-read it through

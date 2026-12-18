@@ -1037,3 +1037,120 @@ test('after a worker restart an in-flight operation is reported as interrupted a
     globalThis.fetch = original;
   }
 });
+
+test('direct toolbar mode opens the popup only for the window with a verified late grouping, and hands the click back when it clears', async () => {
+  const W = 240;
+  const OTHER = 241;
+  const tabs = [...makeTopicTabs(W, 24000, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 24100, { dev: 3 })];
+  const { sync, session, calls } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', oneClickIconMode: true, groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const popups = [];
+  chrome.action.setPopup = async details => { popups.push(details); };
+  const tabPopup = id => popups.filter(details => details.tabId === id).at(-1)?.popup;
+  chrome.runtime.sendMessage = async () => {};
+  const plan = installHeldPlanFetch();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const groupCalls = () => calls.group.length;
+  try {
+    await import('../background.js?late-offer-direct-mode');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    assert.ok(await waitFor(() => popups.some(details => details.tabId === undefined && details.popup === '')), 'direct mode is on');
+
+    // The click's answer misses the deadline; the late answer then lands.
+    const done = await message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.equal(done.result.source, 'plan-pending');
+    assert.equal(tabPopup(24000), undefined, 'nothing waits yet');
+    const groupedBefore = groupCalls();
+    plan.release();
+    assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'), 'the window with the offer opens the popup');
+    assert.equal(tabPopup(24100), undefined, 'another window keeps the direct click');
+    assert.ok(popups.filter(details => details.popup === 'popup.html' && details.tabId !== undefined).every(details => details.tabId < 24100));
+    assert.equal(groupCalls(), groupedBefore, 'a late answer never changes the strip by itself');
+
+    // Reopening finds the same offer and starts no cleanup.
+    const found = await message({ type: 'GET_PLAN_OFFER', windowId: W });
+    assert.equal(found.ok, true);
+    assert.ok(found.offer.groups >= 1);
+    assert.equal(groupCalls(), groupedBefore);
+    assert.equal((await message({ type: 'GET_PLAN_OFFER', windowId: OTHER })).offer, null, 'another window sees nothing');
+
+    // Keep the current grouping: the offer is gone and the direct click returns.
+    assert.deepEqual(await message({ type: 'DISMISS_PLAN_OFFER', windowId: W }), { success: true });
+    assert.equal(await PlanOfferStore.get(W), null);
+    assert.equal(tabPopup(24000), '');
+    assert.equal(groupCalls(), groupedBefore, 'keeping applies nothing');
+
+    // Changed membership: a tab event re-checks the offer and takes the popup back.
+    const offerAgain = async () => {
+      const groupable = getGroupableTabs(await chrome.tabs.query({ windowId: W }));
+      await PlanOfferStore.put(W, {
+        signature: await tabSetSignature(groupable),
+        scope: getRunScope(await loadGroupingSettings()).cacheScope,
+        locked: lockedPartitionKey((await buildLockedGroups(groupable)).locked),
+        membership: groupable.map(tab => [tab.id, Number.isInteger(tab.groupId) ? tab.groupId : -1]).sort((a, b) => a[0] - b[0]),
+        groups: [{ name: 'Food Plan', color: 'red', tabIds: groupable.slice(0, 3).map(tab => tab.id), kind: 'folder' },
+          { name: 'Trip Plan', color: 'blue', tabIds: groupable.slice(3).map(tab => tab.id), kind: 'folder' }]
+      }, { epoch: await readResetEpoch() });
+      await message({ type: 'GET_PLAN_OFFER', windowId: W });
+    };
+    await offerAgain();
+    assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'));
+    tabs.push({ ...makeTopicTabs(W, 24050, { dev: 1 })[0], index: 6 });
+    await listeners.tabCreated(tabs.at(-1));
+    assert.ok(await waitFor(() => tabPopup(24000) === ''), 'a changed window hands the click back');
+    assert.equal(await PlanOfferStore.get(W), null, 'a changed window drops the offer');
+    tabs.pop();
+
+    // A changed engine setting makes the waiting offer stale.
+    await offerAgain();
+    assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'));
+    sync.provider = 'offline';
+    listeners.storageChanged({ provider: { newValue: 'offline' } }, 'sync');
+    assert.ok(await waitFor(() => tabPopup(24000) === ''), 'changed settings hand the click back');
+    sync.provider = 'openai';
+
+    // Ungroup clears the offer and the popup with it.
+    await offerAgain();
+    assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'));
+    assert.equal((await message({ type: 'UNGROUP_ALL', windowId: W })).success, true);
+    assert.ok(await waitFor(() => tabPopup(24000) === ''), 'Ungroup hands the click back');
+    assert.equal(await PlanOfferStore.get(W), null);
+
+    // A window closing clears the offer and the popup is never set again for it.
+    await offerAgain();
+    assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'));
+    listeners.windowRemoved(W);
+    assert.ok(await waitFor(async () => (await PlanOfferStore.get(W)) === null));
+    const afterClose = popups.length;
+    await sleep(60);
+    assert.equal(popups.length, afterClose, 'a closed window is not touched again');
+
+    // Leaving direct mode returns the normal popup for everyone.
+    sync.oneClickIconMode = false;
+    listeners.storageChanged({ oneClickIconMode: { newValue: false } }, 'sync');
+    assert.ok(await waitFor(() => popups.at(-1).popup === 'popup.html' && popups.at(-1).tabId === undefined));
+  } finally {
+    plan.restore();
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a failed offer lookup is reported as a failure, never as no offer, and a dismissal waits for a running operation', async () => {
+  const W = 242;
+  const tabs = makeTopicTabs(W, 24200, { food: 3 });
+  const { session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  chrome.runtime.sendMessage = async () => {};
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  await import('../background.js?late-offer-lookup-failure');
+  const query = chrome.tabs.query;
+  chrome.tabs.query = async () => { throw new Error('synthetic lookup failure'); };
+  const failed = await message({ type: 'GET_PLAN_OFFER', windowId: W });
+  chrome.tabs.query = query;
+  assert.equal(failed.ok, false);
+  assert.equal(failed.offer, null);
+  assert.deepEqual(await message({ type: 'GET_PLAN_OFFER', windowId: W }), { ok: true, offer: null });
+  assert.deepEqual(await message({ type: 'DISMISS_PLAN_OFFER' }), { success: false, error: 'No target window' });
+});

@@ -389,13 +389,17 @@ test('a late plan is offered in one strip and applied only on Apply', async () =
   });
   const strip = popup.byId('planOffer');
   assert.equal(strip.classList.contains('hidden'), false);
-  assert.match(strip.querySelector('.plan-offer-text').textContent, /arrived after the cleanup/);
+  assert.match(popup.byId('planOfferDetail').textContent, /Your current grouping stays in place until you apply it/);
   assert.ok(!popup.sent.some(message => message.type === 'APPLY_PLAN_OFFER'), 'nothing is applied without Apply');
 
   await popup.byId('btnApplyPlan').click();
   assert.deepEqual(popup.sent.find(message => message.type === 'APPLY_PLAN_OFFER'), { type: 'APPLY_PLAN_OFFER', windowId: 41 });
   assert.equal(strip.classList.contains('hidden'), true);
   assert.equal(popup.byId('statusMessage').textContent, 'Applied the late grouping: 3 groups.');
+  applyResult = { success: true, groupsCreated: 1 };
+  await popup.byId('btnApplyPlan').click();
+  assert.equal(popup.byId('statusMessage').textContent, 'Applied the late grouping: 1 group.');
+  applyResult = { success: true, groupsCreated: 3 };
 
   // An offer that arrives while the popup is open; the window then changed.
   offer = null;
@@ -1318,4 +1322,63 @@ test('a result is not restored over this popup\'s own action, and a private popu
   const priv = await openPopup({ incognito: true, activeWindowId: 5, reply: withState({}) });
   const asked = priv.sent.find(message => message.type === 'getOperationState');
   assert.deepEqual({ windowId: asked.windowId, incognito: asked.incognito }, { windowId: 5, incognito: true });
+});
+
+test('the late grouping strip states the proposed count and age with the singular, and says the strip stays until Apply', async () => {
+  let offer = { windowId: 61, groups: 1, createdAt: Date.now() - 2 * 60000 };
+  const popup = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 61,
+    reply: message => (message.type === 'GET_PLAN_OFFER' ? { ok: true, offer } : undefined)
+  });
+  assert.equal(popup.byId('planOffer').classList.contains('hidden'), false, 'a reopened popup finds the waiting offer');
+  assert.equal(popup.byId('planOfferDetail').textContent,
+    '1 group is proposed, found 2 minutes ago. Your current grouping stays in place until you apply it.');
+  assert.ok(!popup.sent.some(message => message.type === 'TRIGGER_GROUPING'), 'finding the offer starts no cleanup');
+  assert.equal(popup.byId('btnKeepPlan').classList.contains('hidden'), false);
+
+  offer = { windowId: 61, groups: 3, createdAt: Date.now() };
+  popup.deliver({ type: 'PLAN_OFFER_READY', windowId: 61 });
+  await sleep(10);
+  assert.match(popup.byId('planOfferDetail').textContent, /^3 groups are proposed, found just now\./);
+});
+
+test('Keep current grouping drops the offer without applying it, and a refused drop leaves it waiting', async () => {
+  let dismiss = { success: true };
+  const popup = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 62,
+    reply: message => {
+      if (message.type === 'GET_PLAN_OFFER') return { ok: true, offer: { windowId: 62, groups: 2, createdAt: Date.now() } };
+      if (message.type === 'DISMISS_PLAN_OFFER') return dismiss;
+      return undefined;
+    }
+  });
+  dismiss = { success: false, error: 'Grouping already in progress' };
+  await popup.byId('btnKeepPlan').click();
+  assert.equal(popup.byId('planOffer').classList.contains('hidden'), false, 'a refused drop keeps the offer');
+  dismiss = { success: true };
+  await popup.byId('btnKeepPlan').click();
+  assert.deepEqual(popup.sent.filter(message => message.type === 'DISMISS_PLAN_OFFER').at(-1), { type: 'DISMISS_PLAN_OFFER', windowId: 62 });
+  assert.equal(popup.byId('planOffer').classList.contains('hidden'), true);
+  assert.ok(!popup.sent.some(message => message.type === 'APPLY_PLAN_OFFER'), 'keeping applies nothing');
+});
+
+test('a failed offer lookup is shown as a failure, not as no offer, and can be checked again', async () => {
+  let lookup = { ok: false, offer: null, error: 'synthetic failure' };
+  const popup = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 63,
+    reply: message => (message.type === 'GET_PLAN_OFFER' ? lookup : undefined)
+  });
+  assert.equal(popup.byId('planOffer').classList.contains('hidden'), false);
+  assert.match(popup.byId('planOfferTitle').textContent, /Could not check/);
+  assert.equal(popup.byId('btnApplyPlan').classList.contains('hidden'), true, 'a failed lookup offers no Apply');
+  assert.equal(popup.byId('btnRetryOffer').classList.contains('hidden'), false);
+  lookup = { ok: true, offer: null };
+  await popup.byId('btnRetryOffer').click();
+  assert.equal(popup.byId('planOffer').classList.contains('hidden'), true, 'a clean "none" shows nothing');
+  lookup = { ok: true, offer: { windowId: 63, groups: 2, createdAt: Date.now() } };
+  await popup.byId('btnRetryOffer').click();
+  await sleep(10);
 });

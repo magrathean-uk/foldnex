@@ -31,7 +31,10 @@ const operations = createOperationTracker({
     const tabs = await chrome.tabs.query({ windowId });
     return tabs.length > 0 ? tabs.some(tab => tab.incognito) : null;
   },
-  onChange: () => tellPopup({ type: 'OPERATION_STATE_CHANGED' })
+  onChange: () => {
+    tellPopup({ type: 'OPERATION_STATE_CHANGED' });
+    reconcileOfferPopups();
+  }
 });
 const BUSY_ERROR = 'Grouping already in progress';
 
@@ -139,12 +142,14 @@ function tellPopup(message) {
 /** Tell an open popup that a late plan is waiting for a window (it re-reads it through GET_PLAN_OFFER). */
 function announcePlanOffer(windowId) {
   operations.lateSettled(windowId);
+  reconcileOfferPopups(windowId);
   tellPopup({ type: 'PLAN_OFFER_READY', windowId });
 }
 
 /** Tell an open popup that a late plan will not be offered after all. */
 function announcePlanFailed(windowId) {
   operations.lateSettled(windowId);
+  reconcileOfferPopups(windowId);
   tellPopup({ type: 'PLAN_OFFER_FAILED', windowId });
 }
 
@@ -356,26 +361,105 @@ chrome.windows.onRemoved.addListener((windowId) => {
   PlanOfferStore.remove(windowId).catch(err => {
     console.warn('[Foldnex] Failed to clear a closed window plan offer:', err);
   });
+  offerPopupWindows.delete(windowId);
 });
 
 /**
  * Manage dynamic popup behavior:
  * If user turns ON "Direct 1-Click Mode", clicking the icon triggers grouping directly.
  * If user turns OFF "Direct 1-Click Mode", clicking the icon opens popup.html.
+ * While a verified late grouping waits in a window, direct mode lets that
+ * window's tabs open the popup instead (see reconcileOfferPopups).
  */
-async function syncPopupBehavior(explicitMode) {
+async function directModeOn(explicitMode) {
   const data = await chrome.storage.sync.get(['oneClickIconMode', 'setupChoice']);
   const isOneClick = typeof explicitMode === 'boolean' ? explicitMode : Boolean(data.oneClickIconMode);
   // Run from toolbar skips the popup, so it waits until the setup card is answered.
-  if (isOneClick && data.setupChoice) {
-    await chrome.action.setPopup({ popup: '' }); // enables chrome.action.onClicked
-  } else {
-    await chrome.action.setPopup({ popup: 'popup.html' });
-  }
+  return Boolean(isOneClick && data.setupChoice);
 }
+
+async function syncPopupBehavior(explicitMode) {
+  const direct = await directModeOn(explicitMode);
+  await chrome.action.setPopup({ popup: direct ? '' : 'popup.html' }); // '' enables chrome.action.onClicked
+  // A mode change re-decides which windows keep a waiting offer's popup.
+  await reconcileOfferPopups(undefined, { direct });
+}
+
+// Windows whose tabs currently carry the popup so a waiting late grouping can
+// be reached in direct toolbar mode. chrome.action.openPopup is not reliable on
+// Chrome 120, and setPopup takes a tab, not a window, so each tab of the window
+// is set and tabs that appear or navigate are set again while the offer waits.
+const offerPopupWindows = new Set();
+let offerReconcile = Promise.resolve();
+// Windows to check once the running operation ends.
+const deferredOfferChecks = new Set();
+const OFFER_TAB_EVENT_DELAY_MS = 150;
+const offerTabTimers = new Map();
+
+async function setTabPopups(windowId, popup) {
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({ windowId }); } catch { return; }
+  await Promise.all(tabs.filter(tab => Number.isInteger(tab.id) && !tab.incognito)
+    .map(tab => Promise.resolve(chrome.action.setPopup({ tabId: tab.id, popup })).catch(() => {})));
+}
+
+/**
+ * Make each window's toolbar popup match its offer: in direct mode a window
+ * with a verified late grouping opens the popup (where Apply and Keep are);
+ * every other window keeps the direct click, and a window whose offer is gone,
+ * stale or private goes back to it. `windowId` limits the check to one window
+ * (plus any already carrying the popup when it is omitted). Serialised, and
+ * left alone while an operation runs. An offer lookup that fails changes nothing.
+ */
+function reconcileOfferPopups(windowId, { direct = null, force = false } = {}) {
+  offerReconcile = offerReconcile.then(async () => {
+    if (Number.isInteger(windowId)) deferredOfferChecks.add(windowId);
+    if (operations.isBusy()) return;
+    const isDirect = direct ?? await directModeOn();
+    const windows = new Set([...offerPopupWindows, ...deferredOfferChecks]);
+    deferredOfferChecks.clear();
+    for (const id of windows) {
+      let offered = false;
+      if (isDirect) {
+        try {
+          offered = Boolean(await getPlanOffer(id, { verify: true }));
+        } catch {
+          continue;
+        }
+      }
+      if (offered) {
+        offerPopupWindows.add(id);
+        await setTabPopups(id, 'popup.html');
+      } else if (offerPopupWindows.delete(id) || force) {
+        await setTabPopups(id, isDirect ? '' : 'popup.html');
+      }
+    }
+  }).catch(err => {
+    console.warn('[Foldnex] Could not update the toolbar for a waiting grouping:', err?.message);
+  });
+  return offerReconcile;
+}
+
+/** A tab of a window with a waiting offer: carry the popup, and re-check the offer (membership may have changed). */
+function offerWindowTabEvent(windowId) {
+  if (!Number.isInteger(windowId) || !offerPopupWindows.has(windowId)) return;
+  clearTimeout(offerTabTimers.get(windowId));
+  offerTabTimers.set(windowId, setTimeout(() => {
+    offerTabTimers.delete(windowId);
+    reconcileOfferPopups(windowId);
+  }, OFFER_TAB_EVENT_DELAY_MS));
+}
+chrome.tabs.onActivated?.addListener(info => offerWindowTabEvent(info?.windowId));
+chrome.tabs.onAttached?.addListener((tabId, info) => offerWindowTabEvent(info?.newWindowId));
+chrome.tabs.onDetached?.addListener((tabId, info) => offerWindowTabEvent(info?.oldWindowId));
+chrome.tabs.onMoved?.addListener((tabId, info) => offerWindowTabEvent(info?.windowId));
 
 // Top-level listener for storage changes (handles options page toggles, popup toggles, and cross-device sync)
 chrome.storage.onChanged.addListener((changes, areaName) => {
+  // Changed settings or a reset can make a waiting offer stale: re-check them.
+  if ((areaName === 'sync' && !('oneClickIconMode' in changes)) || (areaName === 'local' && 'foldnex_reset_epoch' in changes)) {
+    reconcileOfferPopups();
+  }
   if (areaName === 'sync' && 'oneClickIconMode' in changes) {
     syncPopupBehavior(Boolean(changes.oneClickIconMode.newValue));
   } else if (areaName === 'sync' && 'setupChoice' in changes) {
@@ -442,6 +526,7 @@ chrome.runtime.onStartup.addListener(async () => {
 });
 
 chrome.tabs.onCreated?.addListener(async (tab) => {
+  offerWindowTabEvent(tab?.windowId);
   if (tab?.incognito) return;
   const revision = backgroundSettingsRevision;
   try {
@@ -454,6 +539,7 @@ chrome.tabs.onCreated?.addListener(async (tab) => {
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  offerWindowTabEvent(tab?.windowId);
   if (tab?.incognito) return;
   const revision = backgroundSettingsRevision;
   try {
@@ -465,7 +551,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
 });
 
-chrome.tabs.onRemoved?.addListener((tabId) => {
+chrome.tabs.onRemoved?.addListener((tabId, removeInfo) => {
+  offerWindowTabEvent(removeInfo?.windowId);
   backgroundClassifier.noteTabRemoved(tabId).catch(err => {
     console.warn('[Foldnex] Could not forget a closed tab:', err?.message);
   });
@@ -473,7 +560,12 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
 
 // Clear any stale badges on service worker evaluation
 chrome.action.setBadgeText({ text: '' });
-syncPopupBehavior();
+syncPopupBehavior().then(async () => {
+  // A restarted worker forgot which windows carry the popup: set each one again.
+  if (!await directModeOn()) return;
+  const windows = await chrome.windows.getAll?.({ windowTypes: ['normal'] }) || [];
+  for (const window of windows) if (!window.incognito) await reconcileOfferPopups(window.id, { force: true });
+}).catch(() => {});
 LearningCache.ensureSchema().catch(err => {
   console.warn('[Foldnex] Could not migrate learning storage:', err);
 });
@@ -519,6 +611,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       try {
         const offer = Number.isInteger(message.windowId) ? await getPlanOffer(message.windowId, { verify: true }) : null;
+        // The popup follows what the lookup found: set for a waiting offer, taken back once it is gone or stale.
+        reconcileOfferPopups(message.windowId);
         sendResponse({ ok: true, offer });
       } catch (err) {
         sendResponse({ ok: false, offer: null, error: err.message });
@@ -554,6 +648,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } finally {
         operation.finish(result, { error: threw });
         backgroundClassifier.resume();
+      }
+    })();
+    return true;
+  }
+
+  if (message.type === 'DISMISS_PLAN_OFFER') {
+    // "Keep the current grouping": the offer is dropped and nothing on the strip moves.
+    (async () => {
+      if (!Number.isInteger(message.windowId)) {
+        sendResponse({ success: false, error: 'No target window' });
+        return;
+      }
+      if (operations.isBusy()) {
+        sendResponse({ success: false, error: BUSY_ERROR });
+        return;
+      }
+      try {
+        await PlanOfferStore.remove(message.windowId);
+        await reconcileOfferPopups(message.windowId);
+        sendResponse({ success: true });
+      } catch (err) {
+        sendResponse({ success: false, error: err.message });
       }
     })();
     return true;
