@@ -21,7 +21,7 @@ import {
   resolveProviderEndpoint
 } from './src/ai-engine.js';
 import { isLocalOllama } from './src/background-classifier.js';
-import { getDuplicateTabKey } from './src/grouper.js';
+import { getDuplicateTabKey, getGroupableTabs } from './src/grouper.js';
 import { hasOpenaiProfile, loadSettings, saveEngineChoice } from './src/settings.js';
 
 // DOM elements
@@ -62,6 +62,9 @@ const setupChoices = setupCard.querySelectorAll('.setup-choice');
 const setupKeepChoice = document.getElementById('setupKeepChoice');
 const setupKeepCopy = document.getElementById('setupKeepCopy');
 const setupCloudCopy = document.getElementById('setupCloudCopy');
+const decisionWindow = document.getElementById('decisionWindow');
+const decisionDestination = document.getElementById('decisionDestination');
+const btnRetryScan = document.getElementById('btnRetryScan');
 const planOffer = document.getElementById('planOffer');
 const btnApplyPlan = document.getElementById('btnApplyPlan');
 const providerPreferenceKeys = Object.entries(PROVIDER_CATALOG).flatMap(([id, config]) => {
@@ -93,6 +96,18 @@ let planPendingWindowId = null;
 let cleanupRunning = false;
 let planEventDuringCleanup = false;
 
+// What the action needs before it is offered: the window (and whether it is
+// private), the tab scan and the engine settings. Each is 'pending', 'ok' or 'failed'.
+const readiness = { window: 'pending', scan: 'pending', engine: 'pending' };
+// A scan or engine read that takes this long offers Retry beside the waiting text.
+const SCAN_SLOW_MS = 4000;
+let scanRevision = 0;
+let scanSlowTimer = null;
+let scanSlow = false;
+// What the last scan found: the window's tabs, as the cleanup would read them.
+let windowFacts = null;
+let statusBusy = false;
+
 // The status word that leads the facts line for each kind of status.
 const STATUS_WORDS = { loading: 'Working', success: 'Done', warning: 'Notice', error: 'Failed' };
 const BUTTON_LABEL = 'Clean up and group';
@@ -109,14 +124,24 @@ function showStatus(msg, type = 'loading', word = STATUS_WORDS[type]) {
   statusWord.textContent = word || '';
   statusMessage.textContent = msg;
 
-  if (type === 'loading') {
-    activityMeter.classList.remove('hidden');
-    btnGroupTabs.disabled = true;
-  } else {
+  statusBusy = type === 'loading';
+  if (statusBusy) activityMeter.classList.remove('hidden');
+  else {
     activityMeter.classList.add('hidden');
-    btnGroupTabs.disabled = false;
     setButtonRunning(false);
   }
+  syncActionEnabled();
+}
+
+/** The action waits for a running status and for every fact the decision block states. */
+function syncActionEnabled() {
+  btnGroupTabs.disabled = statusBusy || Object.values(readiness).some(state => state !== 'ok');
+}
+
+function setReady(part, state) {
+  readiness[part] = state;
+  syncActionEnabled();
+  renderDecision();
 }
 
 function setButtonRunning(running) {
@@ -166,7 +191,8 @@ function hideStatus() {
   statusBox.classList.add('hidden');
   idleFacts.classList.remove('hidden');
   activityMeter.classList.add('hidden');
-  btnGroupTabs.disabled = false;
+  statusBusy = false;
+  syncActionEnabled();
   setButtonRunning(false);
 }
 
@@ -176,70 +202,211 @@ function hideStatusAfter(ms) {
   statusHideTimer = setTimeout(hideStatus, ms);
 }
 
+/** A read still pending after SCAN_SLOW_MS offers Retry beside the waiting text. */
+function armSlowTimer() {
+  clearTimeout(scanSlowTimer);
+  scanSlow = false;
+  scanSlowTimer = setTimeout(() => {
+    if (!Object.values(readiness).includes('pending')) return;
+    scanSlow = true;
+    renderDecision();
+  }, SCAN_SLOW_MS);
+}
+
 /**
- * Refresh current tab count
+ * Refresh current tab count. The action waits for this read; a slow read
+ * offers Retry and a failed one says so, never "ready".
  */
 async function refreshTabCount() {
+  const revision = ++scanRevision;
+  armSlowTimer();
+  setReady('scan', 'pending');
   try {
     const tabs = await chrome.tabs.query({ currentWindow: true });
-    const UNGROUPABLE_PREFIXES = [
-      'chrome://', 'chrome-devtools://', 'chrome-extension://',
-      'about:', 'edge://', 'brave://', 'devtools://'
-    ];
-    const groupable = tabs.filter(t => {
-      const url = t.url || t.pendingUrl || '';
-      return !t.pinned && url && !UNGROUPABLE_PREFIXES.some(p => url.startsWith(p));
-    });
+    if (revision !== scanRevision) return;
+    const facts = summariseWindow(tabs);
     // The number is its own span so the popup can set it large; the label reads as one phrase.
     const number = document.createElement('span');
     number.className = 'tab-count-number';
-    number.textContent = String(groupable.length);
+    number.textContent = String(facts.groupable);
     const noun = document.createElement('span');
-    noun.textContent = ` ${groupable.length === 1 ? 'groupable tab' : 'groupable tabs'}`;
+    noun.textContent = ` ${facts.groupable === 1 ? 'groupable tab' : 'groupable tabs'}`;
     tabCountLabel.textContent = '';
     tabCountLabel.append(number, noun);
     tabCountLabel.title = 'Unpinned web pages in this window that Foldnex can group';
-    const duplicates = countClosableDuplicates(tabs);
     statDuplicates.classList.remove('facts-word');
-    if (groupable.length < 2 && duplicates === 0) {
+    if (facts.groupable < 2 && facts.closing === 0) {
       statDuplicates.textContent = 'Nothing to group';
       statDuplicates.classList.add('facts-word');
     } else {
-      statDuplicates.textContent = duplicates > 0 ? `${duplicates} ${duplicates === 1 ? 'duplicate' : 'duplicates'}` : 'No duplicates';
+      statDuplicates.textContent = facts.closing > 0 ? `${facts.closing} ${facts.closing === 1 ? 'duplicate' : 'duplicates'}` : 'No duplicates';
     }
     statDuplicates.classList.remove('hidden');
     factsDot.classList.remove('hidden');
+    windowFacts = facts;
+    setReady('scan', 'ok');
   } catch (err) {
-    tabCountLabel.textContent = 'Tabs ready';
+    if (revision !== scanRevision) return;
+    windowFacts = null;
+    tabCountLabel.textContent = 'Tabs unavailable';
+    statDuplicates.classList.add('hidden');
+    factsDot.classList.add('hidden');
+    setReady('scan', 'failed');
   }
+}
+
+/**
+ * What a cleanup would do to these tabs: groupable tabs, the duplicates it
+ * would close, the matching copies it keeps for protection, and the tabs
+ * left to group once the closable copies are gone. An estimate only: the
+ * cleanup checks every copy again immediately before closing it.
+ */
+function summariseWindow(tabs) {
+  const groupable = getGroupableTabs(tabs);
+  const { closing, kept } = closableDuplicates(tabs);
+  const closingIds = new Set(closing.map(tab => tab.id));
+  return {
+    groupable: groupable.length,
+    closing: closing.length,
+    kept,
+    groupableAfter: groupable.filter(tab => !closingIds.has(tab.id)).length
+  };
 }
 
 /**
  * Duplicate pages a cleanup would close: the same page identity as the
  * cleanup uses, less the copy kept and any pinned, playing or active copy.
+ * `kept` counts those extra protected copies that stay open.
  */
-function countClosableDuplicates(tabs) {
+function closableDuplicates(tabs) {
   const byKey = new Map();
   for (const tab of tabs) {
     if (!tab?.url) continue;
     const key = getDuplicateTabKey(tab);
     if (!key || (tab.pendingUrl && getDuplicateTabKey({ url: tab.pendingUrl }) !== key)) continue;
-    byKey.set(key, [...(byKey.get(key) || []), tab]);
+    const copies = byKey.get(key);
+    if (copies) copies.push(tab);
+    else byKey.set(key, [tab]);
   }
-  let closable = 0;
+  const closing = [];
+  let kept = 0;
   for (const copies of byKey.values()) {
     if (copies.length < 2) continue;
-    const [kept, ...rest] = [...copies].sort((a, b) => {
+    const [survivor, ...rest] = [...copies].sort((a, b) => {
       const protectedA = Boolean(a.pinned || a.audible);
       const protectedB = Boolean(b.pinned || b.audible);
       if (protectedA !== protectedB) return protectedA ? -1 : 1;
       if (Boolean(a.active) !== Boolean(b.active)) return a.active ? -1 : 1;
       return (a.index ?? Infinity) - (b.index ?? Infinity);
     });
-    closable += rest.filter(tab => tab.id !== kept.id && !tab.pinned && !tab.audible && !tab.active).length;
+    for (const tab of rest) {
+      if (tab.id === survivor.id) continue;
+      if (tab.pinned || tab.audible || tab.active) kept++;
+      else closing.push(tab);
+    }
   }
-  return closable;
+  return { closing, kept };
 }
+
+const tabsPhrase = n => `${n} ${n === 1 ? 'tab' : 'tabs'}`;
+
+/** The window line: what a click would close and group. */
+function windowLine(facts) {
+  const scope = popupIncognito ? 'Private window' : 'This window';
+  const { closing, kept, groupableAfter } = facts;
+  let doing;
+  if (closing > 0) {
+    doing = `will close ${closing} duplicate ${closing === 1 ? 'tab' : 'tabs'}, `
+      + (groupableAfter >= 2
+        ? `then group ${groupableAfter}.`
+        : `leaving ${groupableAfter === 0 ? 'no groupable tab' : '1 groupable tab'}, so nothing is grouped.`);
+  } else if (groupableAfter >= 2) {
+    doing = `no duplicates to close; will group ${groupableAfter} tabs.`;
+  } else {
+    doing = groupableAfter === 1
+      ? 'no duplicates to close; 1 groupable tab is too few to group.'
+      : 'nothing to close or group.';
+  }
+  const protectedNote = kept > 0
+    ? ` ${kept} extra protected ${kept === 1 ? 'copy stays' : 'copies stay'} open (pinned, playing or active).`
+    : '';
+  return `${scope}: ${doing}${protectedNote}`;
+}
+
+/**
+ * Where tab data may go when this cleanup runs, from the engine the popup
+ * has just read. Local cases say so; a configured cloud engine names its
+ * recipient, what is sent and that it may charge.
+ */
+function destinationLine() {
+  const settings = loadedSettings || {};
+  const provider = resolveProvider(settings.provider);
+  const config = PROVIDER_CATALOG[provider];
+  const strategy = settings.groupingStrategy === 'site' ? 'site' : 'task';
+  if (strategy === 'site') return 'Grouping stays on this device: By site category sends nothing.';
+  if (popupIncognito) return 'Grouping stays on this device: private windows send nothing.';
+  if (provider === 'offline') return 'Grouping stays on this device: Offline smart mode sends nothing.';
+  const name = provider === 'gemini_api' ? 'Gemini' : config.name;
+  if (engineHint.textContent === OLLAMA_REFUSED_HINT) {
+    return 'Grouping stays on this device: your saved Ollama address is refused, so nothing is sent.';
+  }
+  if (LOCAL_BADGES.has(engineBadge.textContent)) {
+    return `Grouping stays on this device for now: ${name} is not ready (${engineBadge.textContent.toLowerCase()}), so nothing is sent.`;
+  }
+  const endpoint = provider === 'ollama' ? requestEndpoint(settings, provider) : null;
+  const sent = 'eligible page titles and short site/path hints';
+  if (provider === 'ollama' && endpoint && isLoopbackUrl(endpoint)) {
+    return `May send ${sent} to the Ollama server on this device, which can itself run cloud models.`;
+  }
+  if (provider === 'ollama' && endpoint) {
+    return `May send ${sent} to a remote Ollama server at ${new URL(endpoint).host}. It may charge.`;
+  }
+  return `May send ${sent} to ${name}, which may charge for the request. Rule and Socials tabs are not sent.`;
+}
+
+/** The decision block: waiting, retry, or the facts beside the action. */
+function renderDecision() {
+  const states = Object.values(readiness);
+  const failed = states.includes('failed');
+  const waiting = !failed && states.includes('pending');
+  btnRetryScan.classList.toggle('hidden', !(failed || (waiting && scanSlow)));
+  if (failed) {
+    decisionWindow.textContent = readiness.engine === 'failed' && readiness.scan !== 'failed' && readiness.window !== 'failed'
+      ? 'Could not read the engine settings, so cleanup is unavailable.'
+      : 'Could not read this window\'s tabs, so cleanup is unavailable.';
+    decisionDestination.classList.add('hidden');
+    return;
+  }
+  if (waiting) {
+    decisionWindow.textContent = scanSlow ? 'Still reading this window. Cleanup waits for it.' : 'Reading this window';
+    decisionDestination.classList.add('hidden');
+    return;
+  }
+  decisionWindow.textContent = windowLine(windowFacts);
+  decisionWindow.title = 'An estimate: each copy is checked again just before it closes.';
+  decisionDestination.textContent = destinationLine();
+  decisionDestination.classList.remove('hidden');
+}
+
+/** Read the window this popup acts on, then say whether it is private. */
+async function resolveWindow() {
+  armSlowTimer();
+  setReady('window', 'pending');
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    noteActiveTab(activeTab);
+    setReady('window', Number.isInteger(activeTab?.windowId) ? 'ok' : 'failed');
+    return refreshPlanOffer(popupWindowId);
+  } catch {
+    setReady('window', 'failed');
+  }
+}
+
+btnRetryScan.addEventListener('click', () => {
+  resolveWindow().catch(() => {});
+  refreshTabCount();
+  refreshEngineStatus();
+});
 
 /** The window's groups after a cleanup, with Chrome's own colours and tab counts. */
 async function renderGroupRegister(windowId) {
@@ -372,9 +539,20 @@ function setSetupChoicesActive() {
   setupChoices.forEach(choice => { choice.disabled = !active; });
 }
 
+let engineViewRevision = 0;
 async function refreshEngineStatus() {
-  await updateEngineStatus();
-  renderEngineView();
+  const mine = ++engineViewRevision;
+  armSlowTimer();
+  // The old destination must not stay beside an enabled action while this reads.
+  setReady('engine', 'pending');
+  try {
+    await updateEngineStatus();
+    if (mine !== engineViewRevision) return;
+    renderEngineView();
+    setReady('engine', 'ok');
+  } catch (error) {
+    if (mine === engineViewRevision) setReady('engine', 'failed');
+  }
 }
 
 // Statuses that mean a cleanup sends nothing to the engine's provider.
@@ -653,7 +831,7 @@ async function openSettingsSection(section) {
 function finishSetup(message) {
   setupCard.classList.add('hidden');
   // Never replace the progress of a cleanup that is still running.
-  if (!btnGroupTabs.disabled) {
+  if (!statusBusy) {
     showStatus(message, 'success');
     hideStatusAfter(3500);
   }
@@ -725,6 +903,15 @@ setupChoices.forEach(choice => choice.addEventListener('click', async () => {
   }
 }));
 
+/** Confirmed closures, set beside the estimate when the two differ. */
+function confirmedClosures(confirmed, expected) {
+  const closed = confirmed === 1 ? ' Removed 1 duplicate tab' : confirmed > 1 ? ` Removed ${confirmed} duplicate tabs` : '';
+  if (expected > confirmed) {
+    return `${closed || ' Removed no duplicate tabs'} (${expected} expected; the rest changed or were protected, so they stay open).`;
+  }
+  return closed ? `${closed}.` : '';
+}
+
 const REVIEW_CODES = new Set(['generic', 'regional', 'too_many']);
 
 /**
@@ -753,6 +940,8 @@ btnGroupTabs.addEventListener('click', async () => {
   hideGroupRegister();
   cleanupRunning = true;
   planEventDuringCleanup = false;
+  // What the decision block said would close; the result says what Chrome confirmed.
+  const expectedClosures = windowFacts?.closing ?? 0;
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!Number.isInteger(activeTab?.windowId)) throw new Error('No target window');
@@ -781,11 +970,7 @@ btnGroupTabs.addEventListener('click', async () => {
       renderGroupRegister(res.windowId ?? popupWindowId);
     };
     const duplicates = res.duplicateTabsClosed || 0;
-    const duplicateSummary = duplicates === 1
-      ? ' Removed 1 duplicate tab.'
-      : duplicates > 1
-        ? ` Removed ${duplicates} duplicate tabs.`
-        : '';
+    const duplicateSummary = confirmedClosures(duplicates, expectedClosures);
     // Duplicates are closed before the offer or pending request is checked.
     const unchangedLead = duplicates > 0 ? duplicateSummary.trim() : 'Nothing changed.';
     if (res.planOffer) {
@@ -832,7 +1017,7 @@ btnGroupTabs.addEventListener('click', async () => {
       if (duplicates > 0) {
         showStatus(`Cleanup complete.${duplicateSummary}`, 'success');
       } else {
-        showStatus(res.message || 'Need at least 2 unpinned tabs to create groups.', 'warning');
+        showStatus(`${res.message || 'Need at least 2 unpinned tabs to create groups.'}${duplicateSummary}`, 'warning');
       }
       hideStatusAfter(3500);
       return;
@@ -980,18 +1165,21 @@ btnUngroup.addEventListener('click', async () => {
 // Event: Provider changed
 strategyInputs.forEach(input => input.addEventListener('change', async () => {
   if (!input.checked) return;
+  setReady('engine', 'pending');
   await chrome.storage.sync.set({ groupingStrategy: input.value });
   await refreshEngineStatus();
 }));
 
 providerSelect.addEventListener('change', async (e) => {
   const newProvider = e.target.value;
+  setReady('engine', 'pending');
   // First, while the change is still the user's gesture (D48).
   const access = requestProviderHostAccess(newProvider);
   if (newProvider === 'openai') {
     const settings = await loadSettings().catch(() => null);
     if (!settings) {
       providerSelect.value = resolveProvider(loadedSettings?.provider);
+      refreshEngineStatus();
       showStatus('Could not check saved OpenAI settings. Try again.', 'error');
       return;
     }
@@ -1062,12 +1250,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 // Initial boot
 document.addEventListener('DOMContentLoaded', async () => {
   // Opening the popup prepares nothing: it only reads a late plan waiting for this window.
-  chrome.tabs.query({ active: true, currentWindow: true })
-    .then(([activeTab]) => {
-      noteActiveTab(activeTab);
-      return refreshPlanOffer(popupWindowId);
-    })
-    .catch(() => {});
+  resolveWindow().catch(() => {});
   // The footer shows the installed version; the HTML holds the same text as a fallback.
   const version = chrome.runtime.getManifest?.()?.version;
   const versionLabel = document.getElementById('appVersion');

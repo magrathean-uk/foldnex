@@ -33,12 +33,18 @@
     <div id="activityMeter" class="meter hidden" aria-hidden="true"><i></i></div>
 
     <div class="act">
-      <button id="btnGroupTabs" class="primary-btn" type="button">
+      <!-- One compact block of what the action will do and where tab data may go. -->
+      <div id="decision" class="decision" role="status" aria-live="polite">
+        <p id="decisionWindow" class="decision-line">Reading this window</p>
+        <p id="decisionDestination" class="decision-line hidden"></p>
+        <button id="btnRetryScan" class="link-btn decision-retry hidden" type="button">Retry</button>
+      </div>
+      <button id="btnGroupTabs" class="primary-btn" type="button" disabled>
         <span class="btn-text">Clean up and group</span>
         <kbd id="tabShortcut" class="shortcut hidden"></kbd>
         <svg class="ico btn-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </button>
-      <p id="actionNote" class="action-note">Closes duplicate tabs, then groups the rest of this window. Ungrouping does not reopen closed tabs.</p>
+      <p id="actionNote" class="action-note">Only exact page matches close; a plain #section link is the same page. Ungrouping does not reopen closed tabs.</p>
     </div>
 
     <!-- First-run choice, shown until setupChoice is saved. Clean up stays usable. -->

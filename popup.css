@@ -40,6 +40,9 @@ p { margin: 0; }
 
 /* The one filled button */
 .act { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-4); }
+.decision { flex-basis: 100%; display: flex; flex-direction: column; gap: var(--space-1); }
+.decision-line { margin: 0; color: var(--text); font-size: var(--fs-caption); line-height: var(--lh-caption); }
+.decision-retry { align-self: flex-start; }
 .action-note { flex-basis: 100%; margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .primary-btn { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--target); padding: var(--space-2) var(--space-4); border: 0; border-radius: var(--radius); color: var(--on-accent); background: var(--accent); font-weight: var(--weight-semibold); text-align: left; cursor: pointer; }
 .primary-btn:hover:not(:disabled) .btn-text { text-decoration: underline; }

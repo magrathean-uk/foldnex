@@ -109,7 +109,7 @@ function makeArea(store, areaName, listeners) {
 let popupInstance = 0;
 
 /** Load a fresh popup instance over the given storage; every touch of Chrome's Prompt API is counted. */
-async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null } = {}) {
+async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null } = {}) {
   const root = parsePopup(POPUP_HTML);
   const documentListeners = {};
   globalThis.document = {
@@ -136,6 +136,8 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
     tabs: {
       async query(query = {}) {
         // With windowTabs, a window query reads them; otherwise every query sees only the active tab.
+        if (scan?.mode === 'hang' && !query.active) return new Promise(() => {});
+        if (scan?.mode === 'fail' && !query.active) throw new Error('synthetic scan failure');
         if (windowTabs && !query.active) return windowTabs.map(tab => ({ ...tab }));
         return activeWindowId === null ? [] : [{ id: 1, windowId: activeWindowId, active: true, incognito }];
       },
@@ -160,7 +162,9 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
     }
   };
   await import(`../popup.js?instance=${++popupInstance}`);
-  await Promise.all((documentListeners.DOMContentLoaded || []).map(listener => listener()));
+  const booted = Promise.all((documentListeners.DOMContentLoaded || []).map(listener => listener()));
+  // A scan that never answers never finishes booting; the popup must still be usable.
+  if (scan?.mode !== 'hang') await booted;
   await sleep(20);
   const byId = id => globalThis.document.getElementById(id);
   const choice = name => root.querySelectorAll('.setup-choice').find(element => element.dataset.choice === name);
@@ -960,4 +964,148 @@ test('first-run card offers offline cleanup now and names the provider a Cloud c
   const keyed = await openPopup({ sync: { provider: 'offline' }, local: { groqApiKey: 'synthetic-key' } });
   assert.match(keyed.byId('setupCloudCopy').textContent, /saved Groq key/);
   assert.doesNotMatch(allText(keyed.root), /synthetic-key/);
+});
+
+// Issue 2: the decision block beside the action.
+const decisionText = popup => `${popup.byId('decisionWindow').textContent} ${popup.byId('decisionDestination').textContent}`;
+const syntheticTab = (id, url, extra = {}) => ({ id, index: id, windowId: 1, url, ...extra });
+
+test('a delayed scan waits, then offers Retry; a failed scan says so and Retry recovers', async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  // Let the slow-read timer fire at once; leave every other timer alone.
+  globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms >= 4000 && ms < 5000 ? 5 : ms, ...args);
+  try {
+    const scan = { mode: 'hang' };
+    const windowTabs = [syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/b')];
+    const waiting = await openPopup({ windowTabs, scan });
+    assert.equal(waiting.byId('btnGroupTabs').disabled, true);
+    assert.match(waiting.byId('decisionWindow').textContent, /Still reading this window/);
+    assert.equal(waiting.byId('decisionDestination').classList.contains('hidden'), true);
+    assert.equal(waiting.byId('btnRetryScan').classList.contains('hidden'), false);
+    scan.mode = 'ok';
+    await waiting.byId('btnRetryScan').click();
+    await sleep(20);
+    assert.equal(waiting.byId('btnGroupTabs').disabled, false);
+    assert.match(waiting.byId('decisionWindow').textContent, /will group 2 tabs/);
+
+    const failScan = { mode: 'fail' };
+    const failed = await openPopup({ windowTabs, scan: failScan });
+    assert.equal(failed.byId('btnGroupTabs').disabled, true);
+    assert.match(failed.byId('decisionWindow').textContent, /Could not read this window/);
+    assert.doesNotMatch(allText(failed.root), /Tabs ready/);
+    assert.equal(failed.byId('btnRetryScan').classList.contains('hidden'), false);
+    failScan.mode = 'ok';
+    await failed.byId('btnRetryScan').click();
+    await sleep(20);
+    assert.equal(failed.byId('btnGroupTabs').disabled, false);
+    assert.equal(failed.byId('btnRetryScan').classList.contains('hidden'), true);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+});
+
+test('estimates cover protected copies, duplicate-only cleanup, too few tabs and ordinary anchors', async () => {
+  const line = async windowTabs => (await openPopup({ windowTabs })).byId('decisionWindow').textContent;
+  // Protected copies stay; an ordinary anchor is the same page; a route-like fragment is not.
+  const protectedWindow = [
+    syntheticTab(1, 'https://example.test/a', { active: true }),
+    syntheticTab(2, 'https://example.test/a#section'),
+    syntheticTab(3, 'https://example.test/a', { pinned: true }),
+    syntheticTab(4, 'https://example.test/b'),
+    syntheticTab(5, 'https://example.test/b', { audible: true }),
+    syntheticTab(6, 'https://example.test/app#/inbox'),
+    syntheticTab(7, 'https://example.test/app#/sent'),
+    syntheticTab(8, 'https://example.test/c')
+  ];
+  const text = await line(protectedWindow);
+  assert.match(text, /will close 2 duplicate tabs, then group 5\./);
+  assert.match(text, /1 extra protected copy stays open \(pinned, playing or active\)/);
+  // Duplicate-only: closing leaves one groupable tab.
+  assert.match(await line([syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a')]),
+    /will close 1 duplicate tab, leaving 1 groupable tab, so nothing is grouped/);
+  // Duplicates that leave none (pinned original), and zero or one tab.
+  assert.match(await line([syntheticTab(1, 'https://example.test/a', { pinned: true }), syntheticTab(2, 'https://example.test/a#top')]),
+    /will close 1 duplicate tab, leaving no groupable tab/);
+  assert.match(await line([]), /nothing to close or group/);
+  assert.match(await line([syntheticTab(1, 'https://example.test/a')]), /1 groupable tab is too few to group/);
+  assert.match(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b')]), /no duplicates to close; will group 2 tabs/);
+  assert.match(await line([syntheticTab(1, 'chrome://settings/'), syntheticTab(2, 'chrome://settings/')]), /nothing to close or group/);
+  const popup = await openPopup({ windowTabs: protectedWindow });
+  assert.match(popup.byId('actionNote').textContent, /exact page matches.*#section link is the same page/);
+});
+
+test('confirmed closures are reported apart from the estimate', async () => {
+  const windowTabs = [
+    syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a'),
+    syntheticTab(3, 'https://example.test/b'), syntheticTab(4, 'https://example.test/b'), syntheticTab(5, 'https://example.test/c')
+  ];
+  const popup = await openPopup({ windowTabs, groupingResult: { success: true, groupsCreated: 1, duplicateTabsClosed: 1, source: 'local', provider: 'offline', qualityCodes: [] } });
+  assert.match(popup.byId('decisionWindow').textContent, /will close 2 duplicate tabs/);
+  await popup.byId('btnGroupTabs').click();
+  const message = popup.byId('statusMessage').textContent;
+  assert.match(message, /Removed 1 duplicate tab \(2 expected/);
+  const exact = await openPopup({ windowTabs, groupingResult: { success: true, groupsCreated: 1, duplicateTabsClosed: 2, source: 'local', provider: 'offline', qualityCodes: [] } });
+  await exact.byId('btnGroupTabs').click();
+  assert.doesNotMatch(exact.byId('statusMessage').textContent, /expected/);
+});
+
+test('local modes say grouping stays local; cloud names the recipient, what is sent and charges', async () => {
+  const windowTabs = [syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/b')];
+  const offline = await openPopup({ windowTabs });
+  assert.match(offline.byId('decisionDestination').textContent, /stays on this device.*sends nothing/);
+  const site = await openPopup({ windowTabs, sync: { provider: 'openai', groupingStrategy: 'site', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } });
+  assert.match(site.byId('decisionDestination').textContent, /stays on this device.*By site category/);
+  const priv = await openPopup({ windowTabs, incognito: true, sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } });
+  assert.match(priv.byId('decisionDestination').textContent, /stays on this device.*private windows/);
+  assert.match(priv.byId('decisionWindow').textContent, /^Private window/);
+
+  const cloud = await openPopup({ windowTabs, sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } });
+  const cloudText = cloud.byId('decisionDestination').textContent;
+  assert.match(cloudText, /May send eligible page titles and short site\/path hints to OpenAI/);
+  assert.match(cloudText, /may charge/);
+  // The engine panel stays closed; the facts and the Ungroup warning are still visible.
+  assert.equal(cloud.byId('btnEngineRow').getAttribute('aria-expanded'), 'false');
+  assert.equal(cloud.byId('decisionDestination').classList.contains('hidden'), false);
+  assert.match(cloud.byId('actionNote').textContent, /Ungrouping does not reopen closed tabs/);
+  assert.equal(cloud.byId('actionNote').classList.contains('hidden'), false);
+
+  const keyless = await openPopup({ windowTabs, sync: { provider: 'openai', setupChoice: 'cloud' } });
+  assert.match(keyless.byId('decisionDestination').textContent, /stays on this device for now.*key missing.*nothing is sent/);
+
+  const loopback = await openPopup({ windowTabs, sync: { provider: 'ollama', setupChoice: 'offline' } });
+  assert.match(loopback.byId('decisionDestination').textContent, /Ollama server on this device.*cloud models/);
+  const remote = await openPopup({ windowTabs, sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.test/v1', setupChoice: 'cloud' } });
+  assert.match(remote.byId('decisionDestination').textContent, /remote Ollama server at ollama\.example\.test/);
+  const refused = await openPopup({ windowTabs, sync: { provider: 'ollama', ollamaBaseUrl: 'http://ollama.example.test/v1', setupChoice: 'cloud' } });
+  assert.match(refused.byId('decisionDestination').textContent, /Ollama address is refused.*nothing is sent/);
+});
+
+test('a settings change withdraws the old destination and the action until the new engine is read', async () => {
+  const windowTabs = [syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/b')];
+  const popup = await openPopup({ windowTabs, sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } });
+  assert.match(popup.byId('decisionDestination').textContent, /OpenAI/);
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+  // Another page changes the engine in storage; the re-read is held open.
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const realGet = chrome.storage.local.get.bind(chrome.storage.local);
+  chrome.storage.local.get = async keys => { await gate; return realGet(keys); };
+  await chrome.storage.sync.set({ provider: 'offline' });
+  await sleep(5);
+  assert.equal(popup.byId('btnGroupTabs').disabled, true, 'disabled while the engine is re-read');
+  assert.equal(popup.byId('decisionDestination').classList.contains('hidden'), true, 'no old destination beside the action');
+  release();
+  await sleep(30);
+  chrome.storage.local.get = realGet;
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+  assert.match(popup.byId('decisionDestination').textContent, /Offline smart mode sends nothing/);
+
+  // The popup's own strategy switch withdraws them at once, before storage answers.
+  const siteInput = popup.root.querySelectorAll('input').find(input => input.value === 'site');
+  siteInput.checked = true;
+  const pending = Promise.all(siteInput.listeners.change.map(listener => listener({ target: siteInput })));
+  assert.equal(popup.byId('btnGroupTabs').disabled, true);
+  await pending;
+  await sleep(30);
+  assert.match(popup.byId('decisionDestination').textContent, /By site category/);
 });
