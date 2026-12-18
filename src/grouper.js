@@ -120,19 +120,46 @@ function mergeExplicitGroups(groups, explicitGroups) {
     const existing = retained.find(group => group.name.toLowerCase() === explicit.name.toLowerCase());
     const ids = explicit.tabs.map(tab => tab.id);
     if (existing) existing.tabIds.push(...ids);
-    else retained.push({ name: explicit.name, color: explicit.color || 'blue', tabIds: ids });
+    else retained.push({ name: explicit.name, color: explicit.color || 'blue', colorExplicit: true, tabIds: ids });
   }
   return retained;
 }
 
-/** Merge groups that share a name, keeping the first group's color. */
+/**
+ * A colour the user chose: a rule's colour, a saved rename's colour, or Review
+ * Later's grey (which keeps that group recognisable). Only other colours are
+ * rotated to avoid a repeated neighbour.
+ */
+export function hasExplicitColor(group) {
+  return Boolean(group?.colorExplicit || group?.kind === 'rule' || group?.kind === 'review')
+    && CHROME_GROUP_COLORS.includes(group?.color);
+}
+
+/** Flag groups whose colour came from a saved rename, after applyGroupPreferences. */
+function markPreferenceColors(before, after) {
+  return after.map((group, index) => (
+    group.color !== before[index]?.color && CHROME_GROUP_COLORS.includes(group.color)
+      ? { ...group, colorExplicit: true }
+      : group
+  ));
+}
+
+/**
+ * Merge groups that share a name (case-insensitively). Tie-break: the first
+ * group with an explicit colour wins; with none, the first group's colour.
+ */
 export function mergeGroupsByName(groups) {
   const byName = new Map();
   for (const group of groups || []) {
     const key = String(group.name || '').toLowerCase();
     const existing = byName.get(key);
-    if (existing) existing.tabIds = [...existing.tabIds, ...(group.tabIds || [])];
-    else byName.set(key, { ...group, tabIds: [...(group.tabIds || [])] });
+    if (existing) {
+      existing.tabIds = [...existing.tabIds, ...(group.tabIds || [])];
+      if (!hasExplicitColor(existing) && hasExplicitColor(group)) {
+        existing.color = group.color;
+        existing.colorExplicit = true;
+      }
+    } else byName.set(key, { ...group, tabIds: [...(group.tabIds || [])] });
   }
   return [...byName.values()];
 }
@@ -726,7 +753,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
     const name = String(shown?.title || '').trim();
     placed.push(plan
       ? { ...plan, name: name || plan.name, color: shown?.color || plan.color, tabIds }
-      : { name, color: shown?.color || 'grey', tabIds, kind: 'folder', nameSource: 'user' });
+      : { name, color: shown?.color || 'grey', colorExplicit: Boolean(shown?.color), tabIds, kind: 'folder', nameSource: 'user' });
   }
   return { groups: placed, created, attached, review: reviewed, unplaced };
 }
@@ -1069,7 +1096,7 @@ export async function applyPlanOffer(windowId, settings = null) {
 
   let groups = offer.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
   const before = groups;
-  const renamed = await LearningCache.applyGroupPreferences(before, groupable);
+  const renamed = markPreferenceColors(before, await LearningCache.applyGroupPreferences(before, groupable));
   groups = mergeGroupsByName(renamed.map((group, index) => (
     group.name !== before[index]?.name ? { ...group, nameSource: 'user' } : group
   )));
@@ -1321,7 +1348,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
 
     let explicitGroups = [];
     if (!isIncognitoWindow) {
-      finalGroups = await LearningCache.applyGroupPreferences(finalGroups, groupableTabs);
+      finalGroups = markPreferenceColors(finalGroups, await LearningCache.applyGroupPreferences(finalGroups, groupableTabs));
       ({ matchedGroups: explicitGroups } = await LearningCache.classifyExplicit(groupableTabs));
       finalGroups = mergeExplicitGroups(finalGroups, explicitGroups);
     }
@@ -1477,7 +1504,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     // C10: exact-cohort renames, then the ceiling as a safety net on every source.
     if (!isIncognitoWindow) {
       const before = finalGroups;
-      const renamed = await LearningCache.applyGroupPreferences(before, groupableTabs);
+      const renamed = markPreferenceColors(before, await LearningCache.applyGroupPreferences(before, groupableTabs));
       finalGroups = renamed.map((group, index) => (
         group.name !== before[index]?.name ? { ...group, nameSource: 'user' } : group
       ));
@@ -1778,7 +1805,9 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
     if (!assignedColor || !CHROME_GROUP_COLORS.includes(assignedColor)) {
       assignedColor = CHROME_GROUP_COLORS[i % CHROME_GROUP_COLORS.length];
     }
-    if (i > 0 && assignedColor === lastAssignedColor) {
+    // Rotation applies to automatic colours only; a deliberate colour is kept
+    // even beside an identical neighbour.
+    if (i > 0 && assignedColor === lastAssignedColor && !hasExplicitColor(grp)) {
       const nextColorIdx = (CHROME_GROUP_COLORS.indexOf(assignedColor) + 1) % CHROME_GROUP_COLORS.length;
       assignedColor = CHROME_GROUP_COLORS[nextColorIdx];
     }

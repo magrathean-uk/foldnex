@@ -683,7 +683,7 @@ export function transferNames(groups, memory, { tabsById = null, tokensById = nu
     if (!name) return false;
     group.name = name;
     group.nameSource = source;
-    if (source === 'memory-user' && CHROME_COLORS.has(record.c)) group.color = record.c;
+    if (source === 'memory-user' && CHROME_COLORS.has(record.c)) { group.color = record.c; group.colorExplicit = true; }
     named.add(group);
     used.add(record);
     return true;
