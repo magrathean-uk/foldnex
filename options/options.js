@@ -428,6 +428,8 @@ let runHistoryCleared = false;
 const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
 let providerUsageCalls = null;
 let rulesLoaded = false;
+/** Register state for each stored rule, from the matcher itself (LearningCache.describeRules). */
+let ruleStates = new Map();
 
 function formatRunDate(timestamp) {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
@@ -462,12 +464,11 @@ function renderFigures() {
   setFigure('figBehaviourLastRun', runDate);
 
   const ruleCount = rulesLoaded ? cachedRules.length : null;
-  const matchTotal = rulesLoaded
-    ? cachedRules.reduce((total, rule) => total + Math.max(0, Number(rule.matchCount ?? 1) || 0), 0) : null;
+  const activeCount = rulesLoaded ? [...ruleStates.values()].filter(state => state.active).length : null;
   setFigure('figRulesSaved', ruleCount === null ? 'Unavailable' : ruleCount.toLocaleString(), 'figRulesSavedUnit',
     ruleCount === null ? '' : ruleCount === 1 ? 'rule' : 'rules');
-  setFigure('figRulesMatches', matchTotal === null ? 'Unavailable' : matchTotal.toLocaleString(), 'figRulesMatchesUnit',
-    matchTotal === null ? '' : matchTotal === 1 ? 'match' : 'matches');
+  setFigure('figRulesActive', activeCount === null ? 'Unavailable' : activeCount.toLocaleString(), 'figRulesActiveUnit',
+    activeCount === null ? '' : activeCount === 1 ? 'rule' : 'rules');
 
   const strategy = Array.from(groupingStrategyInputs).find(input => input.checked)?.value;
   setFigure('figStrategy', strategy === 'site' ? 'By site' : strategy === 'task' ? 'By task' : 'Unavailable');
@@ -1497,9 +1498,23 @@ btnTestCompatible.addEventListener('click', async () => {
  */
 async function loadLearnedRules() {
   cachedRules = await LearningCache.getRules();
+  const states = LearningCache.describeRules(cachedRules);
+  ruleStates = new Map(cachedRules.map((rule, i) => [rule, states[i]]));
   rulesLoaded = true;
+  // A rule removed elsewhere cannot stay open for editing.
+  if (editingPattern !== null && !cachedRules.some(rule => rule.pattern === editingPattern)) resetRuleForm();
   filterRules();
   renderFigures();
+}
+
+/** One short line for a row: why it is inactive, or how it overlaps another rule. */
+function ruleStateDetail(state) {
+  if (!state.active) return state.detail || '';
+  if (state.shadowedBy) return `Overlaps “${state.shadowedBy}”, which is longer and wins where both match.`;
+  if (state.overlaps?.length) {
+    return `Overlaps ${plural(state.overlaps.length, 'other rule')}; the longer pattern wins where both match.`;
+  }
+  return '';
 }
 
 /**
@@ -1541,21 +1556,31 @@ function renderRules(rules) {
     group.append(colorMark, groupName, colorName);
     tdCategory.appendChild(group);
 
-    // Confidence
-    const tdConf = document.createElement('td');
-    tdConf.className = 'num';
-    tdConf.setAttribute('data-label', 'Confidence');
-    tdConf.textContent = `${Math.round((rule.confidence ?? 0.8) * 100)}%`;
+    // Status: what the matcher will actually do with this record
+    const state = ruleStates.get(rule) || { active: false, detail: '' };
+    const tdStatus = document.createElement('td');
+    tdStatus.className = 'rule-status';
+    tdStatus.setAttribute('data-label', 'Status');
+    tdStatus.dataset.state = state.active ? 'active' : 'inactive';
+    const word = document.createElement('span');
+    word.textContent = state.active ? 'Active' : 'Inactive';
+    tdStatus.appendChild(word);
+    const detail = ruleStateDetail(state);
+    if (detail) {
+      const note = document.createElement('small');
+      note.textContent = detail;
+      tdStatus.appendChild(note);
+    }
 
-    // Matches
-    const tdMatches = document.createElement('td');
-    tdMatches.className = 'num';
-    tdMatches.setAttribute('data-label', 'Matches');
-    tdMatches.textContent = String(rule.matchCount ?? 1);
-
-    // Action
+    // Actions
     const tdAction = document.createElement('td');
     tdAction.className = 'num rule-action';
+    const btnEdit = document.createElement('button');
+    btnEdit.type = 'button';
+    btnEdit.className = 'lnk lnk-quiet';
+    btnEdit.textContent = 'Edit';
+    btnEdit.setAttribute('aria-label', `Edit rule for ${String(rule.pattern ?? '')}`);
+    btnEdit.addEventListener('click', () => startRuleEdit(rule));
     const btnDelete = document.createElement('button');
     btnDelete.type = 'button';
     btnDelete.className = 'lnk lnk-quiet';
@@ -1567,12 +1592,11 @@ function renderRules(rules) {
       showToast(`Deleted rule for ${rule.pattern}`);
       await loadLearnedRules();
     });
-    tdAction.appendChild(btnDelete);
+    tdAction.append(btnEdit, btnDelete);
 
     tr.appendChild(tdPattern);
     tr.appendChild(tdCategory);
-    tr.appendChild(tdConf);
-    tr.appendChild(tdMatches);
+    tr.appendChild(tdStatus);
     tr.appendChild(tdAction);
 
     rulesTableBody.appendChild(tr);
@@ -1609,22 +1633,104 @@ btnClearRulesSearch.addEventListener('click', () => {
 });
 
 /**
- * Add Manual Rule with strict validation & ReDoS defense
+ * Add or edit a rule. One form serves both: Edit pre-fills it, Save changes
+ * replaces that record, Cancel leaves every rule and the filter alone.
  */
-btnAddRule.addEventListener('click', async () => {
+const addRuleTitle = document.getElementById('addRuleTitle');
+const btnCancelRuleEdit = document.getElementById('btnCancelRuleEdit');
+const ruleReplace = document.getElementById('ruleReplace');
+const ruleReplaceText = document.getElementById('ruleReplaceText');
+const newRulePatternStatus = document.getElementById('newRulePatternStatus');
+const newRuleCategoryStatus = document.getElementById('newRuleCategoryStatus');
+const MAX_CATEGORY = LearningCache.MAX_RULE_CATEGORY_LENGTH ?? 40;
+/** The stored pattern being edited, or null when the form adds a rule. */
+let editingPattern = null;
+
+function hideReplacePrompt() {
+  ruleReplace?.classList.add('hidden');
+  if (ruleReplaceText) ruleReplaceText.textContent = '';
+}
+
+/** Show, before saving, whether the pattern can match and whether the name will be shortened. */
+function renderRuleFormHints() {
+  const typed = newRulePattern.value.trim();
+  if (!typed) {
+    newRulePatternStatus.textContent = '';
+  } else {
+    const checked = LearningCache.normaliseRule({ pattern: typed, category: 'x', color: 'blue' });
+    if (!checked.rule) newRulePatternStatus.textContent = checked.error;
+    else {
+      const assessed = LearningCache.assessPattern(checked.rule.pattern);
+      newRulePatternStatus.textContent = assessed.ok
+        ? `Saved as “${checked.rule.pattern}”. Foldnex can match this pattern.` : assessed.message;
+    }
+  }
+  const name = newRuleCategory.value.trim();
+  newRuleCategoryStatus.textContent = name.length > MAX_CATEGORY
+    ? `${name.length} characters. Only the first ${MAX_CATEGORY} are kept: “${name.slice(0, MAX_CATEGORY).trim()}”.` : '';
+}
+
+function resetRuleForm() {
+  editingPattern = null;
+  newRulePattern.value = '';
+  newRuleCategory.value = '';
+  newRuleColor.value = 'blue';
+  renderNewRuleColor();
+  addRuleTitle.textContent = 'Add a rule';
+  btnAddRule.textContent = 'Add rule';
+  btnCancelRuleEdit.classList.add('hidden');
+  hideReplacePrompt();
+  renderRuleFormHints();
+}
+
+function startRuleEdit(rule) {
+  clearRulesNotice();
+  hideReplacePrompt();
+  editingPattern = rule.pattern;
+  newRulePattern.value = rule.pattern;
+  newRuleCategory.value = rule.category;
+  newRuleColor.value = rule.color || 'blue';
+  renderNewRuleColor();
+  addRuleTitle.textContent = 'Edit a rule';
+  btnAddRule.textContent = 'Save changes';
+  btnCancelRuleEdit.classList.remove('hidden');
+  renderRuleFormHints();
+  newRulePattern.focus();
+  newRulePattern.scrollIntoView?.({ block: 'center' });
+}
+
+async function saveRuleForm(confirmedReplace = false) {
   const rawPattern = newRulePattern.value.trim();
   const rawCategory = newRuleCategory.value.trim();
   const color = newRuleColor.value;
+  const editing = editingPattern;
 
   clearRulesNotice();
+  hideReplacePrompt();
   const checked = LearningCache.normaliseRule({ pattern: rawPattern, category: rawCategory, color });
   if (!checked.rule) {
     showToast(checked.error, 'error');
     return;
   }
   const { pattern } = checked.rule;
+  const assessed = LearningCache.assessPattern(pattern);
+  if (!assessed.ok) {
+    showRulesNotice(`Rule not saved. ${assessed.message}`, 'error');
+    return;
+  }
 
-  const result = await LearningCache.applyRules([{ pattern: rawPattern, category: rawCategory, color }]);
+  // A different record with the same normalised pattern is only replaced on request.
+  const stored = await LearningCache.getRules();
+  const clash = stored.find(rule => rule.pattern.toLowerCase() === pattern
+    && rule.pattern.toLowerCase() !== editing?.toLowerCase());
+  if (clash && !confirmedReplace) {
+    ruleReplaceText.textContent = `A rule for “${clash.pattern}” already sends tabs to “${clash.category}”. Replace it with “${checked.rule.category}”?`;
+    ruleReplace.classList.remove('hidden');
+    return;
+  }
+
+  const result = await LearningCache.applyRules([{ pattern: rawPattern, category: rawCategory, color }],
+    editing === null ? {} : { replacePattern: editing });
   if (result.stale) {
     showToast('Rules were cleared while saving, so nothing was saved.', 'error');
     return;
@@ -1636,11 +1742,20 @@ btnAddRule.addEventListener('click', async () => {
   }
   // Rules apply as locked groups at plan time, so labels stay valid.
   await ExactResultCache.clear();
-  newRulePattern.value = '';
-  newRuleCategory.value = '';
-  showToast(`Rule saved for "${pattern}"!`, 'success');
+  resetRuleForm();
+  showToast(editing !== null ? `Rule for "${pattern}" updated.` : clash ? `Rule for "${pattern}" replaced.` : `Rule saved for "${pattern}"!`, 'success');
   await loadLearnedRules();
+}
+
+btnAddRule.addEventListener('click', () => saveRuleForm(false));
+document.getElementById('btnConfirmReplace')?.addEventListener('click', () => saveRuleForm(true));
+document.getElementById('btnKeepExisting')?.addEventListener('click', hideReplacePrompt);
+btnCancelRuleEdit.addEventListener('click', () => {
+  resetRuleForm();
+  newRulePattern.focus();
 });
+newRulePattern.addEventListener('input', () => { hideReplacePrompt(); renderRuleFormHints(); });
+newRuleCategory.addEventListener('input', () => { hideReplacePrompt(); renderRuleFormHints(); });
 
 // Clear All Rules
 btnClearRules.addEventListener('click', async () => {

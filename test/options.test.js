@@ -159,7 +159,7 @@ async function openOptions({
       if (catalogError) throw new Error(catalogError);
       return models;
     },
-    LearningCache: realRules ? RealLearningCache : { getRules: async () => rules, STORAGE_KEY: 'rules' },
+    LearningCache: realRules ? RealLearningCache : Object.create(RealLearningCache, { getRules: { value: async () => rules } }),
     ExactResultCache: realRules ? ExactResultCache : { clear: async () => {} },
     chrome: {
       storage: { sync: syncArea, local: makeArea(local, 'local'), onChanged: { addListener: listener => storageListeners.push(listener) } },
@@ -1154,7 +1154,7 @@ test('the engine register shows a status word per engine and the bands show figu
     storedLocal: { openaiApiKey: 'synthetic-key' },
     usage: { calls: 3 },
     run: { source: 'offline', strategy: 'site', timestamp: Date.UTC(2026, 10, 14, 12) },
-    rules: [{ pattern: 'example.com', category: 'Work', color: 'blue', matchCount: 4 }, { pattern: 'news.example', category: 'News', color: 'red', matchCount: 2 }]
+    rules: [{ pattern: 'example.com', category: 'Work', color: 'blue', source: 'manual_rule', matchCount: 4 }, { pattern: 'news.example', category: 'News', color: 'red', source: 'manual_rule', confidence: 0.3, matchCount: 2 }]
   });
   const statusOf = provider => {
     const row = options.byId('providerList').descendants()
@@ -1172,7 +1172,7 @@ test('the engine register shows a status word per engine and the bands show figu
   assert.equal(options.byId('figRequests').textContent, '3');
   assert.equal(options.byId('figEngineLastRun').textContent, '14 Nov 2026');
   assert.equal(options.byId('figRulesSaved').textContent, '2');
-  assert.equal(options.byId('figRulesMatches').textContent, '6');
+  assert.equal(options.byId('figRulesActive').textContent, '1', 'the imported record below the threshold is not active');
   assert.equal(options.byId('figStrategy').textContent, 'By site');
   assert.equal(options.byId('figToolbar').textContent, 'On');
   assert.equal(options.byId('figAutoGroup').textContent, 'Off');
@@ -1274,9 +1274,11 @@ test('manual add at capacity replaces an existing pattern but refuses a new one 
   options.byId('newRulePattern').value = 'WWW.site4.example/*';
   options.byId('newRuleCategory').value = 'Changed';
   await options.byId('btnAddRule').fire('click');
+  assert.equal(options.local[RULES_KEY][4].category, 'Group 4', 'a normalised duplicate is not replaced silently');
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), false);
+  await options.byId('btnConfirmReplace').fire('click');
   assert.equal(options.local[RULES_KEY].length, 300);
   assert.equal(options.local[RULES_KEY][4].category, 'Changed');
-  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true, 'next action clears the notice');
 });
 
 test('filtering and export agree with the saved count', async () => {
@@ -1520,4 +1522,179 @@ test('model memory shows only for Ollama on this device', async () => {
   assert.equal(remote.byId('onDeviceSettings').classList.contains('hidden'), true);
   await local.selectProvider('xai');
   assert.equal(local.byId('onDeviceSettings').classList.contains('hidden'), true);
+});
+
+
+// ---- Rule register: state, editing and form checks (#9) ----
+
+const rowsOf = options => options.byId('rulesTableBody').children;
+const cellText = (row, index) => {
+  const walk = node => (node._text || '') + node.children.map(walk).join(' ');
+  return walk(row.children[index]);
+};
+const fill = (options, pattern, category = 'Docs', color = 'blue') => {
+  options.byId('newRulePattern').value = pattern;
+  options.byId('newRuleCategory').value = category;
+  options.byId('newRuleColor').value = color;
+};
+const buttonIn = (row, label) => row.descendants().find(node => node.tagName === 'BUTTON' && node.textContent === label);
+
+test('a new rule shows its state, not invented usage, and the table has no count columns', async () => {
+  const options = await openOptions({ realRules: [] });
+  fill(options, 'https://www.Docs.example/guide/*', 'Docs');
+  await options.byId('btnAddRule').fire('click');
+  assert.equal(rowsOf(options).length, 1);
+  assert.match(cellText(rowsOf(options)[0], 2), /Active/);
+  assert.doesNotMatch(rowsOf(options)[0].descendants().map(n => n._text).join(' '), /100%|^1$/);
+  assert.equal(options.byId('rulesTable').descendants().filter(n => n.tagName === 'TH').length, 4);
+  assert.doesNotMatch(OPTIONS_HTML, /Confidence<\/th>|>Matches<\/th>/);
+  assert.equal(options.byId('figRulesActive').textContent, '1');
+});
+
+test('the register separates active, below-threshold, host-wildcard and overlapping records', async () => {
+  const options = await openOptions({ realRules: [
+    savedRule(1, { pattern: 'docs.example/*' }),
+    savedRule(2, { pattern: 'docs.example/guide/*' }),
+    savedRule(3, { pattern: 'low.example/*', confidence: 0.4 }),
+    savedRule(4, { pattern: '*.wild.example/*' }),
+    savedRule(5, { pattern: 'seen.example/*', source: 'observed' })
+  ] });
+  const text = [...rowsOf(options)].map(row => cellText(row, 2));
+  assert.match(text[0], /Active.*Overlaps 1 other rule/);
+  assert.match(text[1], /Active.*Overlaps “docs\.example\/\*”|Active.*Overlaps/);
+  assert.match(text[2], /Inactive.*40% is below the 60%/);
+  assert.match(text[3], /Inactive.*Wildcards work in the path only/);
+  assert.match(text[4], /Inactive.*Only rules you add or import/);
+  assert.equal(options.byId('figRulesActive').textContent, '2');
+  assert.equal(options.byId('figRulesSaved').textContent, '5');
+});
+
+test('the form refuses a host wildcard and explains it live', async () => {
+  const options = await openOptions({ realRules: [] });
+  fill(options, '*.example.com/*');
+  await options.byId('newRulePattern').fire('input');
+  assert.match(options.byId('newRulePatternStatus').textContent, /Wildcards work in the path only/);
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], []);
+  assert.match(noticeText(options), /Rule not saved\. Wildcards work in the path only/);
+  fill(options, 'example.com:8080/*');
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], []);
+  fill(options, 'example.com/docs/');
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], [], 'a trailing slash can never match');
+  fill(options, 'example.com/docs/*');
+  await options.byId('newRulePattern').fire('input');
+  assert.match(options.byId('newRulePatternStatus').textContent, /Foldnex can match this pattern/);
+});
+
+test('a duplicate needs an explicit replacement choice, and keeping the existing rule changes nothing', async () => {
+  const before = [savedRule(1, { pattern: 'a.example/*', category: 'Old' }), savedRule(2)];
+  const options = await openOptions({ realRules: structuredClone(before) });
+  fill(options, 'HTTPS://A.example/*', 'New');
+  await options.byId('btnAddRule').fire('click');
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Old”/);
+  await options.byId('btnKeepExisting').fire('click');
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), true);
+  assert.deepEqual(options.local[RULES_KEY], before);
+  await options.byId('btnAddRule').fire('click');
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 2);
+  assert.equal(options.local[RULES_KEY][0].category, 'New');
+  assert.deepEqual(options.local[RULES_KEY][1], before[1]);
+});
+
+test('Edit pre-fills the form, Save changes keeps other rules and the filter, Cancel changes nothing', async () => {
+  const before = savedRules(4);
+  const options = await openOptions({ realRules: structuredClone(before) });
+  options.byId('searchRulesInput').value = 'site';
+  await options.byId('searchRulesInput').fire('input');
+  await buttonIn(rowsOf(options)[1], 'Edit').fire('click');
+  assert.equal(options.byId('newRulePattern').value, 'site1.example/*');
+  assert.equal(options.byId('newRuleCategory').value, 'Group 1');
+  assert.equal(options.byId('btnAddRule').textContent, 'Save changes');
+  assert.equal(options.byId('btnCancelRuleEdit').classList.contains('hidden'), false);
+
+  await options.byId('btnCancelRuleEdit').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], before);
+  assert.equal(options.byId('btnAddRule').textContent, 'Add rule');
+  assert.equal(options.byId('newRulePattern').value, '');
+  assert.equal(options.byId('searchRulesInput').value, 'site');
+
+  await buttonIn(rowsOf(options)[1], 'Edit').fire('click');
+  options.byId('newRuleCategory').value = 'Renamed';
+  await options.byId('btnAddRule').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 4);
+  assert.equal(options.local[RULES_KEY][1].category, 'Renamed');
+  for (const i of [0, 2, 3]) assert.deepEqual(options.local[RULES_KEY][i], before[i]);
+  assert.equal(options.byId('searchRulesInput').value, 'site');
+  assert.equal(rowsOf(options).length, 4);
+});
+
+test('editing a pattern replaces the old record, even at capacity, and onto an existing pattern only on request', async () => {
+  const options = await openOptions({ realRules: savedRules(300) });
+  await buttonIn(rowsOf(options)[2], 'Edit').fire('click');
+  options.byId('newRulePattern').value = 'moved.example/*';
+  await options.byId('btnAddRule').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 300);
+  assert.ok(options.local[RULES_KEY].some(r => r.pattern === 'moved.example/*'));
+  assert.ok(!options.local[RULES_KEY].some(r => r.pattern === 'site2.example/*'));
+
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRulePattern').value = 'site7.example/*';
+  await options.byId('btnAddRule').fire('click');
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), false);
+  assert.equal(options.local[RULES_KEY].length, 300);
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 299, 'the old record and the replaced one become one');
+  assert.ok(!options.local[RULES_KEY].some(r => r.pattern === 'site0.example/*'));
+});
+
+test('filtering finds patterns and group names, and removal leaves an accurate register', async () => {
+  const options = await openOptions({ realRules: [
+    savedRule(1, { pattern: 'alpha.example/*', category: 'Reading' }),
+    savedRule(2, { pattern: 'alpha.example/news/*', category: 'News' }),
+    savedRule(3, { pattern: 'beta.example/*', category: 'Alpha tools' })
+  ] });
+  const search = options.byId('searchRulesInput');
+  search.value = 'alpha';
+  await search.fire('input');
+  assert.equal(rowsOf(options).length, 3, 'two patterns and one group name');
+  search.value = 'reading';
+  await search.fire('input');
+  assert.equal(rowsOf(options).length, 1);
+  search.value = 'zzz';
+  await search.fire('input');
+  assert.equal(options.byId('noRuleMatches').classList.contains('hidden'), false);
+  assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), true);
+
+  search.value = '';
+  await search.fire('input');
+  assert.match(cellText(rowsOf(options)[0], 2), /Overlaps/);
+  await buttonIn(rowsOf(options)[1], 'Remove').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 2);
+  assert.equal(rowsOf(options).length, 2);
+  assert.doesNotMatch(cellText(rowsOf(options)[0], 2), /Overlaps/, 'the overlap note goes with the removed rule');
+  assert.equal(options.byId('figRulesSaved').textContent, '2');
+  for (const row of [...rowsOf(options)]) await buttonIn(row, 'Remove').fire('click');
+  assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), false);
+  assert.equal(options.byId('noRuleMatches').classList.contains('hidden'), true);
+});
+
+test('removing the rule being edited closes the edit, and the group name limit shows before shortening', async () => {
+  const options = await openOptions({ realRules: savedRules(2) });
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  await buttonIn(rowsOf(options)[0], 'Remove').fire('click');
+  assert.equal(options.byId('btnAddRule').textContent, 'Add rule');
+  assert.equal(options.byId('newRulePattern').value, '');
+
+  options.byId('newRuleCategory').value = 'A'.repeat(45);
+  await options.byId('newRuleCategory').fire('input');
+  assert.match(options.byId('newRuleCategoryStatus').textContent, /45 characters\. Only the first 40 are kept/);
+  assert.match(OPTIONS_HTML, /Names keep up to 40 characters/);
+});
+
+test('rule guidance says only active rules keep tabs out of provider requests', () => {
+  assert.match(OPTIONS_HTML, /matched by an active rule[^<]*left out of provider requests/);
+  assert.doesNotMatch(OPTIONS_HTML, /Never sent\.<\/b> Tabs a rule matches/);
 });

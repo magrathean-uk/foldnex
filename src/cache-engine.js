@@ -48,6 +48,10 @@ const PLAN_OFFER_VERSION = 1;
 const CHROME_COLORS = new Set(['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']);
 const CATEGORY_KEY_SET = new Set(CATEGORY_KEYS);
 export const MAX_RULE_PATTERN_LENGTH = 200;
+/** Records below this confidence are left out of the matching index. */
+export const RULE_MATCH_THRESHOLD = 0.6;
+/** Longest group name a rule keeps; normaliseRule shortens anything longer. */
+export const MAX_RULE_CATEGORY_LENGTH = 40;
 
 /**
  * Read-modify-write caches share one chain in each extension context to stop
@@ -405,7 +409,7 @@ export class LearningCache {
     const domainMap = new Map();
     for (const rule of Array.isArray(rules) ? rules : []) {
       if (!isValidRule(rule)) continue;
-      if ((rule.confidence ?? 1.0) < 0.6) continue;
+      if ((rule.confidence ?? 1.0) < RULE_MATCH_THRESHOLD) continue;
       const pattern = rule.pattern.trim().replace(/\*+/g, '*');
       const host = pattern.split('/')[0].toLowerCase();
       if (!domainMap.has(host)) {
@@ -594,10 +598,106 @@ export class LearningCache {
       return { error: `Pattern must be between 3 and ${MAX_RULE_PATTERN_LENGTH} characters.` };
     }
     if (!safeGlobToRegExp(pattern)) return { error: 'Invalid pattern syntax. Please check wildcards.' };
-    const category = input.category.trim().slice(0, 40);
+    const category = input.category.trim().slice(0, MAX_RULE_CATEGORY_LENGTH);
     const color = typeof input.color === 'string' && CHROME_COLORS.has(input.color.toLowerCase())
       ? input.color.toLowerCase() : 'blue';
     return { rule: { pattern, category, color } };
+  }
+
+  /**
+   * Whether a pattern can ever reach the matcher, judged by the matcher's own
+   * rules: an exact, lower-case host as Chrome writes it (no scheme, "www.",
+   * port or wildcard) is indexed, and the path is tested against the sanitised
+   * address (trailing slashes, fragments and most query values are removed
+   * first). Returns { ok: true } or { ok: false, code, message }.
+   */
+  static assessPattern(pattern) {
+    if (!safeGlobToRegExp(pattern)) {
+      return { ok: false, code: 'invalid', message: 'This is not a usable pattern. Check the length, spaces and wildcards.' };
+    }
+    const collapsed = pattern.trim().replace(/\*+/g, '*');
+    const host = collapsed.split('/')[0].toLowerCase();
+    if (!host) {
+      return { ok: false, code: 'host', message: 'Start with the host, for example "example.com/*".' };
+    }
+    if (host.includes('*')) {
+      return { ok: false, code: 'host-wildcard',
+        message: 'Wildcards work in the path only. Write the exact host, for example "example.com/*"; "*.example.com" never matches.' };
+    }
+    let canonical = '';
+    try { canonical = new URL(`https://${host}/`).hostname.replace(/^www\./, ''); } catch { /* handled below */ }
+    if (canonical !== host) {
+      return { ok: false, code: 'host-form',
+        message: 'The host must be written as the address bar shows it, without a scheme, "www.", port or path-like characters'
+          + (canonical && !canonical.includes('*') ? `; try "${canonical}".` : '.') };
+    }
+    const index = this.buildDomainIndex([{ pattern: collapsed, category: 'probe', confidence: 1 }]);
+    if (!this.matchUrl(this.sampleUrl(collapsed), index)) {
+      return { ok: false, code: 'path',
+        message: 'No address can match this path. Foldnex drops trailing slashes, fragments and most query values before matching.' };
+    }
+    return { ok: true };
+  }
+
+  /** A typical address a pattern is meant to match, with each * standing for one letter. */
+  static sampleUrl(pattern) {
+    return `https://${String(pattern).trim().replace(/\*+/g, 'a')}`;
+  }
+
+  /**
+   * The register's state for every stored record, from the real index rules:
+   * { active, code, detail, shadowedBy, overlaps }. Only manual or imported
+   * rules at or above the threshold ever reach grouping (classifyExplicit).
+   * Overlaps are decided by matchUrl itself, so the longer pattern wins here
+   * exactly as it does for a tab.
+   */
+  static describeRules(rules) {
+    const list = Array.isArray(rules) ? rules : [];
+    const states = list.map(rule => {
+      if (!isValidRule(rule)) {
+        return { active: false, code: 'invalid', detail: 'Not a valid rule, so it is never matched.' };
+      }
+      const assessed = this.assessPattern(rule.pattern);
+      if (!assessed.ok) return { active: false, code: assessed.code, detail: assessed.message };
+      const confidence = rule.confidence ?? 1.0;
+      if (confidence < RULE_MATCH_THRESHOLD) {
+        return { active: false, code: 'threshold',
+          detail: `Confidence ${Math.round(confidence * 100)}% is below the ${Math.round(RULE_MATCH_THRESHOLD * 100)}% needed to match.` };
+      }
+      if (rule.source !== 'manual_rule') {
+        return { active: false, code: 'observed', detail: 'Observed from earlier grouping. Only rules you add or import lock groups.' };
+      }
+      return { active: true, code: 'active', detail: '', shadowedBy: null, overlaps: [] };
+    });
+
+    const activeIndexes = states.flatMap((state, i) => (state.active ? [i] : []));
+    const index = this.buildDomainIndex(activeIndexes.map(i => list[i]));
+    const hostOf = i => list[i].pattern.trim().replace(/\*+/g, '*').split('/')[0].toLowerCase();
+    const byHost = new Map();
+    for (const i of activeIndexes) {
+      if (!byHost.has(hostOf(i))) byHost.set(hostOf(i), []);
+      byHost.get(hostOf(i)).push(i);
+    }
+    const key = i => foldRuleCase(list[i].pattern.trim().replace(/\*+/g, '*'));
+    for (const group of byHost.values()) {
+      if (group.length < 2) continue;
+      for (const i of group) {
+        const own = this.buildDomainIndex([list[i]]);
+        const winner = this.matchUrl(this.sampleUrl(list[i].pattern), index);
+        const state = states[i];
+        if (winner && foldRuleCase(winner.pattern.trim().replace(/\*+/g, '*')) !== key(i)) {
+          state.shadowedBy = winner.pattern;
+        }
+        for (const j of group) {
+          if (j === i || key(j) === key(i)) continue;
+          const other = this.buildDomainIndex([list[j]]);
+          if (this.matchUrl(this.sampleUrl(list[j].pattern), own) || this.matchUrl(this.sampleUrl(list[i].pattern), other)) {
+            state.overlaps.push(list[j].pattern);
+          }
+        }
+      }
+    }
+    return states;
   }
 
   /**
@@ -632,6 +732,10 @@ export class LearningCache {
       const seen = new Set();
       const now = Date.now();
       let changed = false;
+      // An edit that renames the pattern swaps one record for another, so the
+      // old record's slot counts as free for the capacity check.
+      const replaceKey = typeof options.replacePattern === 'string' ? options.replacePattern.toLowerCase() : null;
+      const replaced = replaceKey !== null && indexByKey.has(replaceKey) ? next[indexByKey.get(replaceKey)] : null;
 
       for (const entry of list) {
         const { rule } = this.normaliseRule(entry);
@@ -641,7 +745,7 @@ export class LearningCache {
 
         const index = indexByKey.get(rule.pattern);
         const previous = index === undefined ? null : next[index];
-        if (previous === null && next.length >= this.MAX_RULES) { result.unprocessed++; continue; }
+        if (previous === null && next.length - (replaced ? 1 : 0) >= this.MAX_RULES) { result.unprocessed++; continue; }
 
         const confidence = typeof entry.confidence === 'number' && entry.confidence >= 0 && entry.confidence <= 1
           ? entry.confidence : 1.0;
@@ -671,8 +775,12 @@ export class LearningCache {
         changed = true;
       }
 
-      result.total = next.length;
-      if (changed && !await setUnlessReset(epoch, { [this.STORAGE_KEY]: next })) {
+      let written = next;
+      if (replaced && (result.added || result.updated) && !seen.has(replaceKey)) {
+        written = next.filter(rule => rule !== replaced);
+      }
+      result.total = written.length;
+      if (changed && !await setUnlessReset(epoch, { [this.STORAGE_KEY]: written })) {
         result.stale = true;
         result.total = stored.length;
       }
