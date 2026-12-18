@@ -30,6 +30,7 @@ FILES=(
   src/grouper.js
   src/label-vocabulary.js
   src/local-engine.js
+  src/operation-state.js
   src/planner.js
   src/provider-usage.js
   src/run-quality.js

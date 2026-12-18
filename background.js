@@ -6,6 +6,7 @@
 import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
 import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore } from './src/cache-engine.js';
 import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
+import { createOperationTracker } from './src/operation-state.js';
 import { createBackgroundClassifier } from './src/background-classifier.js';
 import { loadSettings, saveEngineChoice } from './src/settings.js';
 import {
@@ -22,7 +23,17 @@ chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
 
 // Transient runtime locks & timers
 let activeBadgeTimer = null;
-let isGroupingActive = false;
+
+// The one operation in flight (also the shared lock) and each window's recent
+// outcome. Private windows are kept in memory only.
+const operations = createOperationTracker({
+  isPrivate: async windowId => {
+    const tabs = await chrome.tabs.query({ windowId });
+    return tabs.length > 0 ? tabs.some(tab => tab.incognito) : null;
+  },
+  onChange: () => tellPopup({ type: 'OPERATION_STATE_CHANGED' })
+});
+const BUSY_ERROR = 'Grouping already in progress';
 
 // Watches tab events for Auto-group's local attach. No engine labels or
 // prepares anything in the background.
@@ -127,11 +138,13 @@ function tellPopup(message) {
 
 /** Tell an open popup that a late plan is waiting for a window (it re-reads it through GET_PLAN_OFFER). */
 function announcePlanOffer(windowId) {
+  operations.lateSettled(windowId);
   tellPopup({ type: 'PLAN_OFFER_READY', windowId });
 }
 
 /** Tell an open popup that a late plan will not be offered after all. */
 function announcePlanFailed(windowId) {
+  operations.lateSettled(windowId);
   tellPopup({ type: 'PLAN_OFFER_FAILED', windowId });
 }
 
@@ -159,18 +172,23 @@ async function pauseAndSettleAttaches() {
  */
 async function triggerOneClickGrouping(windowId) {
   if (!Number.isInteger(windowId) || windowId < 0) throw new Error('No target window');
-  if (isGroupingActive) {
+  const operation = operations.begin('cleanup', windowId);
+  if (!operation) {
     console.warn('[Foldnex] Grouping already in progress. Ignoring duplicate trigger.');
-    return { success: false, error: 'Grouping already in progress' };
+    return { success: false, error: BUSY_ERROR };
   }
 
-  isGroupingActive = true;
   let result = null;
+  let threw = false;
   try {
     // Cancel any Auto-group attach in flight so it cannot move a tab mid-cleanup.
     await pauseAndSettleAttaches();
     setBadgeLoading();
-    result = await executeTabGrouping(windowId, null, { onPlanOffer: announcePlanOffer, onPlanFailed: announcePlanFailed });
+    result = await executeTabGrouping(windowId, null, {
+      onPlanOffer: announcePlanOffer,
+      onPlanFailed: announcePlanFailed,
+      onPhase: update => operation.phase(update)
+    });
     if (result.success) {
       setBadgeOutcome(result, result.groupsCreated);
     } else {
@@ -178,6 +196,7 @@ async function triggerOneClickGrouping(windowId) {
     }
     return result;
   } catch (err) {
+    threw = true;
     console.error('[Foldnex] Grouping failed:', err);
     setBadgeError();
 
@@ -187,7 +206,7 @@ async function triggerOneClickGrouping(windowId) {
     }
     throw err;
   } finally {
-    isGroupingActive = false;
+    operation.finish(result, { error: threw, lateReply: Boolean(result?.planPending) });
     backgroundClassifier.resume();
   }
 }
@@ -199,15 +218,21 @@ async function triggerOneClickGrouping(windowId) {
  */
 async function ungroupWindow(windowId) {
   if (!Number.isInteger(windowId) || windowId < 0) throw new Error('No target window');
-  if (isGroupingActive) throw new Error('Grouping already in progress');
-  isGroupingActive = true;
+  const operation = operations.begin('ungroup', windowId);
+  if (!operation) throw new Error(BUSY_ERROR);
+  let result = null;
+  let threw = false;
   try {
+    operation.phase({ phase: 'ungrouping' });
     await pauseAndSettleAttaches();
-    const result = await ungroupAllTabs(windowId);
+    result = await ungroupAllTabs(windowId);
     await backgroundClassifier.noteWindowUngrouped(windowId);
     return result;
+  } catch (err) {
+    threw = true;
+    throw err;
   } finally {
-    isGroupingActive = false;
+    operation.finish(result, { error: threw });
     backgroundClassifier.resume();
   }
 }
@@ -324,6 +349,7 @@ chrome.tabGroups.onRemoved.addListener((group) => {
 chrome.windows.onRemoved.addListener((windowId) => {
   // A late plan for a closed window is dropped, never stored or announced.
   cancelPlanWork(windowId);
+  operations.forgetWindow(windowId);
   WindowPlanStore.remove(windowId).catch(err => {
     console.warn('[Foldnex] Failed to clear a closed window plan:', err);
   });
@@ -476,6 +502,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true; // Keep message channel open for async response
   }
 
+  if (message.type === 'getOperationState') {
+    (async () => {
+      try {
+        const windowId = Number.isInteger(message.windowId) ? message.windowId : null;
+        const state = await operations.snapshot(windowId, { incognito: typeof message.incognito === 'boolean' ? message.incognito : null });
+        sendResponse({ ok: true, state });
+      } catch (err) {
+        sendResponse({ ok: false, state: null });
+      }
+    })();
+    return true;
+  }
+
   if (message.type === 'GET_PLAN_OFFER') {
     (async () => {
       try {
@@ -494,22 +533,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ success: true, result: { success: false, reason: 'none' } });
         return;
       }
-      if (isGroupingActive) {
-        sendResponse({ success: false, error: 'Grouping already in progress' });
+      const operation = operations.begin('apply', message.windowId);
+      if (!operation) {
+        sendResponse({ success: false, error: BUSY_ERROR });
         return;
       }
-      isGroupingActive = true;
+      let result = null;
+      let threw = false;
       try {
+        operation.phase({ phase: 'applying' });
         await pauseAndSettleAttaches();
-        const result = await applyPlanOffer(message.windowId);
+        result = await applyPlanOffer(message.windowId);
         if (result.success) setBadgeSuccess(result.groupsCreated);
         else if (result.reason === 'failed') setBadgeOutcome({ outcome: result.groupsCreated > 0 ? 'partial' : 'failed' }, result.groupsCreated);
         sendResponse({ success: true, result });
       } catch (err) {
+        threw = true;
         setBadgeError();
         sendResponse({ success: false, error: err.message });
       } finally {
-        isGroupingActive = false;
+        operation.finish(result, { error: threw });
         backgroundClassifier.resume();
       }
     })();

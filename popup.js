@@ -116,6 +116,17 @@ let scanSlow = false;
 let windowFacts = null;
 let statusBusy = false;
 
+// What the worker says is running or just finished (getOperationState): the
+// source of truth for progress, whatever this popup was open for.
+let operationView = { active: null, other: null, recent: null, lateReply: false };
+let operationRevision = 0;
+// Set while the status box shows the "busy in another window" notice.
+let operationNotice = false;
+// Outcomes already shown, and when this popup last started an action itself.
+const shownOutcomes = new Set();
+let ownActionStartedAt = 0;
+let ownActionRunning = false;
+
 // The status word that leads the facts line for each kind of status.
 const STATUS_WORDS = { loading: 'Working', success: 'Done', warning: 'Notice', error: 'Failed' };
 const BUTTON_LABEL = 'Clean up and group';
@@ -124,7 +135,11 @@ const BUTTON_LABEL = 'Clean up and group';
  * Show a status in the facts line: a status word, then the message. While
  * something runs the activity meter shows and the button waits.
  */
-function showStatus(msg, type = 'loading', word = STATUS_WORDS[type]) {
+function showStatus(msg, type = 'loading', word = STATUS_WORDS[type], { fromOperation = false } = {}) {
+  // Active work in this window keeps the status: an incidental message (a
+  // setup change, a late-plan event, a stale timer) must not replace it.
+  if (!fromOperation && type !== 'loading' && operationView.active) return;
+  operationNotice = fromOperation && operationNotice;
   clearTimeout(statusHideTimer);
   statusBox.className = `status-box ${type}`;
   statusBox.classList.remove('hidden');
@@ -143,7 +158,12 @@ function showStatus(msg, type = 'loading', word = STATUS_WORDS[type]) {
 
 /** The action waits for a running status and for every fact the decision block states. */
 function syncActionEnabled() {
-  btnGroupTabs.disabled = statusBusy || Object.values(readiness).some(state => state !== 'ok');
+  // The worker runs one operation at a time, whatever the window: while it
+  // does, none of the three actions is offered, however this popup got here.
+  const working = statusBusy || Boolean(operationView.active || operationView.other);
+  btnGroupTabs.disabled = working || Object.values(readiness).some(state => state !== 'ok');
+  btnUngroup.disabled = working;
+  btnApplyPlan.disabled = working;
 }
 
 function setReady(part, state) {
@@ -159,7 +179,7 @@ function setButtonRunning(running) {
 
 function showPlanOffer(visible) {
   planOffer.classList.toggle('hidden', !visible);
-  btnApplyPlan.disabled = false;
+  syncActionEnabled();
 }
 
 /** Ask the background whether a verified late plan is waiting for this window; true when shown. */
@@ -200,6 +220,8 @@ function noteActiveTab(activeTab) {
 }
 
 function hideStatus() {
+  // A stale timer must not clear progress that is still running.
+  if (operationView.active) return;
   statusBox.classList.add('hidden');
   idleFacts.classList.remove('hidden');
   activityMeter.classList.add('hidden');
@@ -572,12 +594,8 @@ const LOCAL_BADGES = new Set(['Local', 'Local · no AI', 'Key missing', 'Access 
 
 /** What a running cleanup is doing, for the facts line. */
 function runningDetail() {
-  const provider = resolveProvider(loadedSettings?.provider);
-  const strategy = loadedSettings?.groupingStrategy === 'site' ? 'site' : 'task';
-  if (strategy === 'task' && provider !== 'offline' && !popupIncognito && !LOCAL_BADGES.has(engineBadge.textContent)) {
-    return `asking ${provider === 'gemini_api' ? 'Gemini' : PROVIDER_CATALOG[provider].name}`;
-  }
-  return 'sorting on this device';
+  // Nothing is said about a provider until the worker reports a dispatched request.
+  return 'checking this window';
 }
 
 /**
@@ -966,8 +984,164 @@ function upkeepLine(res) {
   return `${clauses.length > 0 ? clauses.join('; ') : 'Kept the groups'}; no request sent.`;
 }
 
+/** Why a configured engine's request was replaced by the local result, in plain words. */
+function fallbackSnippet(code) {
+  const snippets = {
+    quota: 'AI quota exceeded',
+    auth: 'API key missing or rejected',
+    timeout: 'AI timed out',
+    permission: 'access not allowed; allow it in Settings',
+    refusal: 'the provider declined this window',
+    max_tokens: 'the answer was cut off',
+    rejected: 'the provider rejected the request',
+    network: 'could not reach the provider'
+  };
+  return snippets[code] || 'AI unavailable';
+}
+
+const BUSY_ERROR = 'Grouping already in progress';
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** One line for work the worker reports as running. A provider is named only once a request was dispatched. */
+function describeActive(active) {
+  if (active.kind === 'apply') return { word: 'Applying', text: 'the late grouping' };
+  if (active.kind === 'ungroup') return { word: 'Ungrouping', text: 'this window' };
+  const word = 'Cleaning up';
+  switch (active.phase) {
+    case 'duplicates': return { word, text: 'removing duplicate tabs' };
+    case 'planning': return { word, text: 'planning groups on this device' };
+    case 'requesting': {
+      const config = PROVIDER_CATALOG[active.provider];
+      const name = active.provider === 'gemini_api' ? 'Gemini' : config?.name;
+      return { word, text: name ? `waiting for ${name} to answer` : 'waiting for the provider to answer' };
+    }
+    case 'placing': return {
+      word,
+      text: active.reuse === 'plan-upkeep' ? 'keeping the earlier groups and placing new tabs on this device'
+        : active.reuse ? 'reusing the earlier grouping for unchanged tabs; nothing is sent'
+          : 'placing groups'
+    };
+    default: return { word, text: 'checking this window' };
+  }
+}
+
+/** A short, content-free account of a finished operation, for a popup that was closed meanwhile. */
+function describeRecent(recent, lateReply) {
+  const summary = recent.summary || {};
+  const closed = Number(summary.duplicateTabsClosed) || 0;
+  const closedNote = closed > 0 ? ` Removed ${plural(closed, 'duplicate tab', 'duplicate tabs')}.` : '';
+  if (recent.outcome === 'interrupted') {
+    return {
+      type: 'warning',
+      text: `The last ${recent.kind === 'apply' ? 'apply' : recent.kind === 'ungroup' ? 'ungroup' : 'cleanup'} was interrupted when the extension restarted. It was not resumed; some tabs may already have changed. Run it again if needed.`
+    };
+  }
+  if (recent.kind === 'ungroup') {
+    if (recent.outcome === 'failed') return { type: 'error', text: 'Ungroup failed.' };
+    const count = Number(summary.ungroupedCount);
+    if (recent.outcome === 'partial') return { type: 'warning', text: `${plural(Number(summary.remainingGroups) || 0, 'group remains', 'groups remain')}. Try Ungroup again.` };
+    return { type: 'success', text: Number.isFinite(count) ? `Ungrouped ${plural(count, 'tab', 'tabs')}.` : 'Groups removed.' };
+  }
+  if (recent.kind === 'apply') {
+    if (recent.outcome === 'failed') return { type: 'error', text: 'Chrome refused the late grouping, so it was not applied.' };
+    if (recent.outcome === 'partial') return { type: 'warning', text: `Applied part of the late grouping: ${plural(Number(summary.groupsCreated) || 0, 'group', 'groups')}.` };
+    if (recent.outcome === 'unchanged') return { type: 'warning', text: 'The late grouping was not applied: the window had changed or nothing was waiting.' };
+    return { type: 'success', text: `Applied the late grouping: ${plural(Number(summary.groupsCreated) || 0, 'group', 'groups')}.` };
+  }
+  if (recent.outcome === 'failed') return { type: 'error', text: `The last cleanup failed.${closedNote}` };
+  const groups = Number(summary.groupsCreated) || 0;
+  if (recent.outcome === 'partial') {
+    return { type: 'warning', text: `${plural(groups, 'group', 'groups')} created; Chrome took only part of the grouping.${closedNote} Try again.` };
+  }
+  if (summary.planOffer) return { type: 'warning', text: `A late grouping for this window is waiting below.${closedNote}` };
+  if (lateReply) {
+    return { type: 'warning', text: `${groups > 0 ? `Created ${plural(groups, 'group', 'groups')} on this device.` : 'Nothing changed.'}${closedNote} The model is still answering; its grouping will be offered here.` };
+  }
+  if (summary.source === 'exact-cache' || summary.source === 'stored-plan') {
+    return { type: 'success', text: `Reused the earlier grouping for unchanged tabs; nothing was sent.${closedNote}` };
+  }
+  if (summary.source === 'plan-upkeep') return { type: 'success', text: `${upkeepLine(summary)}${closedNote}` };
+  if (groups === 0) return { type: closed > 0 ? 'success' : 'warning', text: closed > 0 ? `Cleanup complete.${closedNote}` : 'Nothing changed.' };
+  if (summary.fallbackUsed) {
+    return { type: 'warning', text: `Created ${plural(groups, 'group', 'groups')} offline (${fallbackSnippet(summary.fallbackCode)}).${closedNote}` };
+  }
+  if (summary.planReviewOnly) return { type: 'warning', text: `No usable task group survived validation. Created ${plural(groups, 'group', 'groups')} locally.${closedNote}` };
+  const dispatched = recent.dispatched && summary.source === 'cloud-plan';
+  const name = recent.provider === 'gemini_api' ? 'Gemini' : PROVIDER_CATALOG[recent.provider]?.name;
+  return { type: 'success', text: `Created ${plural(groups, 'group', 'groups')}${dispatched && name ? ` from ${name}'s plan` : ' on this device'}.${closedNote}` };
+}
+
+/** Draw the worker's view: active work first, then work in another window, then a result not yet seen. */
+function renderOperation() {
+  const { active, other, recent, lateReply } = operationView;
+  syncActionEnabled();
+  if (active) {
+    const { word, text } = describeActive(active);
+    showStatus(text, 'loading', word, { fromOperation: true });
+    setButtonRunning(active.kind === 'cleanup');
+    activityMeter.classList.remove('hidden');
+    operationNotice = false;
+    return;
+  }
+  if (other) {
+    showStatus('Another window is being tidied. Wait for it to finish.', 'warning', 'Busy', { fromOperation: true });
+    operationNotice = true;
+    syncActionEnabled();
+    return;
+  }
+  if (operationNotice) {
+    operationNotice = false;
+    hideStatus();
+  }
+  // A result this popup did not wait for: show it once, short, with the current groups.
+  const mine = ownActionRunning || (recent && recent.startedAt >= ownActionStartedAt && ownActionStartedAt > 0);
+  if (recent && !mine && !shownOutcomes.has(recent.operationId)) {
+    shownOutcomes.add(recent.operationId);
+    const shown = describeRecent(recent, lateReply);
+    if (recent.kind === 'cleanup' && lateReply && !popupIncognito) planPendingWindowId = popupWindowId;
+    showStatus(shown.text, shown.type, undefined, { fromOperation: true });
+    if (recent.outcome !== 'interrupted' && recent.outcome !== 'failed') {
+      refreshTabCount();
+      refreshStats();
+      if (recent.kind === 'ungroup' && recent.outcome === 'complete') hideGroupRegister();
+      else renderGroupRegister(popupWindowId);
+    }
+    if (!(recent.kind === 'cleanup' && lateReply)) hideStatusAfter(8000);
+  }
+}
+
+/** Ask the worker what is running for this window and draw it. */
+async function refreshOperation() {
+  const revision = ++operationRevision;
+  await windowResolution;
+  if (!windowKnown || revision !== operationRevision) return;
+  const response = await chrome.runtime.sendMessage({ type: 'getOperationState', windowId: popupWindowId, incognito: popupIncognito }).catch(() => null);
+  if (revision !== operationRevision || !response?.state) return;
+  const { active, other, recent, lateReply } = response.state;
+  operationView = { active: active || null, other: other || null, recent: recent || null, lateReply: Boolean(lateReply) };
+  renderOperation();
+}
+
+/** This popup's own action has its answer: nothing earlier may still claim the window. */
+function settleOwnAction() {
+  operationRevision++;
+  operationView = { ...operationView, active: null, other: null };
+  syncActionEnabled();
+}
+
+/** A refusal because the worker is busy: show what is running instead of an error. True when it was. */
+async function showBusyOperation() {
+  ownActionRunning = false;
+  await refreshOperation();
+  return Boolean(operationView.active || operationView.other);
+}
+
 // Event: Group tabs with actionable fallback diagnostics
 btnGroupTabs.addEventListener('click', async () => {
+  // A second command never replaces the first one's progress.
+  if (operationView.active || operationView.other) return;
+  ownActionRunning = true;
+  ownActionStartedAt = Date.now();
   showStatus(runningDetail(), 'loading', 'Cleaning up');
   setButtonRunning(true);
   hideGroupRegister();
@@ -987,7 +1161,9 @@ btnGroupTabs.addEventListener('click', async () => {
       type: 'TRIGGER_GROUPING',
       windowId: activeTab?.windowId
     });
-    // A refused run (busy) leaves any offer strip as it was.
+    // A refused run (busy) leaves any offer strip as it was and shows what is running.
+    if (!response?.success && response?.error === BUSY_ERROR && await showBusyOperation()) return;
+    settleOwnAction();
     if (!response?.success) {
       const refused = new Error(response?.error || 'Grouping failed');
       refused.duplicateTabsClosed = Number(response?.duplicateTabsClosed) || 0;
@@ -1067,24 +1243,7 @@ btnGroupTabs.addEventListener('click', async () => {
     } else if (res.fallbackUsed) {
       // The fixed detail carries at most an HTTP status (never provider wording).
       const httpStatus = fallbackHttpStatus(res.fallbackReason);
-      let reasonSnippet = 'AI unavailable';
-      if (res.fallbackCode === 'quota') {
-        reasonSnippet = 'AI quota exceeded';
-      } else if (res.fallbackCode === 'auth') {
-        reasonSnippet = 'API key missing or rejected';
-      } else if (res.fallbackCode === 'timeout') {
-        reasonSnippet = 'AI timed out';
-      } else if (res.fallbackCode === 'permission') {
-        reasonSnippet = 'access not allowed; allow it in Settings';
-      } else if (res.fallbackCode === 'refusal') {
-        reasonSnippet = 'the provider declined this window';
-      } else if (res.fallbackCode === 'max_tokens') {
-        reasonSnippet = 'the answer was cut off';
-      } else if (res.fallbackCode === 'rejected') {
-        reasonSnippet = 'the provider rejected the request';
-      } else if (res.fallbackCode === 'network') {
-        reasonSnippet = 'could not reach the provider';
-      }
+      const reasonSnippet = fallbackSnippet(res.fallbackCode);
       const statusDetail = httpStatus ? `, HTTP ${httpStatus}` : '';
       showStatus(`Created ${groupCount} offline (${reasonSnippet}${statusDetail}).${duplicateSummary}`, 'warning');
     } else {
@@ -1104,11 +1263,13 @@ btnGroupTabs.addEventListener('click', async () => {
     renderGroupRegister(res.windowId ?? popupWindowId);
     if (!res.planPending) hideStatusAfter(3500);
   } catch (error) {
+    settleOwnAction();
     const closed = Number(error?.duplicateTabsClosed) || 0;
     if (closed > 0) refreshTabCount();
     const closedNote = closed > 0 ? ` ${closed === 1 ? '1 duplicate tab was' : `${closed} duplicate tabs were`} already closed.` : '';
     showStatus(`${error.message || 'Grouping failed. Check options.'}${closedNote}`, 'error');
   } finally {
+    ownActionRunning = false;
     cleanupRunning = false;
     // A late plan announced or failed before the response: settle from the verified lookup.
     if (planEventDuringCleanup) {
@@ -1120,10 +1281,14 @@ btnGroupTabs.addEventListener('click', async () => {
 
 // Event: Apply a late plan. The background checks the window is unchanged.
 btnApplyPlan.addEventListener('click', async () => {
-  btnApplyPlan.disabled = true;
+  if (operationView.active || operationView.other) return;
+  ownActionRunning = true;
+  ownActionStartedAt = Date.now();
   showStatus('the late grouping', 'loading', 'Applying');
   try {
     const response = await chrome.runtime.sendMessage({ type: 'APPLY_PLAN_OFFER', windowId: popupWindowId });
+    if (!response?.success && response?.error === BUSY_ERROR && await showBusyOperation()) return;
+    settleOwnAction();
     if (!response?.success) throw new Error(response?.error || 'Could not apply the late grouping');
     const res = response.result;
     showPlanOffer(false);
@@ -1148,8 +1313,10 @@ btnApplyPlan.addEventListener('click', async () => {
     }
     hideStatusAfter(4500);
   } catch (error) {
-    btnApplyPlan.disabled = false;
+    settleOwnAction();
     showStatus(error.message || 'Could not apply the late grouping.', 'error');
+  } finally {
+    ownActionRunning = false;
   }
 });
 
@@ -1157,6 +1324,10 @@ btnApplyPlan.addEventListener('click', async () => {
 // the verified lookup, which drops it if the window changed meanwhile, and end
 // the status's promise. During a cleanup the event waits for its response.
 chrome.runtime.onMessage?.addListener(message => {
+  if (message?.type === 'OPERATION_STATE_CHANGED') {
+    refreshOperation().catch(() => {});
+    return;
+  }
   if (!Number.isInteger(message?.windowId) || message.windowId !== popupWindowId || popupIncognito) return;
   if (message.type !== 'PLAN_OFFER_READY' && message.type !== 'PLAN_OFFER_FAILED') return;
   if (cleanupRunning) {
@@ -1168,11 +1339,16 @@ chrome.runtime.onMessage?.addListener(message => {
 
 // Event: Ungroup
 btnUngroup.addEventListener('click', async () => {
+  if (operationView.active || operationView.other) return;
+  ownActionRunning = true;
+  ownActionStartedAt = Date.now();
   showStatus('this window', 'loading', 'Ungrouping');
   try {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!Number.isInteger(activeTab?.windowId)) throw new Error('No target window');
     const response = await chrome.runtime.sendMessage({ type: 'UNGROUP_ALL', windowId: activeTab.windowId });
+    if (!response?.success && response?.error === BUSY_ERROR && await showBusyOperation()) return;
+    settleOwnAction();
     if (!response?.success) throw new Error(response?.error || 'Failed to ungroup tabs');
     planPendingWindowId = null;
     showPlanOffer(false);
@@ -1191,7 +1367,10 @@ btnUngroup.addEventListener('click', async () => {
     showStatus(Number.isFinite(count) ? `Ungrouped ${count === 1 ? '1 tab' : `${count} tabs`}` : 'Groups removed', 'success');
     hideStatusAfter(2000);
   } catch (error) {
+    settleOwnAction();
     showStatus(error.message || 'Failed to ungroup tabs', 'error');
+  } finally {
+    ownActionRunning = false;
   }
 });
 
@@ -1301,6 +1480,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     refreshTabCount(),
     refreshEngineStatus(),
     refreshStats(),
-    refreshSetupCard().catch(err => console.warn('[Foldnex] Setup choice unavailable:', err))
+    refreshSetupCard().catch(err => console.warn('[Foldnex] Setup choice unavailable:', err)),
+    refreshOperation().catch(() => {})
   ]);
 });

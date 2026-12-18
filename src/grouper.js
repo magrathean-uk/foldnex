@@ -824,6 +824,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   binding = null,
   onPlanOffer = null,
   onPlanFailed = null,
+  onPhase = null,
   // loadTable()'s promise, started with the click; null for title words only.
   tableLoad = null
 } = {}) {
@@ -854,7 +855,12 @@ export async function groupByPlan(groupableTabs, locked, settings, {
     request = planWindowWithCloud(pool, limit, settings, {
       trace,
       recordUsage: true,
-      onDispatch: () => { modelCalls.plan++; dispatchedAt ??= performance.now(); },
+      onDispatch: () => {
+        modelCalls.plan++;
+        dispatchedAt ??= performance.now();
+        // Only now has a request left for the provider.
+        onPhase?.({ phase: 'requesting', dispatched: true, provider });
+      },
       signal: requestAbort.signal
     });
     request.catch(() => { failedAt = performance.now(); });
@@ -1193,7 +1199,7 @@ function countNameSources(groups) {
  * Execute grouping for the given window (or active window). Task mode runs
  * within one click budget (CLICK_BUDGET_MS by default).
  */
-export async function executeTabGrouping(windowId, settings, { budgetMs = null, onPlanOffer = null, onPlanFailed = null } = {}) {
+export async function executeTabGrouping(windowId, settings, { budgetMs = null, onPlanOffer = null, onPlanFailed = null, onPhase = null } = {}) {
   const effectiveSettings = settings || await loadGroupingSettings();
   const totalMs = Number.isFinite(budgetMs)
     ? budgetMs
@@ -1204,7 +1210,7 @@ export async function executeTabGrouping(windowId, settings, { budgetMs = null, 
   // it is ready in time. Reading a packaged file stores nothing.
   const tableLoad = usesLocalEngine(effectiveSettings) ? loadTable() : null;
   try {
-    return await groupWindow(windowId, effectiveSettings, budget, totalMs, { onPlanOffer, onPlanFailed, pending, tableLoad });
+    return await groupWindow(windowId, effectiveSettings, budget, totalMs, { onPlanOffer, onPlanFailed, onPhase, pending, tableLoad });
   } catch (err) {
     // Tabs already closed stay reported when a later step fails.
     if (pending.duplicatesClosed > 0 && err && typeof err === 'object') err.duplicateTabsClosed = pending.duplicatesClosed;
@@ -1216,7 +1222,7 @@ export async function executeTabGrouping(windowId, settings, { budgetMs = null, 
   }
 }
 
-async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer = null, onPlanFailed = null, pending = {}, tableLoad = null } = {}) {
+async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer = null, onPlanFailed = null, onPhase = null, pending = {}, tableLoad = null } = {}) {
   const epoch = await readResetEpoch();
   const runStartedAt = performance.now();
   // 1. Resolve and lock explicit target window
@@ -1244,6 +1250,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   // Incognito runs record nothing, not even development traces.
   const trace = isIncognitoWindow ? noopTrace : createTrace({ tabsInWindow: boundedTabs.length });
   trace.mark('start');
+  onPhase?.({ phase: 'duplicates', incognito: isIncognitoWindow });
   const duplicateTabsClosed = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId);
   pending.duplicatesClosed = duplicateTabsClosed;
   trace.mark('duplicates_closed', { closed: duplicateTabsClosed });
@@ -1266,6 +1273,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     };
   }
 
+  onPhase?.({ phase: 'planning' });
   const savedSettings = settings || await loadGroupingSettings();
   // A private window never sends anything: every engine runs as Offline smart
   // mode there, so no tab data leaves the browser (D40).
@@ -1443,7 +1451,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
         tableLoad
       };
       const outcome = planEngine
-        ? await groupByPlan(groupableTabs, locked, effectiveSettings, { ...options, scope: labelScope, cacheScope, binding, onPlanOffer, onPlanFailed })
+        ? await groupByPlan(groupableTabs, locked, effectiveSettings, { ...options, scope: labelScope, cacheScope, binding, onPlanOffer, onPlanFailed, onPhase })
         : await groupOffline(groupableTabs, locked, effectiveSettings, options);
       planApplied = Boolean(outcome.planApplied);
       localEngine = Boolean(outcome.localEngine);
@@ -1520,6 +1528,8 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   }
 
   trace.mark('groups_ready', { groups: finalGroups.length, source: resultSource });
+  // Reuse (an exact or stored result, or upkeep) is told apart from fresh planning.
+  onPhase?.({ phase: 'placing', ...(['exact-cache', 'stored-plan', 'plan-upkeep'].includes(resultSource) ? { reuse: resultSource } : {}) });
 
   let groupsCreatedCount = 0;
   let plannedGroups = null;

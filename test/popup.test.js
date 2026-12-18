@@ -1147,3 +1147,175 @@ test('the popup tells no history, a cleared history and an unreadable one apart'
   const unreadable = await openPopup({ local: { foldnex_last_run: RUN }, failRuns: true });
   assert.equal(unreadable.byId('statLastGrouped').textContent, 'Cleanup history unavailable');
 });
+
+/* ------------------------------------------------------------------------ */
+/* Operation state: reopening during or after work                          */
+/* ------------------------------------------------------------------------ */
+
+const idleState = { active: null, other: null, recent: null, lateReply: false };
+const activeOp = (extra = {}) => ({
+  operationId: 'op-test-1', kind: 'cleanup', windowId: 1, incognito: false, phase: 'duplicates',
+  startedAt: 1, updatedAt: 2, dispatched: false, ...extra
+});
+const withState = (state, rest) => message => {
+  if (message.type === 'getOperationState') return { ok: true, state: { windowId: 1, ...idleState, ...state } };
+  return rest?.(message);
+};
+const actionStates = popup => ['btnGroupTabs', 'btnUngroup', 'btnApplyPlan'].map(id => popup.byId(id).disabled);
+const sentTypes = popup => popup.sent.map(message => message.type);
+
+test('reopening during each phase shows that phase, offers no action and starts no second cleanup', async () => {
+  const cases = [
+    [{ phase: 'duplicates' }, /removing duplicate tabs/],
+    [{ phase: 'planning' }, /planning groups on this device/],
+    [{ phase: 'placing' }, /placing groups/],
+    [{ phase: 'placing', reuse: 'exact-cache' }, /reusing the earlier grouping.*nothing is sent/],
+    [{ kind: 'apply', phase: 'applying' }, /the late grouping/],
+    [{ kind: 'ungroup', phase: 'ungrouping' }, /this window/]
+  ];
+  for (const [extra, pattern] of cases) {
+    const popup = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, reply: withState({ active: activeOp(extra) }) });
+    assert.equal(popup.byId('statusBox').classList.contains('hidden'), false);
+    assert.equal(popup.byId('statusBox').classList.contains('loading'), true);
+    assert.match(popup.byId('statusMessage').textContent, pattern);
+    assert.doesNotMatch(popup.byId('statusMessage').textContent, /OpenAI/, 'no provider is contacted in this phase');
+    assert.deepEqual(actionStates(popup), [true, true, true]);
+    await popup.byId('btnGroupTabs').click();
+    await popup.byId('btnUngroup').click();
+    await popup.byId('btnApplyPlan').click();
+    assert.ok(!sentTypes(popup).some(type => ['TRIGGER_GROUPING', 'UNGROUP_ALL', 'APPLY_PLAN_OFFER'].includes(type)));
+  }
+});
+
+test('only a dispatched request names the provider as being contacted', async () => {
+  const popup = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    reply: withState({ active: activeOp({ phase: 'requesting', dispatched: true, provider: 'openai' }) })
+  });
+  assert.match(popup.byId('statusMessage').textContent, /waiting for OpenAI to answer/);
+
+  // A click's own opening status claims no provider either, even with a cloud engine saved.
+  const fresh = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, reply: withState({}, message => (message.type === 'TRIGGER_GROUPING' ? new Promise(() => {}) : undefined)) });
+  fresh.byId('btnGroupTabs').click();
+  await sleep(10);
+  assert.doesNotMatch(fresh.byId('statusMessage').textContent, /OpenAI|asking/);
+});
+
+test('work in another window is called busy and blocks every action until it ends', async () => {
+  let state = { other: { kind: 'cleanup', phase: 'requesting', startedAt: 1 } };
+  const popup = await openPopup({ reply: message => (message.type === 'getOperationState' ? { ok: true, state: { windowId: 1, ...idleState, ...state } } : undefined) });
+  assert.match(popup.byId('statusMessage').textContent, /Another window/);
+  assert.equal(popup.byId('statusBox').classList.contains('loading'), false);
+  assert.deepEqual(actionStates(popup), [true, true, true]);
+  await popup.byId('btnGroupTabs').click();
+  assert.ok(!sentTypes(popup).includes('TRIGGER_GROUPING'));
+
+  state = {};
+  popup.deliver({ type: 'OPERATION_STATE_CHANGED' });
+  await sleep(30);
+  assert.equal(popup.byId('statusBox').classList.contains('hidden'), true, 'the notice goes');
+  assert.equal(popup.byId('btnUngroup').disabled, false);
+});
+
+test('busy refusals, setup changes, late-plan events and stale timers neither replace progress nor re-enable actions', async () => {
+  let state = { active: activeOp({ phase: 'planning' }) };
+  const popup = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 1,
+    reply: message => (message.type === 'getOperationState' ? { ok: true, state: { windowId: 1, ...idleState, ...state } } : message.type === 'GET_PLAN_OFFER' ? { ok: true, offer: null } : undefined)
+  });
+  const progress = popup.byId('statusMessage').textContent;
+  assert.match(progress, /planning groups/);
+
+  popup.deliver({ type: 'PLAN_OFFER_FAILED', windowId: 1 });
+  popup.deliver({ type: 'PLAN_OFFER_READY', windowId: 1 });
+  await sleep(20);
+  const strategy = popup.root.querySelectorAll('input').find(input => input.getAttribute('name') === 'groupingStrategy' && input.value === 'site');
+  strategy.checked = true;
+  await Promise.all((strategy.listeners.change || []).map(listener => listener({ target: strategy })));
+  await sleep(20);
+  assert.equal(popup.byId('statusMessage').textContent, progress);
+  assert.deepEqual(actionStates(popup), [true, true, true]);
+
+  // The worker then says the work finished: the actions come back.
+  state = { recent: { operationId: 'op-test-1', kind: 'cleanup', incognito: false, outcome: 'complete', startedAt: 1, finishedAt: 2, dispatched: false, summary: { groupsCreated: 2, source: 'local' } } };
+  popup.deliver({ type: 'OPERATION_STATE_CHANGED' });
+  await sleep(30);
+  assert.deepEqual(actionStates(popup), [false, false, false]);
+  assert.match(popup.byId('statusMessage').textContent, /Created 2 groups on this device/);
+});
+
+test('a busy refusal to a stale popup shows the running work instead of an error', async () => {
+  let state = idleState;
+  const popup = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    reply: message => {
+      if (message.type === 'getOperationState') return { ok: true, state: { windowId: 1, ...state } };
+      if (message.type === 'TRIGGER_GROUPING') {
+        state = { ...idleState, active: activeOp({ phase: 'placing' }) };
+        return { success: false, error: 'Grouping already in progress' };
+      }
+      return undefined;
+    }
+  });
+  await popup.byId('btnGroupTabs').click();
+  await sleep(20);
+  assert.match(popup.byId('statusMessage').textContent, /placing groups/);
+  assert.doesNotMatch(popup.byId('statusMessage').textContent, /already in progress/);
+  assert.equal(popup.byId('btnGroupTabs').disabled, true);
+});
+
+test('a result finished while the popup was closed is restored briefly, with access to the current groups', async () => {
+  const windowTabs = [
+    { id: 11, windowId: 1, index: 0, groupId: 7, url: 'https://a.example/1', title: 'One' },
+    { id: 12, windowId: 1, index: 1, groupId: 7, url: 'https://a.example/2', title: 'Two' }
+  ];
+  const recent = (outcome, summary, extra = {}) => ({ operationId: `op-${outcome}-${JSON.stringify(summary).length}`, kind: 'cleanup', incognito: false, outcome, startedAt: 1, finishedAt: 2, dispatched: false, summary, ...extra });
+  const open = state => openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    windowTabs,
+    groups: [{ id: 7, windowId: 1, title: 'Synthetic group', color: 'blue' }],
+    reply: withState(state)
+  });
+
+  const reused = await open({ recent: recent('complete', { groupsCreated: 2, source: 'exact-cache', duplicateTabsClosed: 1 }) });
+  assert.match(reused.byId('statusMessage').textContent, /Reused the earlier grouping for unchanged tabs; nothing was sent\. Removed 1 duplicate tab\./);
+  assert.equal(reused.byId('groupRegister').classList.contains('hidden'), false);
+  assert.match(allText(reused.root), /Synthetic group/);
+  assert.equal(sentTypes(reused).includes('TRIGGER_GROUPING'), false, 'restoring a result runs nothing');
+
+  const cloud = await open({ recent: recent('complete', { groupsCreated: 3, source: 'cloud-plan' }, { dispatched: true, provider: 'openai' }) });
+  assert.match(cloud.byId('statusMessage').textContent, /Created 3 groups from OpenAI's plan/);
+
+  const local = await open({ recent: recent('complete', { groupsCreated: 3, source: 'local' }) });
+  assert.match(local.byId('statusMessage').textContent, /Created 3 groups on this device/);
+  assert.doesNotMatch(local.byId('statusMessage').textContent, /OpenAI/);
+
+  const fallback = await open({ recent: recent('complete', { groupsCreated: 3, source: 'offline-fallback', fallbackUsed: true, fallbackCode: 'timeout' }, { dispatched: true, provider: 'openai' }) });
+  assert.match(fallback.byId('statusMessage').textContent, /Created 3 groups offline \(AI timed out\)/);
+
+  const late = await open({ lateReply: true, recent: recent('complete', { groupsCreated: 3, source: 'plan-pending' }, { dispatched: true, provider: 'openai' }) });
+  assert.match(late.byId('statusMessage').textContent, /still answering; its grouping will be offered here/);
+  assert.doesNotMatch(late.byId('statusMessage').textContent, /offline|Reused/);
+  late.deliver({ type: 'PLAN_OFFER_FAILED', windowId: 1 });
+  await sleep(20);
+  assert.doesNotMatch(late.byId('statusMessage').textContent, /still answering/);
+
+  const interrupted = await open({ recent: recent('interrupted', {}) });
+  assert.match(interrupted.byId('statusMessage').textContent, /interrupted.*not resumed/);
+  assert.equal(interrupted.byId('statusBox').classList.contains('warning'), true);
+});
+
+test('a result is not restored over this popup\'s own action, and a private popup asks as private', async () => {
+  const own = await openPopup({
+    sync: { provider: 'offline', setupChoice: 'offline' },
+    groupingResult: { success: true, groupsCreated: 2, source: 'local', provider: 'offline', qualityCodes: [], windowId: 1 },
+    reply: withState({})
+  });
+  await own.byId('btnGroupTabs').click();
+  assert.match(own.byId('statusMessage').textContent, /Created 2 groups/);
+
+  const priv = await openPopup({ incognito: true, activeWindowId: 5, reply: withState({}) });
+  const asked = priv.sent.find(message => message.type === 'getOperationState');
+  assert.deepEqual({ windowId: asked.windowId, incognito: asked.incognito }, { windowId: 5, incognito: true });
+});

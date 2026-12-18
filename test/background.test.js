@@ -836,3 +836,204 @@ test('the Ungroup shortcut shows no success badge when Chrome ungroups only part
   assert.ok(!badge.some(([kind, value]) => kind === 'colour' && value === '#10b981'), 'no green success badge');
   assert.deepEqual(badge.filter(([kind]) => kind === 'text').at(-1), ['text', '5!']);
 });
+
+/* ------------------------------------------------------------------------ */
+/* Operation state (getOperationState)                                      */
+/* ------------------------------------------------------------------------ */
+
+/** A held OpenAI plan reply: the request is dispatched, then answers when released. */
+function installHeldPlanFetch() {
+  const original = globalThis.fetch;
+  let release = () => {};
+  let held = new Promise(resolve => { release = resolve; });
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push(String(url));
+    await held;
+    const user = JSON.parse(options.body).messages.at(-1).content;
+    const rows = JSON.parse(user.slice(user.indexOf('{"tabs":'))).tabs;
+    const content = JSON.stringify({ folders: [{ name: 'Ramen Nights', ids: rows.slice(0, 3).map(row => row[0]) },
+      { name: 'Tokyo Getaway', ids: rows.slice(3).map(row => row[0]) }] });
+    return { ok: true, async json() { return { choices: [{ message: { content } }] }; } };
+  };
+  return {
+    requests,
+    release: () => release(),
+    rearm: () => { held = new Promise(resolve => { release = resolve; }); },
+    restore: () => { globalThis.fetch = original; }
+  };
+}
+
+test('getOperationState shows the phase of a running cleanup; a dispatched request alone names the provider', async () => {
+  const W = 301;
+  const tabs = makeTopicTabs(W, 30100, { food: 3, travel: 3 });
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const told = [];
+  chrome.runtime.sendMessage = async message => { told.push(message.type); };
+  const plan = installHeldPlanFetch();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const state = async () => (await message({ type: 'getOperationState', windowId: W, incognito: false })).state;
+  try {
+    await import('../background.js?operation-state-running');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    assert.deepEqual(await state(), { windowId: W, active: null, other: null, recent: null, lateReply: false, now: (await state()).now });
+
+    const cleanup = message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.ok(await waitFor(async () => (await state()).active?.phase === 'requesting'), 'the request is dispatched');
+    const running = await state();
+    assert.equal(running.active.kind, 'cleanup');
+    assert.equal(running.active.dispatched, true);
+    assert.equal(running.active.provider, 'openai');
+    assert.ok(running.active.operationId);
+    assert.equal(plan.requests.length, 1);
+    assert.ok(told.includes('OPERATION_STATE_CHANGED'), 'open popups are told');
+
+    // Another window's popup sees work elsewhere, not this window's detail.
+    const elsewhere = (await message({ type: 'getOperationState', windowId: 999, incognito: false })).state;
+    assert.equal(elsewhere.active, null);
+    assert.equal(elsewhere.other.kind, 'cleanup');
+
+    // Cleanup, Apply and Ungroup are each refused and cannot replace the running operation.
+    for (const type of ['TRIGGER_GROUPING', 'APPLY_PLAN_OFFER', 'UNGROUP_ALL']) {
+      assert.deepEqual(await message({ type, windowId: W }), { success: false, error: 'Grouping already in progress' });
+    }
+    assert.equal((await state()).active.operationId, running.active.operationId);
+
+    plan.release();
+    const done = await cleanup;
+    assert.equal(done.success, true);
+    const after = await state();
+    assert.equal(after.active, null);
+    assert.equal(after.recent.operationId, running.active.operationId);
+    assert.equal(after.recent.outcome, 'complete');
+    assert.equal(after.recent.provider, 'openai');
+    assert.equal(after.recent.summary.source, 'cloud-plan');
+    assert.equal(after.recent.summary.groupsCreated, 2);
+    assert.doesNotMatch(JSON.stringify(after), /Ramen|Tokyo|site-/, 'no group names or addresses are carried');
+    assert.equal(plan.requests.length, 1, 'reading the state restarted nothing');
+  } finally {
+    plan.restore();
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('reusing an earlier result or working locally is reported with no provider named', async () => {
+  const W = 302;
+  const tabs = makeTopicTabs(W, 30200, { food: 3, travel: 3 });
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const plan = installHeldPlanFetch();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const recent = async windowId => (await message({ type: 'getOperationState', windowId, incognito: false })).state.recent;
+  try {
+    await import('../background.js?operation-state-reuse');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    plan.release();
+    await message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.equal((await recent(W)).provider, 'openai');
+
+    // The same window again: the result is reused and nothing is dispatched.
+    const requestsBefore = plan.requests.length;
+    const second = await message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.equal(second.success, true);
+    const reused = await recent(W);
+    assert.equal(plan.requests.length, requestsBefore);
+    assert.equal(reused.dispatched, false);
+    assert.equal(reused.provider, undefined);
+    assert.match(reused.summary.source, /^(exact-cache|stored-plan)$/);
+
+    // Offline smart mode never dispatches.
+    sync.provider = 'offline';
+    sync.setupChoice = 'offline';
+    tabs.forEach(tab => { tab.title += ' again'; });
+    await message({ type: 'TRIGGER_GROUPING', windowId: W });
+    const local = await recent(W);
+    assert.equal(local.dispatched, false);
+    assert.equal(local.provider, undefined);
+    assert.equal(plan.requests.length, requestsBefore);
+  } finally {
+    plan.restore();
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a reply that missed the deadline is reported as a distinct pending late reply until it settles', async () => {
+  const W = 303;
+  const tabs = makeTopicTabs(W, 30300, { food: 3, travel: 3 });
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  chrome.runtime.sendMessage = async () => {};
+  const plan = installHeldPlanFetch();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const state = async () => (await message({ type: 'getOperationState', windowId: W, incognito: false })).state;
+  try {
+    await import('../background.js?operation-state-late');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    const done = await message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.equal(done.result.source, 'plan-pending');
+    const pending = await state();
+    assert.equal(pending.active, null, 'the click is over');
+    assert.equal(pending.lateReply, true);
+    assert.equal(pending.recent.summary.source, 'plan-pending');
+    plan.release();
+    assert.ok(await waitFor(async () => (await state()).lateReply === false), 'the reply landing ends the promise');
+  } finally {
+    plan.restore();
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a private window\'s operation state is never written to storage nor shown to a regular window', async () => {
+  const W = 304;
+  const tabs = makeTopicTabs(W, 30400, { food: 3, travel: 3 }).map(tab => ({ ...tab, incognito: true }));
+  const { session, local, sync } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  await import('../background.js?operation-state-private');
+  await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+  const done = await message({ type: 'TRIGGER_GROUPING', windowId: W });
+  assert.equal(done.success, true);
+  await sleep(20);
+  const asPrivate = (await message({ type: 'getOperationState', windowId: W, incognito: true })).state;
+  assert.equal(asPrivate.recent.outcome, 'complete');
+  assert.equal(asPrivate.recent.dispatched, false, 'a private window sends nothing');
+  const asRegular = (await message({ type: 'getOperationState', windowId: W, incognito: false })).state;
+  assert.equal(asRegular.recent, null);
+  assert.deepEqual(session.foldnex_operation_state_v1?.recent ?? [], []);
+  assert.ok(!('foldnex_operation_state_v1' in local));
+  sync.groupingStrategy = 'site';
+});
+
+test('after a worker restart an in-flight operation is reported as interrupted and is not restarted', async () => {
+  const W = 305;
+  const tabs = makeTopicTabs(W, 30500, { food: 3, travel: 3 });
+  const { session, calls } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud' } });
+  session.foldnex_session_started_v1 = true;
+  session.foldnex_operation_state_v1 = {
+    active: { operationId: 'op-lost', kind: 'cleanup', windowId: W, incognito: false, phase: 'requesting', startedAt: Date.now() - 4000, updatedAt: Date.now() - 3000, dispatched: true, provider: 'openai' },
+    recent: []
+  };
+  const listeners = installWorkerEvents();
+  const original = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async () => { fetches++; throw new Error('Nothing may be restarted'); };
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  try {
+    await import('../background.js?operation-state-restart');
+    const { state } = await message({ type: 'getOperationState', windowId: W, incognito: false });
+    assert.equal(state.active, null);
+    assert.equal(state.other, null);
+    assert.equal(state.recent.outcome, 'interrupted');
+    assert.equal(state.recent.operationId, 'op-lost');
+    await sleep(30);
+    assert.equal(fetches, 0);
+    assert.deepEqual(calls.group, []);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
