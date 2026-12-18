@@ -906,29 +906,32 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   // or unsent request may wait for it, until the apply reserve; a late plan's
   // fallback (and an answer that is back) takes it only if it has already loaded.
   const tableWait = outcome.state === 'rejected' || outcome.state === 'skipped' ? clickBudget.remaining() - APPLY_RESERVE_MS : 0;
-  const local = placeLocally(pool, groupableTabs, locked, { fingerprintById, memory, table: await tableWithin(tableLoad, tableWait) });
-  const base = {
-    groups: local.groups,
+  // The local result is built only when the outcome needs it: no plan, a failed
+  // or unusable one, a review-only one, or a late one. A valid plan replaces it,
+  // so the clustering and placement it would cost are skipped.
+  const shared = {
     source: 'local',
     meta: null,
     unplacedTabIds: [],
-    labelSources: local.labelSources,
     modelCalls,
     deadlineHit: false,
     fallbackCode: null,
     fallbackUsed: false,
     fallbackReason: null,
-    plan: local.plan,
     localEngine: true,
-    localEmbedding: local.localEmbedding,
     planApplied: false,
     planReviewOnly: false,
     latePlan: null,
     qualityFlags,
     windowId
   };
+  let local = null;
+  const localBase = async () => {
+    local ??= placeLocally(pool, groupableTabs, locked, { fingerprintById, memory, table: await tableWithin(tableLoad, tableWait) });
+    return { ...shared, groups: local.groups, labelSources: local.labelSources, plan: local.plan, localEmbedding: local.localEmbedding };
+  };
   const planMeta = (extra = {}) => ({ provider, model: requestedModel, reasoningEffort: planEffort, usage: null, latencyMs: 0, calls: modelCalls.plan, ...extra });
-  const failed = reason => {
+  const failed = (reason, base) => {
     const fallback = { ...classifyProviderFailure(reason), used: true };
     return {
       ...base,
@@ -944,6 +947,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   };
 
   if (outcome.state === 'skipped') {
+    const base = await localBase();
     if (limit >= 1 || pool.length === 0) return base;
     // Locked groups fill every slot: the unlocked tabs get no group, so the
     // total stays within MAX_GROUPS, and the result says so.
@@ -954,7 +958,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
       unplacedTabIds: pool.map(tab => tab.id)
     };
   }
-  if (outcome.state === 'rejected') return failed(outcome.reason);
+  if (outcome.state === 'rejected') return failed(outcome.reason, await localBase());
   if (outcome.state === 'fulfilled') {
     const enforced = enforce(outcome.value?.json);
     trace.mark('plan_applied', { folders: enforced.folders, unassigned: enforced.unassigned.length, dropped: enforced.dropped });
@@ -962,12 +966,12 @@ export async function groupByPlan(groupableTabs, locked, settings, {
       // A valid answer, but one Review Later group for the whole window is a
       // worse cleanup than the local one: keep the local result, truthfully.
       qualityFlags.push('plan_review_only');
-      return { ...base, meta: outcome.value?.meta || planMeta(), planReviewOnly: true };
+      return { ...await localBase(), meta: outcome.value?.meta || planMeta(), planReviewOnly: true };
     }
-    if (enforced.folders === 0) return { ...failed(Object.assign(new Error('The provider returned no usable plan'), { code: 'unusable' })), meta: outcome.value?.meta || null };
+    if (enforced.folders === 0) return { ...failed(Object.assign(new Error('The provider returned no usable plan'), { code: 'unusable' }), await localBase()), meta: outcome.value?.meta || null };
     if (enforced.dropped > 0) qualityFlags.push('plan_over_limit');
     return {
-      ...base,
+      ...shared,
       groups: enforced.groups,
       source: 'cloud-plan',
       meta: outcome.value.meta,
@@ -982,6 +986,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   // Late: the local result now; the plan, if it lands, is only ever offered.
   trace.mark('plan_deadline', { tabs: pool.length });
   qualityFlags.push('plan_timeout');
+  const lateBase = await localBase();
   let latePlan = null;
   if (Number.isInteger(windowId) && binding) {
     const entry = { key: binding.key, cancelled: false, abort: () => requestAbort.abort(new Error('Plan work cancelled')) };
@@ -1044,7 +1049,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
     }, drop).catch(drop);
   }
   return {
-    ...base,
+    ...lateBase,
     source: 'plan-pending',
     deadlineHit: true,
     latePlan,

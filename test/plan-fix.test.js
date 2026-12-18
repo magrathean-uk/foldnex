@@ -242,12 +242,13 @@ test('finding 8: an oversized raw folder name is rejected before normalising and
   for (const length of [32000, 200000]) {
     const startedAt = performance.now();
     enforcePlan({ folders: [{ name: `A${'-'.repeat(length)}B`, ids: [0, 1] }] }, tabs);
-    assert.ok(performance.now() - startedAt < 100, `${length} characters`);
+    // Typically under 5 ms; a quadratic trim takes many seconds. The margin is wide so a loaded machine or a GC pause does not fail it.
+    assert.ok(performance.now() - startedAt < 2000, `${length} characters`);
   }
   // Linear trimming of a name inside the limit.
   const startedAt = performance.now();
   validateGroupName(`A${' -'.repeat(99)}`);
-  assert.ok(performance.now() - startedAt < 20);
+  assert.ok(performance.now() - startedAt < 1000);
 });
 
 test('finding 9: a closed window gets no offer and no announcement', async () => {

@@ -172,13 +172,15 @@ function similarityMatrix(tabs, vectors) {
 // ---------------------------------------------------------------------------
 
 /**
- * Average-linkage merges on similarity S (n*n) while the best pair is at
+ * Average-linkage merges on similarity S (n*n, overwritten) while the best pair is at
  * least tau, with a nearest-neighbour cache per cluster (the form measured in
  * eval/local-cluster.mjs). Returns clusters as sorted index arrays ordered by
  * first member.
  */
 function averageLinkage(S, n, tau) {
-  const sim = Float64Array.from(S);
+  // S is the caller's own freshly built matrix and is not read again: merge in
+  // place instead of holding a second n*n copy.
+  const sim = S;
   const active = new Uint8Array(n).fill(1);
   const size = new Float64Array(n).fill(1);
   const best = new Float64Array(n);

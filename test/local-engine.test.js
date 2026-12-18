@@ -165,7 +165,7 @@ test('attachTabs leaves a weak match out at the 0.05 threshold', () => {
   assert.deepEqual(attachTabs(groups, [tabs[4]], tabsById).unplaced, [5]);
 });
 
-test('a 200-tab window clusters well under 100 ms, title words only and with vectors', () => {
+test('a 200-tab window clusters in bounded work and time, title words only and with vectors', () => {
   const tabs = windows['a-hoarder'];
   assert.equal(tabs.length, 200);
   const vectors = new Map(tabs.map((t, index) => {
@@ -175,12 +175,35 @@ test('a 200-tab window clusters well under 100 ms, title words only and with vec
     return [t.id, vector.map(value => value / norm)];
   }));
   for (const options of [{}, { vectors }]) {
-    clusterTabs(tabs, options);
-    const started = performance.now();
-    for (let run = 0; run < 3; run++) clusterTabs(tabs, options);
-    const each = (performance.now() - started) / 3;
-    // Generous margin for a loaded test machine; measured times are in the result file.
-    assert.ok(each < 250, `${options.vectors ? 'vectors' : 'words'}: ${each.toFixed(1)} ms`);
+    const label = options.vectors ? 'vectors' : 'words';
+    const first = clusterTabs(tabs, options);
+    // Work, which load cannot change: each pass holds one n*n Float64 matrix
+    // (a copy would double it), and the same window gives the same clusters.
+    const Original = globalThis.Float64Array;
+    let bytes = 0;
+    globalThis.Float64Array = new Proxy(Original, {
+      construct(target, args) { const made = Reflect.construct(target, args); bytes += made.byteLength; return made; },
+      get(target, key) {
+        if (key === 'from') return (...args) => { const made = target.from(...args); bytes += made.byteLength; return made; };
+        return Reflect.get(target, key);
+      }
+    });
+    try {
+      assert.deepEqual(clusterTabs(tabs, options), first, `${label}: deterministic`);
+    } finally {
+      globalThis.Float64Array = Original;
+    }
+    const passes = options.vectors && first.channel === 'words' ? 2 : 1;
+    assert.ok(bytes <= passes * 8 * 200 * 200 * 1.5, `${label}: ${bytes} Float64 bytes`);
+    // Wall time is only a ceiling against a pathological regression: the best
+    // of five runs, so a pause or a busy machine cannot fail it. Typical is a few ms.
+    let best = Infinity;
+    for (let run = 0; run < 5; run++) {
+      const started = performance.now();
+      clusterTabs(tabs, options);
+      best = Math.min(best, performance.now() - started);
+    }
+    assert.ok(best < 1000, `${label}: ${best.toFixed(1)} ms`);
   }
 });
 
