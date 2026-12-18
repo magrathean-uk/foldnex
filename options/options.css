@@ -35,6 +35,7 @@ h1, h2, h3, p { margin: 0; }
   display: flex;
   height: 100vh;
   flex-direction: column;
+  overflow-y: auto;
   padding: var(--space-2) 0;
   border-right: 1px solid var(--edge);
   background: var(--frame);
@@ -118,50 +119,45 @@ h1, h2, h3, p { margin: 0; }
   line-height: var(--lh-title);
   letter-spacing: -.02em;
 }
-.band-desc { max-width: 34rem; margin-top: var(--space-1); color: var(--text-2); }
+.band-desc { max-width: 44rem; margin-top: var(--space-1); color: var(--text-2); }
 
 .figs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-6);
   margin: 0;
+  padding: var(--space-2) var(--opt-pad);
   border-top: 1px solid var(--rule);
 }
 .fig {
   display: flex;
   min-width: 0;
-  flex-direction: column-reverse;
+  align-items: baseline;
+  flex-direction: row-reverse;
   justify-content: flex-end;
-  padding: var(--space-3) var(--opt-pad);
-  border-left: 1px solid var(--edge);
+  gap: var(--space-2);
 }
-.fig:first-child { border-left: 0; }
 .fig dt { color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); }
+.fig dt::after { content: ":"; }
 .fig dd {
   margin: 0;
-  font-size: var(--fs-metric);
   font-weight: var(--weight-semibold);
-  line-height: var(--lh-metric);
-  letter-spacing: -.02em;
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
-.fig dd small {
-  margin-left: 2px;
-  color: var(--text-2);
-  font-size: var(--fs-body);
-  font-weight: var(--weight-regular);
-  letter-spacing: 0;
-}
-.fig dd.fig-word { font-size: var(--fs-body); letter-spacing: 0; }
+.fig dd small { margin-left: 2px; color: var(--text-2); font-weight: var(--weight-regular); }
 
 /* ---------- Worksheet: 8 and 4 columns ---------- */
 .sheet {
   display: grid;
   flex: 1;
-  grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+  grid-template-columns: minmax(0, 1fr) clamp(15rem, 28%, 22rem);
   align-items: stretch;
 }
+/* Rules lets the register use spare width; its notes keep a slim column. */
+.sheet-rules { grid-template-columns: minmax(0, 1fr) clamp(13rem, 20%, 17rem); }
 .sheet-main, .sheet-side { min-width: 0; }
+.sheet-main { container-type: inline-size; container-name: sheet-main; }
 .sheet-side { border-left: 1px solid var(--edge); }
 
 .ssec { border-bottom: 1px solid var(--rule); }
@@ -198,6 +194,19 @@ h1, h2, h3, p { margin: 0; }
 .note b { color: var(--text); font-weight: var(--weight-semibold); }
 .note.wash-warn { background: var(--opt-wash-warn); color: var(--text); }
 .pending-engine-note { border-top: 0; border-bottom: 1px solid var(--rule); }
+
+/* ---------- Change engine disclosure ---------- */
+details.engine-change > summary {
+  display: flex;
+  min-height: var(--target);
+  align-items: center;
+  padding: var(--space-2) var(--opt-pad);
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: var(--weight-semibold);
+}
+details.engine-change > summary:hover { background: var(--tint-hover); }
+details.engine-change > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
 
 /* ---------- Engine register ---------- */
 .provider-group-title {
@@ -313,7 +322,9 @@ details.provider-group > summary:focus-visible { outline: var(--focus-width) sol
 .form-select:disabled, .form-input:disabled { color: var(--text-2); cursor: not-allowed; }
 
 .api-key-row, .model-picker-row, .inline { display: flex; min-width: 0; gap: var(--space-2); }
-.api-key-row > .input-with-action, .model-picker-row > .form-select, .inline > .form-input { min-width: 0; flex: 1; }
+.api-key-row, .model-picker-row, .inline { flex-wrap: wrap; }
+.api-key-row > .input-with-action, .model-picker-row > .form-select, .inline > .form-input { min-width: 0; flex: 1 1 14rem; }
+.api-key-row > .btn, .model-picker-row > .btn { flex: 0 0 auto; }
 .input-with-action { position: relative; }
 .input-with-action .form-input { padding-right: var(--target); }
 .icon-input-btn {
@@ -391,16 +402,17 @@ details.provider-group > summary:focus-visible { outline: var(--focus-width) sol
 .facts { margin: 0; padding: var(--space-2) var(--opt-pad) var(--space-3); border-top: .5px solid var(--hairline); }
 .facts > div {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  /* The label gives way first, so a value never breaks inside a word. */
+  grid-template-columns: minmax(0, auto) minmax(min-content, 1fr);
   gap: var(--space-4);
   padding: var(--space-1) 0;
 }
-.facts dt { color: var(--text-2); }
+.facts dt { color: var(--text-2); overflow-wrap: break-word; }
 .facts dd {
   margin: 0;
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   text-align: right;
 }
 
@@ -479,6 +491,8 @@ kbd {
 .reg th:last-child, .reg td:last-child { padding-right: var(--opt-pad); }
 .reg .num { font-variant-numeric: tabular-nums; text-align: right; }
 .rule-pattern code { font-family: var(--font); overflow-wrap: anywhere; }
+.rules-table td { overflow-wrap: anywhere; }
+.rule-group { min-width: 0; }
 .rule-group { display: inline-flex; align-items: center; gap: var(--space-2); }
 .rule-action .lnk { margin: 0 calc(-1 * var(--space-3)) 0 var(--space-3); }
 .rule-status small { display: block; color: var(--text-2); }
@@ -492,6 +506,7 @@ kbd {
 /* ---------- Toast ---------- */
 .toast {
   position: fixed;
+  pointer-events: none;
   z-index: 10;
   right: var(--space-6);
   bottom: var(--space-6);
@@ -503,7 +518,24 @@ kbd {
 }
 .toast.error { background: var(--danger); color: var(--on-danger); }
 
+/* ---------- Narrow forms: stack by the form's own width, not the window's ---------- */
+@container sheet-main (max-width: 40rem) {
+  .form-group { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
+  .form-group > label, .form-label { padding-top: 0; }
+  .ctl-switch { padding-top: var(--space-1); }
+  .api-key-row > .input-with-action, .model-picker-row > .form-select, .inline > .form-input { flex-basis: 100%; }
+  .act { align-items: stretch; }
+  .act > .action-status { flex: 1 1 100%; margin-right: 0; order: 2; }
+}
+
 /* ---------- Narrower windows ---------- */
+/* Short desktop windows: the rail scrolls itself and drops its heading so the links stay reachable. */
+@media (max-height: 560px) {
+  .rail-kicker { display: none; }
+  .rail-nav { margin-top: var(--space-2); }
+  .rail-foot { padding: var(--space-2) var(--space-4); }
+}
+
 @media (max-width: 1080px) {
   .sheet { grid-template-columns: minmax(0, 1fr); }
   .sheet-side { border-left: 0; }
@@ -538,11 +570,6 @@ kbd {
   .fig:nth-child(3) { border-left: 0; }
   .fig:nth-child(n + 3) { border-top: 1px solid var(--edge); }
 
-  .form-group { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
-  .form-group > label, .form-label { padding-top: 0; }
-  .ctl-switch { padding-top: var(--space-1); }
-  .api-key-row, .model-picker-row, .inline { flex-wrap: wrap; }
-  .api-key-row > .input-with-action, .model-picker-row > .form-select, .inline > .form-input { flex-basis: 100%; }
   .color-field { flex: 1 1 100%; }
   .toolbar-actions { width: 100%; justify-content: flex-start; }
   .search-input { width: 100%; flex: 1 1 100%; }
@@ -571,6 +598,21 @@ kbd {
   .rules-table td:nth-child(2) { grid-column: 1 / 3; grid-row: 2; }
   .rules-table td:nth-child(3) { grid-column: 1 / 3; grid-row: 3; }
   .rules-table td.rule-action { grid-column: 3; grid-row: 1 / span 3; align-self: center; justify-self: end; }
+}
+
+/* 320px: icons go, labels share the row and may wrap; long values wrap rather than overlap. */
+@media (max-width: 480px) {
+  .nav-item .material-symbols-rounded { display: none; }
+  .nav-item { padding: 0 var(--space-1); white-space: normal; text-align: center; }
+  .band-title { overflow-wrap: anywhere; }
+  .provider-row, .row-l { min-width: 0; }
+  .provider-row-copy, .row-l .k, .setting-name, .setting-description { overflow-wrap: anywhere; }
+  .strategy-choice { flex-direction: column; }
+  .strategy-choice label + label span { border-top: 1px solid var(--control-border); border-left: 0; }
+  .facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .facts dd { text-align: left; }
+  .sechead { flex-wrap: wrap; }
+  .act > .btn { flex: 1 1 100%; white-space: normal; }
 }
 
 @media (prefers-reduced-motion: reduce) {

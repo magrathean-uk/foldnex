@@ -19,6 +19,8 @@ const PROVIDER_NAME_XAI = ai.PROVIDER_CATALOG.xai.name;
 const PROVIDER_USAGE_KEY = 'foldnex_provider_usage_v1';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+const scrollLog = [];
+
 class FakeElement {
   static created = 0;
   constructor(tag, attributes = {}) {
@@ -87,7 +89,7 @@ class FakeElement {
   }
   focus() { this.focused = true; }
   click() {}
-  scrollIntoView() {}
+  scrollIntoView() { scrollLog.push(`into:${this.id}`); }
   descendants() { return this.children.flatMap(child => child instanceof FakeElement ? [child, ...child.descendants()] : []); }
   matches(selector) {
     const tag = selector.match(/^[a-z]+/)?.[0];
@@ -124,6 +126,7 @@ async function openOptions({
   permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null,
   realRules = null, confirmAnswer = true, confirmPrompts = [], commands = undefined
 } = {}) {
+  scrollLog.length = 0;
   const root = parseOptions();
   const local = { ...storedLocal, ...(run ? { foldnex_last_run: run } : {}),
     ...(realRules ? { foldnex_learning_schema_version: 2, foldnex_learned_rules: realRules } : {}) };
@@ -207,7 +210,7 @@ async function openOptions({
     window: {
       matchMedia: () => ({ matches: true }),
       addEventListener(type, listener) { (windowListeners[type] ||= []).push(listener); },
-      scrollTo() {}
+      scrollTo() { scrollLog.push('window-top'); }
     },
     location,
     history: { replaceState() { location.hash = ''; } },
@@ -224,7 +227,7 @@ async function openOptions({
   await flush();
   assert.deepEqual(warnings, [], 'settings initialization should succeed');
   return {
-    root, sync, local, requests, catalogRequests,
+    root, sync, local, requests, scrollLog, catalogRequests,
     byId: id => context.document.getElementById(id),
     async navigateHash(hash) {
       if (location.hash === hash) return;
@@ -2001,4 +2004,59 @@ test('each clear action touches only its own records', async () => {
   await options.byId('btnClearDiagnostics').fire('click');
   assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false);
   assert.deepEqual(options.local[PROVIDER_USAGE_KEY], usage, 'usage ledger untouched by clearing run history');
+});
+
+const OPTIONS_CSS = await readFile(new URL('../options/options.css', import.meta.url), 'utf8');
+
+test('deep links scroll once to their own target and never reset to the top afterwards', async () => {
+  const rules = await openOptions({ initialHash: '#rules' });
+  assert.equal(rules.byId('tab-learning').classList.contains('active'), true);
+  assert.deepEqual(rules.scrollLog.filter(entry => entry !== 'into:undefined'), ['into:rulesRegister']);
+  const engine = await openOptions({ initialHash: '#engine', sync: { provider: 'offline' } });
+  assert.equal(engine.scrollLog.includes('window-top'), false);
+  // A plain tab click still starts the new tab at the top.
+  await engine.byId('nav-behavior').fire('click');
+  assert.equal(engine.scrollLog.includes('window-top'), true);
+});
+
+test('the active legacy engine is shown first and its disclosures open', async () => {
+  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' } });
+  assert.equal(options.byId('providerLegacy').open, true);
+  assert.equal(options.byId('engineChange').open, true);
+  const html = OPTIONS_HTML;
+  assert.ok(html.indexOf('id="providerSelectorName"') < html.indexOf('id="engineChange"'), 'configuration leads the Change engine disclosure');
+  assert.match(html, /<summary class="change-summary">Change engine<\/summary>/);
+  const closed = await openOptions({ sync: { provider: 'offline' } });
+  assert.equal(closed.byId('engineChange').open, false);
+});
+
+test('actionable errors stay beside their controls until resolved', async () => {
+  const gemini = await openOptions({ sync: { provider: 'gemini_api' } });
+  await gemini.byId('btnTestGemini').fire('click');
+  assert.match(gemini.byId('geminiTestStatus').textContent, /Enter a Gemini API key/);
+  assert.equal(gemini.byId('geminiTestStatus').classList.contains('is-warning'), true);
+  const rules = await openOptions();
+  await rules.byId('btnAddRule').fire('click');
+  const status = rules.byId('addRuleStatus');
+  assert.notEqual(status.textContent, '');
+  assert.equal(status.classList.contains('is-warning'), true);
+  assert.equal(status.getAttribute('role'), 'alert');
+});
+
+test('layout: forms stack by their own width, Rules gets spare width and the toast never blocks fields', () => {
+  assert.match(OPTIONS_CSS, /container-type: inline-size/);
+  assert.match(OPTIONS_CSS, /@container sheet-main \(max-width: 40rem\)[^}]*\n?[^}]*form-group \{ grid-template-columns: minmax\(0, 1fr\)/);
+  // The window-width breakpoints no longer decide the label track.
+  const narrow = OPTIONS_CSS.slice(OPTIONS_CSS.indexOf('@media (max-width: 760px)'));
+  assert.doesNotMatch(narrow.slice(0, narrow.indexOf('@media (prefers')), /\.form-group \{/);
+  assert.match(OPTIONS_CSS, /\.sheet-rules \{ grid-template-columns: minmax\(0, 1fr\) clamp\(13rem, 20%, 17rem\)/);
+  assert.match(OPTIONS_HTML, /class="sheet sheet-rules"/);
+  assert.match(OPTIONS_CSS, /\.model-picker-row, \.inline \{ flex-wrap: wrap/);
+  assert.match(OPTIONS_CSS, /\.toast \{[^}]*pointer-events: none/);
+  // Short desktop windows: the rail scrolls itself; 320px simplifies navigation.
+  assert.match(OPTIONS_CSS, /\.rail \{[^}]*overflow-y: auto/);
+  assert.match(OPTIONS_CSS, /@media \(max-height: 560px\)/);
+  assert.match(OPTIONS_CSS, /@media \(max-width: 480px\)[\s\S]*\.nav-item \.material-symbols-rounded \{ display: none/);
+  // Repeated figures are a compact line, not four large cells.
+  assert.doesNotMatch(OPTIONS_CSS, /repeat\(4, minmax/);
 });

@@ -60,16 +60,6 @@
 
         <div class="sheet">
           <div class="sheet-main">
-            <section class="ssec engine-group" aria-labelledby="engineGroupTitle">
-              <div class="sechead">
-                <h2 id="engineGroupTitle" class="sectitle">Engine</h2>
-                <span id="engineCount" class="sechead-aside"></span>
-              </div>
-              <div id="providerPicker" class="provider-picker">
-                <div id="providerList" class="provider-list" role="group" aria-labelledby="engineGroupTitle"></div>
-              </div>
-            </section>
-
             <!-- Shown while first-run Cloud setup waits for a key; the saved engine stays active until then. -->
             <div id="pendingEngineNote" class="note wash-warn pending-engine-note hidden" role="status"></div>
 
@@ -244,6 +234,19 @@
                 </div>
               </section>
             </section>
+            <details id="engineChange" class="ssec engine-change">
+              <summary class="change-summary">Change engine</summary>
+            <section class="engine-group" aria-labelledby="engineGroupTitle">
+              <div class="sechead">
+                <h2 id="engineGroupTitle" class="sectitle">Engine</h2>
+                <span id="engineCount" class="sechead-aside"></span>
+              </div>
+              <div id="providerPicker" class="provider-picker">
+                <div id="providerList" class="provider-list" role="group" aria-labelledby="engineGroupTitle"></div>
+              </div>
+            </section>
+
+            </details>
           </div>
 
           <div class="sheet-side">
@@ -295,7 +298,7 @@
           </dl>
         </header>
 
-        <div class="sheet">
+        <div class="sheet sheet-rules">
           <div class="sheet-main">
             <section class="ssec add-rule" aria-labelledby="addRuleTitle">
               <div class="sechead">
@@ -341,10 +344,11 @@
               <div class="act">
                 <button id="btnAddRule" class="btn fill" type="button">Add rule</button>
                 <button id="btnCancelRuleEdit" class="lnk hidden" type="button">Cancel</button>
+                <span id="addRuleStatus" class="form-help action-status" role="alert"></span>
               </div>
             </section>
 
-            <section class="ssec rules-table-container" aria-labelledby="rulesTitle">
+            <section id="rulesRegister" class="ssec rules-table-container" aria-labelledby="rulesTitle">
               <div class="sechead sechead-wrap">
                 <h2 id="rulesTitle" class="sectitle">Your rules</h2>
                 <div class="toolbar-actions">

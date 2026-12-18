@@ -232,7 +232,7 @@ function describeRuleBatch(result, label) {
 /**
  * Switch tabs in options layout
  */
-function activateSettingsTab(item) {
+function activateSettingsTab(item, { resetScroll = true } = {}) {
   navItems.forEach(navItem => {
     const active = navItem === item;
     navItem.classList.toggle('active', active);
@@ -240,9 +240,12 @@ function activateSettingsTab(item) {
     navItem.tabIndex = active ? 0 : -1;
   });
   tabPanels.forEach(panel => panel.classList.toggle('active', panel.id === `tab-${item.dataset.tab}`));
-  requestAnimationFrame(() => {
-    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
-  });
+  // A deep link scrolls once to its own target; a reset here would race it.
+  if (resetScroll) {
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    });
+  }
 }
 
 navItems.forEach((item, index) => {
@@ -515,6 +518,8 @@ function showSelectedEngine(provider, { focusDetails = false } = {}) {
   if (LEGACY_PROVIDERS.includes(provider)) {
     const legacy = document.getElementById('providerLegacy');
     if (legacy) legacy.open = true;
+    const change = document.getElementById('engineChange');
+    if (change) change.open = true;
   }
   renderFigures();
   if (focusDetails) focusProviderDetails(provider);
@@ -1303,6 +1308,7 @@ btnSaveGemini.addEventListener('click', async () => {
 btnTestGemini.addEventListener('click', async () => {
   const key = geminiApiKey.value.trim();
   if (!key) {
+    setOutcome(geminiTestStatus, 'Enter a Gemini API key first.', true);
     showToast('Please enter a Gemini API key first.', 'error');
     return;
   }
@@ -1350,6 +1356,7 @@ btnSaveCompatible.addEventListener('click', async () => {
   const baseUrlName = providerSettingKey(provider, 'baseUrl');
   const model = compatibleModel.value.trim() || config.defaultModel;
   if (provider === 'openai' && isOpenAIResponsesOnlyModel(model)) {
+    setOutcome(compatibleSaveStatus, 'Choose an OpenAI Chat Completions model.', true);
     showToast('Choose an OpenAI Chat Completions model.', 'error');
     return;
   }
@@ -1366,6 +1373,7 @@ btnSaveCompatible.addEventListener('click', async () => {
   };
   const hasAuth = Boolean(secrets[apiKeyName] || (provider === 'openai' && secrets.openaiOAuthToken));
   if (provider === 'openai' && pendingCloudProvider === 'openai' && !hasAuth) {
+    setOutcome(compatibleSaveStatus, 'Enter an OpenAI API key or bearer token, then save.', true);
     showToast('Enter an OpenAI API key or bearer token, then save.', 'error');
     return;
   }
@@ -1454,12 +1462,14 @@ btnTestCompatible.addEventListener('click', async () => {
   const config = PROVIDER_CATALOG[provider];
   const selectedModel = compatibleModel.value.trim() || config.defaultModel;
   if (provider === 'openai' && isOpenAIResponsesOnlyModel(selectedModel)) {
+    setOutcome(compatibleTestStatus, 'Choose an OpenAI Chat Completions model.', true);
     showToast('Choose an OpenAI Chat Completions model.', 'error');
     return;
   }
   const keyOrToken = compatibleApiKey.value.trim()
     || (provider === 'openai' ? openaiOAuthToken.value.trim() : '');
   if (!keyOrToken && !config.keyOptional) {
+    setOutcome(compatibleTestStatus, `Enter a ${config.name} API key first.`, true);
     showToast(`Enter a ${config.name} API key first.`, 'error');
     return;
   }
@@ -1789,8 +1799,11 @@ async function saveRuleForm(confirmedReplace = false) {
 
   clearRulesNotice();
   hideReplacePrompt();
+  const addRuleStatus = document.getElementById('addRuleStatus');
+  if (addRuleStatus) setOutcome(addRuleStatus, '');
   const checked = LearningCache.normaliseRule({ pattern: rawPattern, category: rawCategory, color });
   if (!checked.rule) {
+    if (addRuleStatus) setOutcome(addRuleStatus, checked.error, true);
     showToast(checked.error, 'error');
     return;
   }
@@ -2061,13 +2074,15 @@ for (const event of ['onAdded', 'onRemoved']) {
 async function openEngineSection() {
   if (location.hash === '#rules') {
     history.replaceState(null, '', `${location.pathname}${location.search}`);
-    activateSettingsTab(document.getElementById('nav-learning'));
+    activateSettingsTab(document.getElementById('nav-learning'), { resetScroll: false });
+    const register = document.getElementById('rulesRegister');
+    requestAnimationFrame(() => register?.scrollIntoView?.({ behavior: 'auto', block: 'start' }));
     return;
   }
   if (location.hash !== '#engine' && location.hash !== '#openai') return;
   const openaiRequested = location.hash === '#openai';
   history.replaceState(null, '', `${location.pathname}${location.search}`);
-  activateSettingsTab(document.getElementById('nav-providers'));
+  activateSettingsTab(document.getElementById('nav-providers'), { resetScroll: false });
   const { provider, setupChoice } = await chrome.storage.sync.get(['provider', 'setupChoice']);
   const current = resolveProvider(provider);
   if (pendingCloudProvider === 'openai' || (openaiRequested && current !== 'openai') || (setupChoice === 'cloud' && !isCloudProvider(current))) {
