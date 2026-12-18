@@ -47,40 +47,6 @@
       <p id="actionNote" class="action-note">Only exact page matches close; a plain #section link is the same page. Ungrouping does not reopen closed tabs.</p>
     </div>
 
-    <!-- First-run choice, shown until setupChoice is saved. Clean up stays usable. -->
-    <section id="setupCard" class="setup-card hidden" aria-labelledby="setupTitle">
-      <div class="sechead">
-        <h2 id="setupTitle" class="setup-title">Optional: choose an engine</h2>
-      </div>
-      <p class="setup-intro">Offline cleanup works now. Choose another engine now or later in Settings.</p>
-      <div class="setup-choices">
-        <button type="button" class="setup-choice" data-choice="offline" aria-labelledby="setupOfflineName" aria-describedby="setupOfflineCopy">
-          <span class="setup-choice-head">
-            <span id="setupOfflineName" class="setup-choice-name">Offline smart mode</span>
-            <span class="setup-word st-ok">Free, private</span>
-            <span class="setup-pill current hidden">Current</span>
-          </span>
-          <span id="setupOfflineCopy" class="setup-choice-copy">Suggests task groups from tab titles and addresses on this device. No API key is needed. Nothing is sent.</span>
-        </button>
-        <button type="button" class="setup-choice" data-choice="cloud" aria-labelledby="setupCloudName" aria-describedby="setupCloudCopy setupCloudDetail">
-          <span class="setup-choice-head">
-            <span id="setupCloudName" class="setup-choice-name">Cloud AI</span>
-            <span class="setup-word st-info">Your API key</span>
-            <span class="setup-pill current hidden">Current</span>
-          </span>
-          <span id="setupCloudCopy" class="setup-choice-copy">Use your own API key to connect to a cloud provider.</span>
-          <span id="setupCloudDetail" class="setup-choice-detail">In regular windows, By task can send page titles and short site hints to your provider. Your provider may charge for requests.</span>
-        </button>
-        <button type="button" id="setupKeepChoice" class="setup-choice hidden" data-choice="keep" aria-labelledby="setupKeepName" aria-describedby="setupKeepCopy" aria-current="true">
-          <span class="setup-choice-head">
-            <span id="setupKeepName" class="setup-choice-name">Keep Ollama</span>
-            <span class="setup-pill current">Current</span>
-          </span>
-          <span id="setupKeepCopy" class="setup-choice-copy">Runs through the Ollama server on this device, which can itself run cloud models.</span>
-        </button>
-      </div>
-    </section>
-
     <!-- A model plan that arrived after its cleanup; applied only on Apply. -->
     <div id="planOffer" class="note wash-warn plan-offer hidden" role="status" aria-live="polite">
       <span class="plan-offer-text">
@@ -92,16 +58,6 @@
         <button id="btnKeepPlan" class="link-btn plan-offer-btn" type="button">Keep current</button>
         <button id="btnRetryOffer" class="link-btn plan-offer-btn hidden" type="button">Check again</button>
       </span>
-    </div>
-
-    <!-- The window's groups after a cleanup, in Chrome's own group colours. -->
-    <section id="groupRegister" class="register hidden" aria-label="Groups in this window">
-      <ul id="groupList" class="register-list"></ul>
-    </section>
-
-    <!-- Engine problems, and a private window, as one washed note. -->
-    <div id="engineNote" class="note hidden">
-      <b id="engineNoteWord"></b> <span id="engineNoteAction" class="hidden"></span> <span id="engineHint" class="engine-hint hidden"></span>
     </div>
 
     <section class="engine" aria-label="How tabs are sorted">
@@ -144,6 +100,11 @@
       </div>
     </section>
 
+    <!-- Engine problems, and a private window, as one washed note. -->
+    <div id="engineNote" class="note hidden">
+      <b id="engineNoteWord"></b> <span id="engineNoteAction" class="hidden"></span> <span id="engineHint" class="engine-hint hidden"></span>
+    </div>
+
     <div class="row toggle-row">
       <span class="row-k">
         <b id="oneClickTitle">Run from toolbar</b>
@@ -158,6 +119,52 @@
     <div class="act act-quiet">
       <button id="btnUngroup" class="link-btn quiet-btn" type="button">Ungroup this window</button>
     </div>
+
+    <!-- First-run choice, shown until setupChoice is saved. Clean up stays usable. -->
+    <section id="setupCard" class="setup-card hidden" aria-labelledby="setupTitle">
+      <div class="sechead">
+        <h2 id="setupTitle" class="setup-title">Optional: choose an engine</h2>
+      </div>
+      <p class="setup-intro">Offline cleanup works now. Choose another engine now or later in Settings.</p>
+      <div class="setup-choices">
+        <button type="button" class="setup-choice" data-choice="offline" aria-labelledby="setupOfflineName" aria-describedby="setupOfflineCopy">
+          <span class="setup-choice-head">
+            <span id="setupOfflineName" class="setup-choice-name">Offline smart mode</span>
+            <span class="setup-word st-ok">Free, private</span>
+            <span class="setup-pill current hidden">Current</span>
+          </span>
+          <span id="setupOfflineCopy" class="setup-choice-copy">Suggests task groups from tab titles and addresses on this device. No API key is needed. Nothing is sent.</span>
+        </button>
+        <button type="button" class="setup-choice" data-choice="cloud" aria-labelledby="setupCloudName" aria-describedby="setupCloudCopy setupCloudDetail">
+          <span class="setup-choice-head">
+            <span id="setupCloudName" class="setup-choice-name">Cloud AI</span>
+            <span class="setup-word st-info">Your API key</span>
+            <span class="setup-pill current hidden">Current</span>
+          </span>
+          <span id="setupCloudCopy" class="setup-choice-copy">Use your own API key to connect to a cloud provider.</span>
+          <span id="setupCloudDetail" class="setup-choice-detail">In regular windows, By task can send page titles and short site hints to your provider. Your provider may charge for requests.</span>
+        </button>
+        <button type="button" id="setupKeepChoice" class="setup-choice hidden" data-choice="keep" aria-labelledby="setupKeepName" aria-describedby="setupKeepCopy" aria-current="true">
+          <span class="setup-choice-head">
+            <span id="setupKeepName" class="setup-choice-name">Keep Ollama</span>
+            <span class="setup-pill current">Current</span>
+          </span>
+          <span id="setupKeepCopy" class="setup-choice-copy">Runs through the Ollama server on this device, which can itself run cloud models.</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- The window's groups: a summary first, then the register on request. -->
+    <section id="groupRegister" class="register hidden" aria-label="Groups in this window">
+      <button id="btnGroupRegister" class="row register-toggle" type="button" aria-expanded="false" aria-controls="groupList">
+        <span class="row-k">
+          <b id="groupSummary">Groups</b>
+          <span id="groupCreated" class="hidden"></span>
+        </span>
+        <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"/></svg>
+      </button>
+      <ul id="groupList" class="register-list hidden"></ul>
+    </section>
 
     <footer class="footer">
       <span id="appVersion">Foldnex 2026.12</span>

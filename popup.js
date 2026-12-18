@@ -42,6 +42,9 @@ const statDuplicates = document.getElementById('statDuplicates');
 const factsDot = document.getElementById('factsDot');
 const groupRegister = document.getElementById('groupRegister');
 const groupList = document.getElementById('groupList');
+const btnGroupRegister = document.getElementById('btnGroupRegister');
+const groupSummary = document.getElementById('groupSummary');
+const groupCreated = document.getElementById('groupCreated');
 const engineNote = document.getElementById('engineNote');
 const engineNoteWord = document.getElementById('engineNoteWord');
 const engineNoteAction = document.getElementById('engineNoteAction');
@@ -497,7 +500,16 @@ btnRetryScan.addEventListener('click', () => {
 });
 
 /** The window's groups after a cleanup, with Chrome's own colours and tab counts. */
-async function renderGroupRegister(windowId) {
+const REGISTER_OPEN_MAX = 3;
+let registerChoice = null; // the user's own open/closed choice, kept across refreshes
+
+function setRegisterOpen(open) {
+  btnGroupRegister.setAttribute('aria-expanded', String(open));
+  groupList.classList.toggle('hidden', !open);
+}
+
+/** `created` is the number of groups the last action made, or undefined when unknown. */
+async function renderGroupRegister(windowId, created) {
   if (!Number.isInteger(windowId) || !chrome.tabGroups?.query) return;
   try {
     const [groups, tabs] = await Promise.all([
@@ -535,11 +547,27 @@ async function renderGroupRegister(windowId) {
       });
     groupList.textContent = '';
     groupList.append(...rows);
-    groupRegister.classList.toggle('hidden', rows.length === 0);
+    const known = Number.isInteger(created) && created >= 0;
+    let grouped = 0;
+    for (const n of counts.values()) grouped += n;
+    groupSummary.textContent = rows.length === 0
+      ? 'No groups now'
+      : `${plural(rows.length, 'group', 'groups')} now · ${plural(grouped, 'tab', 'tabs')}`;
+    groupSummary.title = 'Groups in this window at the moment';
+    groupCreated.textContent = known ? `${plural(created, 'group', 'groups')} just created` : '';
+    groupCreated.classList.toggle('hidden', !known);
+    btnGroupRegister.disabled = rows.length === 0;
+    setRegisterOpen(rows.length > 0 && (registerChoice ?? rows.length <= REGISTER_OPEN_MAX));
+    groupRegister.classList.toggle('hidden', rows.length === 0 && !known);
   } catch {
     groupRegister.classList.add('hidden');
   }
 }
+
+btnGroupRegister.addEventListener('click', () => {
+  registerChoice = btnGroupRegister.getAttribute('aria-expanded') !== 'true';
+  setRegisterOpen(registerChoice);
+});
 
 function hideGroupRegister() {
   groupRegister.classList.add('hidden');
@@ -673,6 +701,7 @@ function renderEngineView() {
     summary = model ? `${config.name} · ${model}` : config.name;
   }
   engineSummary.textContent = summary;
+  engineSummary.title = summary;
 
   const open = btnEngineRow.getAttribute('aria-expanded') === 'true';
   const badgeText = engineBadge.textContent;
@@ -1230,7 +1259,7 @@ btnGroupTabs.addEventListener('click', async () => {
     const settleCounts = () => {
       refreshTabCount();
       refreshStats();
-      renderGroupRegister(res.windowId ?? popupWindowId);
+      renderGroupRegister(res.windowId ?? popupWindowId, Number.isInteger(res.groupsCreated) ? res.groupsCreated : undefined);
     };
     const duplicates = res.duplicateTabsClosed || 0;
     const duplicateSummary = confirmedClosures(duplicates, expectedClosures);
@@ -1258,7 +1287,7 @@ btnGroupTabs.addEventListener('click', async () => {
       showStatus(`${upkeepLine(res)}${duplicateSummary}`, 'success');
       refreshTabCount();
       refreshStats();
-      renderGroupRegister(res.windowId ?? popupWindowId);
+      renderGroupRegister(res.windowId ?? popupWindowId, Number.isInteger(res.groupsCreated) ? res.groupsCreated : undefined);
       hideStatusAfter(3500);
       return;
     }
@@ -1277,7 +1306,7 @@ btnGroupTabs.addEventListener('click', async () => {
 
     if (res.groupsCreated === 0) {
       refreshTabCount();
-      renderGroupRegister(res.windowId ?? popupWindowId);
+      renderGroupRegister(res.windowId ?? popupWindowId, Number.isInteger(res.groupsCreated) ? res.groupsCreated : undefined);
       if (duplicates > 0) {
         showStatus(`Cleanup complete.${duplicateSummary}`, 'success');
       } else {
@@ -1315,7 +1344,7 @@ btnGroupTabs.addEventListener('click', async () => {
 
     refreshTabCount();
     refreshStats();
-    renderGroupRegister(res.windowId ?? popupWindowId);
+    renderGroupRegister(res.windowId ?? popupWindowId, Number.isInteger(res.groupsCreated) ? res.groupsCreated : undefined);
     if (!res.planPending) hideStatusAfter(3500);
   } catch (error) {
     settleOwnAction();
@@ -1351,7 +1380,7 @@ btnApplyPlan.addEventListener('click', async () => {
       showStatus(`Applied the late grouping: ${res.groupsCreated === 1 ? '1 group' : `${res.groupsCreated} groups`}.`, 'success');
       refreshTabCount();
       refreshStats();
-      renderGroupRegister(popupWindowId);
+      renderGroupRegister(popupWindowId, Number.isInteger(res.groupsCreated) ? res.groupsCreated : undefined);
     } else if (res?.reason === 'changed') {
       showStatus('The window changed, so the late grouping was dropped. Run a cleanup again.', 'warning');
     } else if (res?.reason === 'failed') {

@@ -2,7 +2,7 @@
  * count, one facts line, one filled button, then rows. Lines, not cards.
  * Follows the OS theme through tokens.css; 400 px wide (Chrome's popup). */
 html { background: var(--worksheet); }
-body { width: var(--popup-width); font-size: var(--fs-body); line-height: var(--lh-body); background: var(--worksheet); color: var(--text); }
+body { width: min(var(--popup-width), 100vw); min-width: 0; overflow-x: hidden; font-size: var(--fs-body); line-height: var(--lh-body); background: var(--worksheet); color: var(--text); }
 .container { display: flex; flex-direction: column; }
 p { margin: 0; }
 .ico { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
@@ -18,10 +18,10 @@ p { margin: 0; }
 .icon-btn:hover { color: var(--text); background: var(--tint-hover); }
 
 /* Hero: kicker, count, facts line */
-.hero { padding: var(--space-6) var(--space-4) var(--space-3); }
+.hero { padding: var(--space-4) var(--space-4) var(--space-2); }
 .kicker { color: var(--accent); font-size: var(--fs-caption); line-height: var(--lh-caption); letter-spacing: .04em; text-transform: uppercase; }
-.tab-count { margin-top: var(--space-1); color: var(--text-2); font-size: 16px; line-height: 48px; }
-.tab-count-number { margin-right: var(--space-1); color: var(--text); font-size: 44px; font-weight: var(--weight-semibold); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.tab-count { margin-top: var(--space-1); color: var(--text-2); font-size: 16px; line-height: 40px; }
+.tab-count-number { margin-right: var(--space-1); color: var(--text); font-size: 34px; font-weight: var(--weight-semibold); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
 .facts { margin-top: var(--space-1); color: var(--text-2); overflow-wrap: anywhere; }
 .status-box.error { margin: 0 calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4); background: var(--tint-danger); }
 .status-box.error .status-msg { color: var(--text); }
@@ -39,7 +39,7 @@ p { margin: 0; }
 @media (prefers-reduced-motion: reduce) { .meter i { left: 0; width: 100%; opacity: .5; animation: none; } }
 
 /* The one filled button */
-.act { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-4); }
+.act { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
 .decision { flex-basis: 100%; display: flex; flex-direction: column; gap: var(--space-1); }
 .decision-line { margin: 0; color: var(--text); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .decision-retry { align-self: flex-start; }
@@ -69,8 +69,16 @@ p { margin: 0; }
 .plan-offer-actions { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
 .plan-offer-btn { flex: none; font-weight: var(--weight-semibold); }
 
-/* Group register: Chrome's own group colours as 8 px squares */
-.register-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--rule); }
+/* Group register: a summary row, then Chrome's own group colours as 8 px squares.
+ * The list scrolls inside its own box so long results never push the controls. */
+.register { border-top: 1px solid var(--rule); }
+.register-toggle { border-top: 0; cursor: pointer; }
+.register-toggle:hover:not(:disabled) { background: var(--tint-hover); }
+.register-toggle:disabled { cursor: default; }
+.register-toggle:disabled .chev { visibility: hidden; }
+.register-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.register-toggle .row-k span { font-variant-numeric: tabular-nums; }
+.register-list { margin: 0; padding: 0; list-style: none; max-height: 176px; overflow-y: auto; overscroll-behavior: contain; border-top: .5px solid var(--hairline); }
 .register-row { display: flex; align-items: center; gap: var(--space-3); min-height: var(--target); padding: var(--space-2) var(--space-4); }
 .register-row + .register-row { border-top: .5px solid var(--hairline); }
 .gmark { width: 8px; height: 8px; flex: none; background: var(--group-grey); }
@@ -80,7 +88,7 @@ p { margin: 0; }
 .gmark.g-purple { background: var(--group-purple); } .gmark.g-cyan { background: var(--group-cyan); }
 .gmark.g-orange { background: var(--group-orange); }
 .register-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.register-count { flex: none; font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.register-count { flex: none; min-width: 4.5em; text-align: right; font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .register-count small { margin-left: var(--space-1); color: var(--text-2); font-size: var(--fs-body); font-weight: var(--weight-regular); }
 
 /* Rows: engine and Run from toolbar */
@@ -91,6 +99,7 @@ p { margin: 0; }
 .row-k { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .row-k b { font-weight: var(--weight-semibold); }
 .row-k span { color: var(--text-2); }
+.engine-row .row-k span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .badge { flex: none; max-width: 50%; color: var(--text-2); font-weight: var(--weight-semibold); text-align: right; overflow-wrap: anywhere; }
 .badge.ready { color: var(--success); }
 .badge.warning { color: var(--warning); }

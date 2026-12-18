@@ -1397,3 +1397,73 @@ test('the popup shows the shortcut Chrome has assigned and hides it when none is
   const none = await openPopup({ commands: [{ name: 'group-tabs', shortcut: '' }] });
   assert.equal(none.byId('tabShortcut').classList.contains('hidden'), true, 'an unassigned shortcut is not advertised');
 });
+
+const POPUP_CSS = await readFile(new URL('../popup.css', import.meta.url), 'utf8');
+
+function syntheticGroups(count) {
+  const tabs = [];
+  const groups = [];
+  for (let i = 0; i < count; i += 1) {
+    groups.push({ id: 100 + i, windowId: 1, title: i === 0 ? 'A very long synthetic group name that has to wrap rather than clip across lines' : `Group ${i}`, color: 'blue' });
+    tabs.push({ id: 1 + i * 2, index: i * 2, windowId: 1, url: `https://s${i}.example/a`, groupId: 100 + i });
+    tabs.push({ id: 2 + i * 2, index: i * 2 + 1, windowId: 1, url: `https://s${i}.example/b`, groupId: 100 + i });
+  }
+  return { tabs, groups };
+}
+
+test('the group summary counts current groups apart from groups just created, for zero, one, ten and eleven groups', async () => {
+  for (const [count, created, summary] of [
+    [1, 1, '1 group now · 2 tabs'],
+    [10, 4, '10 groups now · 20 tabs'],
+    [11, 11, '11 groups now · 22 tabs']
+  ]) {
+    const { tabs, groups } = syntheticGroups(count);
+    const popup = await openPopup({ windowTabs: tabs, groups, groupingResult: { source: 'offline', groupsCreated: created, windowId: 1 } });
+    await popup.byId('btnGroupTabs').click();
+    await sleep(10);
+    assert.equal(popup.byId('groupSummary').textContent, summary);
+    assert.equal(popup.byId('groupCreated').textContent, `${created} ${created === 1 ? 'group' : 'groups'} just created`);
+    assert.equal(popup.byId('groupList').children.length, count);
+    // Short results open by themselves; long ones wait behind the summary.
+    assert.equal(popup.byId('btnGroupRegister').getAttribute('aria-expanded'), String(count <= 3));
+  }
+  const empty = await openPopup({ windowTabs: [], groups: [], groupingResult: { source: 'offline', groupsCreated: 0, windowId: 1 } });
+  await empty.byId('btnGroupTabs').click();
+  await sleep(10);
+  assert.equal(empty.byId('groupSummary').textContent, 'No groups now');
+  assert.equal(empty.byId('groupCreated').textContent, '0 groups just created');
+  assert.equal(empty.byId('btnGroupRegister').disabled, true);
+});
+
+test('the register opens from its summary and keeps the user\'s choice when it refreshes', async () => {
+  const { tabs, groups } = syntheticGroups(10);
+  const popup = await openPopup({ windowTabs: tabs, groups, groupingResult: { source: 'offline', groupsCreated: 10, windowId: 1 } });
+  await popup.byId('btnGroupTabs').click();
+  await sleep(10);
+  assert.equal(popup.byId('groupList').classList.contains('hidden'), true);
+  await popup.byId('btnGroupRegister').click();
+  assert.equal(popup.byId('groupList').classList.contains('hidden'), false);
+  await popup.byId('btnGroupTabs').click();
+  await sleep(10);
+  assert.equal(popup.byId('btnGroupRegister').getAttribute('aria-expanded'), 'true');
+});
+
+test('core actions come before setup, the group register and engine explanations, so growing content never moves them', () => {
+  const at = id => POPUP_HTML.indexOf(`id="${id}"`);
+  assert.ok(at('btnGroupTabs') < at('btnEngineRow'));
+  assert.ok(at('btnEngineRow') < at('enginePanel'));
+  assert.ok(at('enginePanel') < at('engineNote'), 'an expanded explanation sits below its trigger');
+  assert.ok(at('btnUngroup') < at('setupCard'));
+  assert.ok(at('btnUngroup') < at('groupRegister'));
+  assert.ok(at('btnEngineRow') < at('groupRegister'));
+});
+
+test('popup CSS keeps the first view compact, wraps long text and scrolls long registers in their own box', () => {
+  assert.match(POPUP_CSS, /\.tab-count \{[^}]*line-height: 40px/);
+  assert.match(POPUP_CSS, /\.tab-count-number \{[^}]*font-size: 34px/);
+  assert.match(POPUP_CSS, /body \{[^}]*width: min\(var\(--popup-width\), 100vw\)/);
+  assert.match(POPUP_CSS, /\.register-list \{[^}]*max-height: 176px[^}]*overflow-y: auto/);
+  assert.match(POPUP_CSS, /\.register-name \{[^}]*overflow-wrap: anywhere/);
+  assert.match(POPUP_CSS, /\.register-count \{[^}]*tabular-nums[^}]*nowrap/);
+  assert.match(POPUP_CSS, /\.engine-row \.row-k span \{[^}]*line-clamp: 2/);
+});
