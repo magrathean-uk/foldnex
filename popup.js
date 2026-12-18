@@ -217,7 +217,7 @@ function showPlanOffer(visible, { offer = undefined, failed = false } = {}) {
   } else {
     planOfferTitle.textContent = 'Late grouping ready.';
     const proposed = Number.isInteger(known) && known > 0
-      ? `${known === 1 ? '1 group is' : `${known} groups are`} proposed${lastOffer?.createdAt ? `, found ${offerAge(lastOffer.createdAt)}` : ''}. `
+      ? `${plural(known, 'group is', 'groups are')} proposed${lastOffer?.createdAt ? `, found ${offerAge(lastOffer.createdAt)}` : ''}. `
       : 'A grouping is proposed. ';
     planOfferDetail.textContent = `${proposed}Your current grouping stays in place until you apply it.`;
   }
@@ -354,7 +354,7 @@ async function refreshTabCount() {
       statDuplicates.textContent = 'Nothing to group';
       statDuplicates.classList.add('facts-word');
     } else {
-      statDuplicates.textContent = facts.closing > 0 ? `${facts.closing} ${facts.closing === 1 ? 'duplicate' : 'duplicates'}` : 'No duplicates';
+      statDuplicates.textContent = facts.closing > 0 ? plural(facts.closing, 'duplicate', 'duplicates') : 'No duplicates';
     }
     statDuplicates.classList.remove('hidden');
     factsDot.classList.remove('hidden');
@@ -423,7 +423,7 @@ function closableDuplicates(tabs) {
   return { closing, kept };
 }
 
-const tabsPhrase = n => `${n} ${n === 1 ? 'tab' : 'tabs'}`;
+const tabsPhrase = n => plural(n, 'tab', 'tabs');
 
 /** The window line: what a click would close and group. */
 function windowLine(facts) {
@@ -1095,12 +1095,12 @@ function upkeepLine(res) {
   const review = Number(res.upkeepReview) || 0;
   const loose = Number(res.unplacedTabs) || 0;
   const added = [
-    attached > 0 ? `${attached === 1 ? '1 new tab' : `${attached} new tabs`} to existing groups` : '',
-    review > 0 ? `${review === 1 ? '1 tab' : `${review} tabs`} to Review Later` : ''
+    attached > 0 ? `${plural(attached, 'new tab', 'new tabs')} to existing groups` : '',
+    review > 0 ? `${plural(review, 'tab', 'tabs')} to Review Later` : ''
   ].filter(Boolean);
   const clauses = [
     added.length > 0 ? `Added ${added.join(', ')}` : '',
-    loose > 0 ? `${loose === 1 ? '1 tab' : `${loose} tabs`} left ungrouped` : ''
+    loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped` : ''
   ].filter(Boolean);
   return `${clauses.length > 0 ? clauses.join('; ') : 'Kept the groups'}; no request sent.`;
 }
@@ -1121,7 +1121,7 @@ function fallbackSnippet(code) {
 }
 
 const BUSY_ERROR = 'Grouping already in progress';
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const plural = (n, one, many) => `${Number(n).toLocaleString('en-GB')} ${n === 1 ? one : many}`;
 
 /** One line for work the worker reports as running. A provider is named only once a request was dispatched. */
 function describeActive(active) {
@@ -1356,9 +1356,9 @@ btnGroupTabs.addEventListener('click', async () => {
 
     const unplaced = Number(res.unplacedTabs) || 0;
     const unplacedNote = unplaced > 0
-      ? ` ${unplaced === 1 ? '1 tab' : `${unplaced} tabs`} left ungrouped.`
+      ? ` ${plural(unplaced, 'tab', 'tabs')} left ungrouped.`
       : '';
-    const groupCount = `${res.groupsCreated} ${res.groupsCreated === 1 ? 'group' : 'groups'}`;
+    const groupCount = plural(res.groupsCreated, 'group', 'groups');
     if (res.planReviewOnly) {
       // A valid answer, not a provider failure: the model filed everything under Review Later.
       showStatus(`No usable task group survived validation, only Review Later. Created ${groupCount} locally.${duplicateSummary}`, 'warning');
@@ -1415,7 +1415,7 @@ btnApplyPlan.addEventListener('click', async () => {
     const res = response.result;
     showPlanOffer(false);
     if (res?.success) {
-      showStatus(`Applied the late grouping: ${res.groupsCreated === 1 ? '1 group' : `${res.groupsCreated} groups`}.`, 'success');
+      showStatus(`Applied the late grouping: ${plural(res.groupsCreated, 'group', 'groups')}.`, 'success');
       refreshTabCount();
       refreshStats();
       renderGroupRegister(popupWindowId, Number.isInteger(res.groupsCreated) ? res.groupsCreated : undefined);
@@ -1502,12 +1502,12 @@ btnUngroup.addEventListener('click', async () => {
       // Some groups remain: show them and offer the safe next action.
       const remaining = Number(result.remainingGroups) || 0;
       renderGroupRegister(activeTab.windowId);
-      showStatus(`${remaining === 1 ? '1 group remains' : `${remaining} groups remain`}${count > 0 ? ` (${count === 1 ? '1 tab' : `${count} tabs`} ungrouped)` : ''}. Try Ungroup again.`, result.outcome === 'failed' ? 'error' : 'warning');
+      showStatus(`${plural(remaining, 'group remains', 'groups remain')}${count > 0 ? ` (${plural(count, 'tab', 'tabs')} ungrouped)` : ''}. Try Ungroup again.`, result.outcome === 'failed' ? 'error' : 'warning');
       hideStatusAfter(6000);
       return;
     }
     hideGroupRegister();
-    showStatus(Number.isFinite(count) ? `Ungrouped ${count === 1 ? '1 tab' : `${count} tabs`}` : 'Groups removed', 'success');
+    showStatus(Number.isFinite(count) ? `Ungrouped ${plural(count, 'tab', 'tabs')}` : 'Groups removed', 'success');
     hideStatusAfter(2000);
   } catch (error) {
     settleOwnAction();
@@ -1610,7 +1610,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // The footer shows the installed version; the HTML holds the same text as a fallback.
   const version = chrome.runtime.getManifest?.()?.version;
   const versionLabel = document.getElementById('appVersion');
-  if (version && versionLabel) versionLabel.textContent = `Foldnex ${version.split('.').slice(0, 2).join('.')}`;
+  if (version && versionLabel) versionLabel.textContent = `Foldnex ${version}`;
   renderProviderSelect();
   chrome.commands.getAll().then(commands => {
     const { assigned } = describeCommand(commands, 'group-tabs');

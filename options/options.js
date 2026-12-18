@@ -150,7 +150,6 @@ function usesKeyPanel(provider) {
 const HOST_ACCESS_DENIED = `Chrome did not allow access to ${ANTHROPIC_HOST}, so cleanups run locally and nothing is sent. Save or Test connection asks again.`;
 let selectedCompatibleProvider = 'openai';
 let selectedProvider = DEFAULT_PROVIDER;
-let providerTransitionId = 0;
 // Engine whose settings are shown; differs from the saved one only while Cloud setup waits for a key.
 let panelProvider = DEFAULT_PROVIDER;
 let savedProvider = DEFAULT_PROVIDER;
@@ -210,7 +209,7 @@ function clearRulesNotice() {
   notice?.classList.add('hidden');
 }
 
-const plural = (count, one, many = `${one}s`) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
+const plural = (count, one, many = `${one}s`) => `${count.toLocaleString('en-GB')} ${count === 1 ? one : many}`;
 
 /** One accurate sentence set for a batch of rules, from applyRules' counts. */
 function describeRuleBatch(result, label) {
@@ -494,9 +493,7 @@ function focusProviderDetails(provider) {
   const panel = providerPanel(provider);
   if (!panel || !document.getElementById('tab-providers')?.classList.contains('active')) return;
 
-  panel.classList.remove('is-provider-entering');
   requestAnimationFrame(() => {
-    panel.classList.add('is-provider-entering');
     let target = panel;
     if (provider === 'gemini_api') target = geminiApiKey;
     if (usesKeyPanel(provider)) {
@@ -504,7 +501,6 @@ function focusProviderDetails(provider) {
     }
     target.focus({ preventScroll: true });
     panel.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'nearest' });
-    setTimeout(() => panel.classList.remove('is-provider-entering'), 420);
   });
 }
 
@@ -669,7 +665,7 @@ function invalidateModelCatalog(provider) {
   ui.button.disabled = false;
   ui.button.textContent = 'Refresh models';
   ui.status.classList.remove('is-warning');
-  ui.status.textContent = 'Catalog needs refresh for the current connection settings.';
+  ui.status.textContent = 'Catalogue needs refresh for the current connection settings.';
   setOutcome(provider === 'gemini_api' ? geminiTestStatus : compatibleTestStatus, '');
   const testButton = provider === 'gemini_api' ? btnTestGemini : btnTestCompatible;
   testButton.textContent = 'Test connection';
@@ -713,7 +709,7 @@ async function refreshModelCatalog(provider) {
   ui.button.disabled = true;
   ui.button.textContent = 'Loading…';
   ui.status.classList.remove('is-warning');
-  ui.status.textContent = 'Loading the live model catalog…';
+  ui.status.textContent = 'Loading the live model catalogue…';
   try {
     let listedProfiles = null;
     const models = await listProviderModels(provider, { ...context, onProfiles: profiles => { listedProfiles = profiles; } });
@@ -736,7 +732,7 @@ async function refreshModelCatalog(provider) {
     if (isCurrent()) {
       // A failed listing (access not allowed, rejected key, no answer) reads as a warning.
       ui.status.classList.add('is-warning');
-      ui.status.textContent = connectionErrorMessage(error, 'Model catalog request');
+      ui.status.textContent = connectionErrorMessage(error, 'Model catalogue request');
       ensureCustomEntryRoute(ui);
     }
     return false;
@@ -877,7 +873,7 @@ async function loadCompatibleProvider(provider) {
     prefOpenaiPriority.checked = openaiPriorityDraft?.checked ?? (syncData.openaiPriority !== false);
     openaiOAuthToken.value = syncData.openaiOAuthToken || '';
   }
-  compatibleModelsStatus.textContent = 'Loading the provider’s model catalog…';
+  compatibleModelsStatus.textContent = 'Loading the provider’s model catalogue…';
   await refreshModelCatalog(provider);
 }
 

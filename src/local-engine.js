@@ -17,7 +17,7 @@
  */
 
 import { MAX_GROUPS, isGenericGroupName } from './ai-engine.js';
-import { CATEGORY_BY_KEY, CATEGORY_KEYS, REVIEW_GROUP_NAME } from './label-vocabulary.js';
+import { CATEGORY_BY_KEY, CATEGORY_KEYS, GROUP_COLOUR_ORDER, REVIEW_GROUP_NAME } from './label-vocabulary.js';
 import {
   categoryFromSite,
   categoryFromTitle,
@@ -45,7 +45,6 @@ export const LOCAL_SETTINGS = Object.freeze({
   attach: Object.freeze({ representation: 'mean', theta: 0.05 })
 });
 
-const LOCAL_PALETTE = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red'];
 const LOCAL_FALLBACK_NAME = 'Folder';
 const REVIEW_KEY = 'review';
 const NAME_LIMIT = 30;
@@ -457,7 +456,7 @@ function nameGroup(group, memberTabs, memberDetails, idf, tabsById, taken, index
   const sites = siteCounts(memberTabs);
   const site = leader(sites.counts, sites.order);
   const plurality = category.key;
-  const fallbackColor = CATEGORY_BY_KEY.get(plurality)?.color || LOCAL_PALETTE[index % LOCAL_PALETTE.length];
+  const fallbackColor = CATEGORY_BY_KEY.get(plurality)?.color || GROUP_COLOUR_ORDER[index % GROUP_COLOUR_ORDER.length];
   const byCategory = () => ({ name: CATEGORY_BY_KEY.get(plurality).name, color: CATEGORY_BY_KEY.get(plurality).color, dominant: plurality });
   const bySite = () => ({ name: clamp(site.key), color: CATEGORY_BY_KEY.get(plurality)?.color || sites.colors.get(site.key) || fallbackColor, dominant: plurality });
 

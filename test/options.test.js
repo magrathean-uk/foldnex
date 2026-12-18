@@ -428,7 +428,7 @@ test('model catalog and connection test errors never render echoed API credentia
   assert.doesNotMatch(openai.byId('toast').textContent, /synthetic-provider-echoed-key/);
 
   const gemini = await openOptions({ sync: { provider: 'gemini_api' }, catalogError: `Provider body: ${secret}` });
-  assert.equal(gemini.byId('geminiModelsStatus').textContent, 'Model catalog request failed. Check the model and provider status.');
+  assert.equal(gemini.byId('geminiModelsStatus').textContent, 'Model catalogue request failed. Check the model and provider status.');
   assert.doesNotMatch(gemini.byId('geminiModelsStatus').textContent, /synthetic-provider-echoed-key/);
 });
 

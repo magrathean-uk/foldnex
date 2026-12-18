@@ -25,6 +25,7 @@ import {
   DECORATIVE_NAME_WORDS,
   DEMONYMS,
   GENERIC_TOPIC_TOKENS,
+  GROUP_COLOUR_ORDER,
   GROUP_NAME_LIMIT,
   LABEL_CATEGORIES,
   REVIEW_GROUP_NAME,
@@ -819,7 +820,6 @@ export function enforceGroupCeiling(groups, {
 // ---------------------------------------------------------------------------
 
 const PLAN_FALLBACK_NAME = 'Folder';
-const PLAN_PALETTE = ['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red'];
 
 function ownValue(object, key) {
   return object && typeof object === 'object' && Object.hasOwn(object, key) ? object[key] : undefined;
@@ -908,7 +908,7 @@ export function enforcePlan(answer, tabs, {
     const local = localFolderIdentity(memberTabs, byId);
     const group = {
       name: local.name,
-      color: local.color || PLAN_PALETTE[index % PLAN_PALETTE.length],
+      color: local.color || GROUP_COLOUR_ORDER[index % GROUP_COLOUR_ORDER.length],
       tabIds: folder.ids,
       key: `plan:${index}`,
       keys: [`plan:${index}`],

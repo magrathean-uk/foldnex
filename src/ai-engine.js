@@ -554,7 +554,7 @@ async function fetchModelPage(url, headers, { fixedErrors = false } = {}) {
       throw error;
     }
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error('Model catalog request timed out');
+    if (error.name === 'AbortError') throw new Error('Model catalogue request timed out');
     throw fixedErrors ? safeAnthropicError(error) : error;
   } finally {
     clearTimeout(timeoutId);
@@ -577,7 +577,7 @@ function cleanModelIds(ids) {
 export async function listProviderModels(provider, { apiKey = '', baseUrl = '', onProfiles = null } = {}) {
   const config = PROVIDER_CATALOG[provider];
   if (!config || !CLOUD_PROVIDER_MODES.includes(config.mode)) {
-    throw new Error('This provider does not expose a remote model catalog');
+    throw new Error('This provider does not expose a remote model catalogue');
   }
 
   if (provider === 'gemini_api') {
@@ -1546,7 +1546,7 @@ function anthropicHttpError(status, flags = {}) {
  */
 function safeAnthropicError(error) {
   if (error?.fixed || error?.code === 'permission' || error?.code === 'refusal' || error?.code === 'max_tokens') return error;
-  if (error?.name === 'AbortError' || /^(Provider|Model catalog) request timed out/.test(String(error?.message || ''))) return error;
+  if (error?.name === 'AbortError' || /^(Provider|Model catalogue?) request timed out/.test(String(error?.message || ''))) return error;
   return fixedAnthropicError('Anthropic · Claude request failed', 'network');
 }
 

@@ -732,7 +732,7 @@ test('N4: a Models body read cut off by the timeout is reported as a timeout, no
   const original = globalThis.fetch;
   try {
     globalThis.fetch = async () => ({ ok: true, status: 200, async json() { throw new DOMException('This operation was aborted', 'AbortError'); } });
-    await assert.rejects(listProviderModels('anthropic', { apiKey: KEY }), error => error.message === 'Model catalog request timed out');
+    await assert.rejects(listProviderModels('anthropic', { apiKey: KEY }), error => error.message === 'Model catalogue request timed out');
     globalThis.fetch = async () => ({ ok: true, status: 200, async json() { throw new SyntaxError('Unexpected token'); } });
     await assert.rejects(listProviderModels('anthropic', { apiKey: KEY }), error => error.message === 'Anthropic · Claude response could not be read');
   } finally {

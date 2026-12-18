@@ -15,6 +15,8 @@ export const LABEL_VOCAB_VERSION = 'v2';
 // Longest group name Foldnex writes, and the reserved name of the unsure
 // bucket. Here so cache-engine.js and planner.js share them without a cycle.
 export const GROUP_NAME_LIMIT = 30;
+/** Chrome colours handed to automatic groups, in order; the local engine and model plans share it. */
+export const GROUP_COLOUR_ORDER = Object.freeze(['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red']);
 export const REVIEW_GROUP_NAME = 'Review Later';
 
 // Order matters: it breaks ties everywhere (dominant category, lexicon hits).

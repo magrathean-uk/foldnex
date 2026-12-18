@@ -727,7 +727,7 @@ test('Cloud setup with a saved Anthropic key asks Chrome first, on the click its
   assert.equal(popup.sync.setupChoice, 'cloud');
   assert.equal(asked.length, 1, 'asked once');
   const { version } = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
-  assert.equal(popup.byId('appVersion').textContent, `Foldnex ${version.split('.').slice(0, 2).join('.')}`, 'the static text matches the manifest');
+  assert.equal(popup.byId('appVersion').textContent, `Foldnex ${version}`, 'the static text matches the manifest');
   const optionsHtml = await readFile(new URL('../options/options.html', import.meta.url), 'utf8');
   assert.ok(optionsHtml.includes(`>Foldnex ${version}<`), 'Settings shows the manifest version');
 });

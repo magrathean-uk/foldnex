@@ -76,7 +76,7 @@
   --surface-hover: var(--tint-hover);
   --ink: var(--text); --muted: var(--text-2); --quiet: var(--text-2);
   --line: var(--hairline); --line-strong: var(--rule);
-  --accent-hover: var(--accent); --accent-ink: var(--accent);
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--text)); --accent-ink: var(--accent);
   --accent-soft: var(--worksheet); --focus: var(--focus-ring);
   --success-soft: var(--worksheet); --success-line: var(--rule);
   --warning-soft: var(--worksheet); --warning-line: var(--rule);
@@ -155,6 +155,15 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   outline-offset: 2px;
 }
 ::selection { color: var(--on-accent); background: var(--accent); }
+
+/* Brand mark, drawn by both pages from the same two classes. */
+.brand-mark { width: 20px; height: 20px; flex: none; }
+.brand-mark-tile { fill: var(--accent); }
+.brand-mark-lines { fill: none; stroke: var(--on-accent); stroke-width: 2.6; stroke-linecap: round; }
+
+/* The one filled action: the same hover and disabled treatment on both pages. */
+.primary-btn:hover:not(:disabled), .btn.fill:hover:not(:disabled) { background: var(--accent-hover); }
+.primary-btn:disabled, .btn:disabled, .btn.line:disabled, .btn.fill:disabled { background: var(--track); box-shadow: none; color: var(--text-2); }
 
 /* Switch */
 .switch { position: relative; width: 40px; height: 24px; flex: none; }
