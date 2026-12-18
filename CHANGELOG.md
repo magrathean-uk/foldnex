@@ -2,6 +2,21 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
+## Unreleased
+
+Source changes on main since 2026.12.0, from the 18 December 2026 issue batch (#2 to #20). Permissions are unchanged. Not yet packaged for the Chrome Web Store.
+
+- Cleanup shows, before you click, which exact duplicates will close, how many tabs will group and where tab data may go; it waits for the window and engine to be read.
+- Results report what Chrome confirmed. Partial or refused grouping and Ungroup are no longer shown as success, and an incomplete plan is never recorded as applied.
+- Reopening the popup during or after work shows the real phase or a short result and cannot start a second run. Private windows keep this state in memory only.
+- Late grouping offers state their size and age, can be kept or applied, and are reachable in direct toolbar mode.
+- Toolbar badges and titles are per window with distinct outcomes; shortcuts shown in Settings come from Chrome.
+- Saved rules use one limit and validation policy for typing, import and corrections, and existing rules are never silently dropped. Rules can be edited and show whether each can match.
+- Settings shows the engine actually in use, keeps provider forms stable while switching and refreshing models, shows effective behaviour beside saved preferences, and separates the latest run from provider totals. Run records keep fixed quality codes instead of descriptions that could name groups.
+- Deliberate group colours are kept; only automatic colours rotate.
+- The popup fits Chrome's height limit, and Settings keeps forms usable at intermediate widths.
+- A valid provider plan no longer builds a local result it discards, and local clustering uses half the matrix memory.
+
 ## 2026.12.0
 
 Version release, 16 December 2026: calendar version numbering. No change in behaviour or permissions from 2.5.0.
