@@ -17,7 +17,9 @@ const PROVIDER_USAGE_KEY = 'foldnex_provider_usage_v1';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class FakeElement {
+  static created = 0;
   constructor(tag, attributes = {}) {
+    FakeElement.created++;
     this.tagName = tag.toUpperCase();
     this.attributes = new Map(Object.entries(attributes));
     this.id = attributes.id || '';
@@ -27,6 +29,8 @@ class FakeElement {
     this.disabled = false;
     this.open = false;
     this.children = [];
+    this._up = null;
+    this.stats = { inserts: 0, removes: 0 };
     this.listeners = {};
     this.dataset = Object.fromEntries(Object.entries(attributes).filter(([name]) => name.startsWith('data-'))
       .map(([name, value]) => [name.slice(5), value]));
@@ -50,14 +54,32 @@ class FakeElement {
   get textContent() { return this._text; }
   set textContent(value) { this._text = String(value); this.children = []; }
   set innerHTML(value) { assert.equal(value, ''); this.children = []; }
+  adopt(nodes) {
+    const list = nodes.flatMap(node => node?.tagName === 'FRAGMENT' ? node.children.splice(0) : [node]);
+    for (const node of list) { node._up?.detach(node); if (node instanceof FakeElement) node._up = this; }
+    return list;
+  }
+  detach(node) { const at = this.children.indexOf(node); if (at >= 0) this.children.splice(at, 1); node._up = null; }
+  insertBefore(node, reference) {
+    const [added] = this.adopt([node]);
+    const at = reference ? this.children.indexOf(reference) : -1;
+    if (at < 0) this.children.push(added); else this.children.splice(at, 0, added);
+    this.stats.inserts++;
+    return added;
+  }
+  removeChild(node) { this.detach(node); this.stats.removes++; return node; }
+  replaceChildren(...nodes) { this.children = []; this.children.push(...this.adopt(nodes)); }
+  closest(selector) { return this.matches(selector) ? this : this._up?.closest?.(selector) ?? null; }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
   toggleAttribute(name, force) { if (force) this.setAttribute(name, ''); else this.attributes.delete(name); }
-  append(...nodes) { this.children.push(...nodes); }
-  appendChild(node) { this.children.push(node); return node; }
+  append(...nodes) { this.children.push(...this.adopt(nodes)); }
+  appendChild(node) { this.children.push(...this.adopt([node])); return node; }
   addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
   async fire(type) {
-    await Promise.all((this.listeners[type] || []).map(listener => listener({ target: this, preventDefault() {} })));
+    const handlers = [];
+    for (let node = this; node; node = node._up) handlers.push(...(node.listeners[type] || []));
+    await Promise.all(handlers.map(listener => listener({ target: this, preventDefault() {} })));
     await flush();
   }
   focus() { this.focused = true; }
@@ -171,6 +193,7 @@ async function openOptions({
       querySelectorAll: selector => root.querySelectorAll(selector),
       querySelector: selector => root.querySelector(selector),
       createElement: tag => new FakeElement(tag),
+      createDocumentFragment: () => new FakeElement('fragment'),
       createTextNode: text => ({ textContent: text }),
       addEventListener(type, listener) { (documentListeners[type] ||= []).push(listener); }
     },
@@ -203,6 +226,7 @@ async function openOptions({
       await flush();
       await flush();
     },
+    async externalRules(rules) { local[RULES_KEY] = rules; await emitStorage(RULES_KEY, rules, 'local'); },
     async updateSync(values) { await syncArea.set(values); },
     async updateRun(value) { local.foldnex_last_run = value; await emitStorage('foldnex_last_run', value, 'local'); },
     async updateUsage(value) { summary = value; await emitStorage(PROVIDER_USAGE_KEY, value, 'local'); },
@@ -1697,4 +1721,150 @@ test('removing the rule being edited closes the edit, and the group name limit s
 test('rule guidance says only active rules keep tabs out of provider requests', () => {
   assert.match(OPTIONS_HTML, /matched by an active rule[^<]*left out of provider requests/);
   assert.doesNotMatch(OPTIONS_HTML, /Never sent\.<\/b> Tabs a rule matches/);
+});
+
+// ---- Rule rows and model options are reused, not rebuilt (#17) ----
+
+const rowsSnapshot = options => [...rowsOf(options)];
+const created = async action => {
+  const before = FakeElement.created;
+  await action();
+  return FakeElement.created - before;
+};
+
+test('300 synthetic rules: filtering and a single edit keep unrelated rows, and churn is measured', async t => {
+  for (const size of [0, 5, 300]) {
+    const before = FakeElement.created;
+    const options = await openOptions({ realRules: savedRules(size) });
+    const opening = FakeElement.created - before;
+    assert.equal(rowsOf(options).length, size);
+    if (size === 0) {
+      assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), false);
+      continue;
+    }
+    const all = rowsSnapshot(options);
+    const search = options.byId('searchRulesInput');
+    search.value = 'site1';
+    const narrowing = await created(() => search.fire('input'));
+    const narrowed = rowsSnapshot(options);
+    assert.ok(narrowed.length > 0 && narrowed.length < size || size === 5);
+    assert.ok(narrowed.every(row => all.includes(row)), 'visible rows survive filtering');
+    assert.equal(narrowing, 0, 'filtering creates no elements');
+    search.value = '';
+    const widening = await created(() => search.fire('input'));
+    assert.equal(widening, 0, 'clearing the filter reuses the cached rows');
+    assert.deepEqual(rowsSnapshot(options), all);
+
+    // One edit: only that row is rebuilt.
+    await buttonIn(rowsOf(options)[2], 'Edit').fire('click');
+    options.byId('newRuleCategory').value = 'Renamed';
+    const editing = await created(() => options.byId('btnAddRule').fire('click'));
+    const after = rowsSnapshot(options);
+    assert.equal(after.length, size);
+    assert.notEqual(after[2], all[2]);
+    assert.deepEqual(after.filter((_, i) => i !== 2), all.filter((_, i) => i !== 2), 'unrelated rows are the same elements');
+    assert.match(cellText(after[2], 1), /Renamed/);
+    assert.ok(editing < 60, `a single edit created ${editing} elements`);
+    t.diagnostic(`${size} rules: open ${opening} elements, narrow ${narrowing}, widen ${widening}, one edit ${editing}`);
+  }
+});
+
+test('a local write and its notification leave the filter, the edit form and the Remove target intact; external changes appear', async () => {
+  const options = await openOptions({ realRules: savedRules(6) });
+  const search = options.byId('searchRulesInput');
+  search.value = 'group 4';
+  await search.fire('input');
+  assert.equal(rowsOf(options).length, 1);
+  options.byId('newRulePattern').value = 'draft.example/*';
+  options.byId('newRuleCategory').value = 'Draft';
+  const row = rowsOf(options)[0];
+
+  // An external addition: shown only if it matches; the filter and the draft stay.
+  await options.externalRules([...options.local[RULES_KEY], savedRule(40, { category: 'Group 4 extra' })]);
+  assert.equal(search.value, 'group 4');
+  assert.equal(rowsOf(options).length, 2);
+  assert.equal(rowsOf(options)[0], row, 'the existing row is kept');
+  assert.equal(options.byId('newRulePattern').value, 'draft.example/*');
+  assert.equal(options.byId('figRulesSaved').textContent, '7');
+
+  // Remove acts on the row's own rule, even after the list changed under it.
+  await buttonIn(rowsOf(options)[1], 'Remove').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(r => r.pattern), savedRules(6).map(r => r.pattern));
+  assert.equal(rowsOf(options).length, 1);
+  assert.equal(rowsOf(options)[0], row);
+
+  // A local write and its notification together build nothing twice.
+  const churn = await created(() => buttonIn(rowsOf(options)[0], 'Remove').fire('click'));
+  assert.equal(churn, 0, 'removing the only visible row creates no elements');
+  assert.equal(rowsOf(options).length, 0);
+  assert.equal(options.byId('noRuleMatches').classList.contains('hidden'), false);
+  assert.equal(search.value, 'group 4');
+});
+
+test('a changed rule list read while another read is running is coalesced and ends on the newest data', async () => {
+  const options = await openOptions({ realRules: savedRules(3) });
+  const before = rowsSnapshot(options);
+  await options.externalRules(savedRules(3));
+  assert.deepEqual(rowsSnapshot(options), before, 'an identical notification does no DOM work');
+  await Promise.all([
+    options.externalRules(savedRules(2)),
+    options.externalRules(savedRules(4))
+  ]);
+  assert.equal(rowsOf(options).length, 4);
+  assert.equal(rowsOf(options)[0], before[0]);
+});
+
+test('a 300-model catalogue keeps selection and a custom entry across refresh, and a late older answer never wins', async () => {
+  const models = Array.from({ length: 300 }, (_, i) => `synthetic-model-${i}`);
+  const first = deferred();
+  const second = deferred();
+  const options = await openOptions({
+    sync: { provider: 'openai', openaiModel: 'synthetic-model-150' },
+    catalogResponse: async (_request, number) => {
+      if (number === 1) return models;
+      if (number === 2) return first.promise;
+      if (number === 3) return second.promise;
+      return models;
+    }
+  });
+  const select = options.byId('compatibleModelOptions');
+  assert.equal(select.children.length, 301);
+  assert.equal(select.value, 'synthetic-model-150');
+  const optionsBefore = [...select.children];
+
+  // An identical refresh reuses every option element.
+  const same = options.byId('btnRefreshCompatibleModels').fire('click');
+  first.resolve(models);
+  await same;
+  assert.ok(select.children.every((option, i) => option === optionsBefore[i]));
+  assert.equal(select.value, 'synthetic-model-150');
+
+  // A custom entry survives a refresh that does not list it.
+  options.byId('compatibleModel').value = 'my-custom-model';
+  const newer = ['synthetic-model-new', ...models.slice(0, 5)];
+  const slow = options.byId('btnRefreshCompatibleModels').fire('click');
+  second.resolve(newer);
+  await slow;
+  assert.equal(options.byId('compatibleModel').value, 'my-custom-model');
+  assert.equal(select.value, '');
+  assert.equal(options.byId('compatibleCustomModel').classList.contains('hidden'), false);
+  assert.deepEqual(select.children.map(option => option.value), ['', ...newer]);
+});
+
+test('out-of-order catalogue answers: the newer request wins even when the older one arrives last', async () => {
+  const older = deferred();
+  const newer = deferred();
+  const options = await openOptions({
+    sync: { provider: 'openai', openaiModel: 'gpt-6' },
+    catalogResponse: async (_request, number) => number === 1 ? ['gpt-6'] : number === 2 ? older.promise : newer.promise
+  });
+  const select = options.byId('compatibleModelOptions');
+  const a = options.byId('btnRefreshCompatibleModels').fire('click');
+  const b = options.byId('btnRefreshCompatibleModels').fire('click');
+  await flush();
+  newer.resolve(['gpt-6', 'newer-model']);
+  await b;
+  older.resolve(['gpt-6', 'older-model']);
+  await a;
+  assert.deepEqual(select.children.map(option => option.value), ['', 'gpt-6', 'newer-model']);
 });

@@ -605,20 +605,29 @@ function ensureCustomEntryRoute(ui) {
   if (ui.options.children.length <= 1) ui.custom.classList.remove('hidden');
 }
 
+const renderedModelLists = new Map();
+
 function renderModelOptions(provider, models, fetchedAt = 0) {
   if (!catalogProviderCurrent(provider)) return;
   const ui = modelUi(provider);
-  ui.options.textContent = '';
-  const custom = document.createElement('option');
-  custom.value = '';
-  custom.textContent = 'Custom model…';
-  ui.options.append(custom);
-  for (const model of models) {
-    const option = document.createElement('option');
-    option.value = model;
-    option.textContent = model;
-    option.title = model;
-    ui.options.append(option);
+  // An identical list keeps its option elements; otherwise the new list is
+  // built off-document and published in one step.
+  const listKey = JSON.stringify(models);
+  if (renderedModelLists.get(provider) !== listKey || ui.options.children.length !== models.length + 1) {
+    const fragment = document.createDocumentFragment();
+    const custom = document.createElement('option');
+    custom.value = '';
+    custom.textContent = 'Custom model…';
+    fragment.append(custom);
+    for (const model of models) {
+      const option = document.createElement('option');
+      option.value = model;
+      option.textContent = model;
+      option.title = model;
+      fragment.append(option);
+    }
+    ui.options.replaceChildren(fragment);
+    renderedModelLists.set(provider, listKey);
   }
   const selected = ui.input.value.trim();
   const listed = models.includes(selected);
@@ -1496,10 +1505,50 @@ btnTestCompatible.addEventListener('click', async () => {
 /**
  * Load and Render Learned Rules
  */
-async function loadLearnedRules() {
-  cachedRules = await LearningCache.getRules();
-  const states = LearningCache.describeRules(cachedRules);
+let rulesLoading = null;
+let rulesRereadWanted = false;
+let loadedRulesSignature = null;
+/** Rule by normalised pattern, for delegated row actions. */
+let ruleByKey = new Map();
+/** Built rows by normalised pattern; a row is rebuilt only when what it shows changes. */
+const ruleRows = new Map();
+
+const ruleKey = rule => String(rule.pattern ?? '').toLowerCase();
+
+/**
+ * Reads are serial and coalesced: a write and its storage notification, or
+ * several notifications, share one follow-up read. The caller's promise settles
+ * only after a read that began after its request, so it never sees older data.
+ */
+function loadLearnedRules() {
+  if (rulesLoading) {
+    rulesRereadWanted = true;
+    return rulesLoading;
+  }
+  rulesLoading = (async () => {
+    try {
+      do {
+        rulesRereadWanted = false;
+        await readLearnedRules();
+      } while (rulesRereadWanted);
+    } finally {
+      rulesLoading = null;
+    }
+  })();
+  return rulesLoading;
+}
+
+async function readLearnedRules() {
+  const rules = await LearningCache.getRules();
+  const states = LearningCache.describeRules(rules);
+  // Nothing changed (for instance the notification for our own write): no DOM work.
+  const signature = JSON.stringify([rules, states]);
+  if (rulesLoaded && signature === loadedRulesSignature) return;
+  loadedRulesSignature = signature;
+  cachedRules = rules;
   ruleStates = new Map(cachedRules.map((rule, i) => [rule, states[i]]));
+  ruleByKey = new Map(cachedRules.map(rule => [ruleKey(rule), rule]));
+  for (const key of ruleRows.keys()) if (!ruleByKey.has(key)) ruleRows.delete(key);
   rulesLoaded = true;
   // A rule removed elsewhere cannot stay open for editing.
   if (editingPattern !== null && !cachedRules.some(rule => rule.pattern === editingPattern)) resetRuleForm();
@@ -1520,88 +1569,110 @@ function ruleStateDetail(state) {
 /**
  * Safe DOM rendering of rules table (Zero innerHTML, eliminates DOM XSS)
  */
-function renderRules(rules) {
-  rulesTableBody.innerHTML = '';
+function buildRuleRow(rule, state) {
+  const pattern = String(rule.pattern ?? '');
+  const tr = document.createElement('tr');
 
+  // Pattern (safe code element)
+  const tdPattern = document.createElement('td');
+  tdPattern.className = 'rule-pattern';
+  tdPattern.setAttribute('data-label', 'Pattern');
+  const codeElem = document.createElement('code');
+  codeElem.textContent = pattern;
+  tdPattern.appendChild(codeElem);
+
+  // Group: Chrome's colour as a square, then the name
+  const tdCategory = document.createElement('td');
+  tdCategory.setAttribute('data-label', 'Group');
+  const group = document.createElement('span');
+  group.className = 'rule-group';
+  const colorMark = document.createElement('span');
+  colorMark.className = 'gmark';
+  colorMark.style.backgroundColor = getChromeColorHex(rule.color);
+  colorMark.setAttribute('aria-hidden', 'true');
+  const groupName = document.createElement('span');
+  groupName.textContent = String(rule.category ?? '');
+  const colorName = document.createElement('span');
+  colorName.className = 'visually-hidden';
+  colorName.textContent = `, ${rule.color || 'blue'}`;
+  group.append(colorMark, groupName, colorName);
+  tdCategory.appendChild(group);
+
+  // Status: what the matcher will actually do with this record
+  const tdStatus = document.createElement('td');
+  tdStatus.className = 'rule-status';
+  tdStatus.setAttribute('data-label', 'Status');
+  tdStatus.dataset.state = state.active ? 'active' : 'inactive';
+  const word = document.createElement('span');
+  word.textContent = state.active ? 'Active' : 'Inactive';
+  tdStatus.appendChild(word);
+  const detail = ruleStateDetail(state);
+  if (detail) {
+    const note = document.createElement('small');
+    note.textContent = detail;
+    tdStatus.appendChild(note);
+  }
+
+  // Actions: one delegated handler on the table body finds the rule by its key.
+  const tdAction = document.createElement('td');
+  tdAction.className = 'num rule-action';
+  const key = ruleKey(rule);
+  for (const [action, label] of [['edit', 'Edit'], ['remove', 'Remove']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'lnk lnk-quiet rule-act';
+    button.textContent = label;
+    button.setAttribute('aria-label', `${label} rule for ${pattern}`);
+    button.dataset.action = action;
+    button.dataset.key = key;
+    tdAction.appendChild(button);
+  }
+
+  tr.append(tdPattern, tdCategory, tdStatus, tdAction);
+  return tr;
+}
+
+/** Safe DOM rendering of the rules table (no innerHTML, so no DOM XSS). Unchanged rows are kept. */
+function renderRules(rules) {
   noRulesMsg.classList.toggle('hidden', cachedRules.length !== 0);
   noRuleMatches.classList.toggle('hidden', cachedRules.length === 0 || rules.length !== 0);
   document.getElementById('rulesTable')?.classList.toggle('hidden', rules.length === 0);
-  if (rules.length === 0) return;
 
-  rules.forEach(rule => {
-    const tr = document.createElement('tr');
-
-    // Pattern (safe code element)
-    const tdPattern = document.createElement('td');
-    tdPattern.className = 'rule-pattern';
-    tdPattern.setAttribute('data-label', 'Pattern');
-    const codeElem = document.createElement('code');
-    codeElem.textContent = String(rule.pattern ?? '');
-    tdPattern.appendChild(codeElem);
-
-    // Group: Chrome's colour as a square, then the name
-    const tdCategory = document.createElement('td');
-    tdCategory.setAttribute('data-label', 'Group');
-    const group = document.createElement('span');
-    group.className = 'rule-group';
-    const colorMark = document.createElement('span');
-    colorMark.className = 'gmark';
-    colorMark.style.backgroundColor = getChromeColorHex(rule.color);
-    colorMark.setAttribute('aria-hidden', 'true');
-    const groupName = document.createElement('span');
-    groupName.textContent = String(rule.category ?? '');
-    const colorName = document.createElement('span');
-    colorName.className = 'visually-hidden';
-    colorName.textContent = `, ${rule.color || 'blue'}`;
-    group.append(colorMark, groupName, colorName);
-    tdCategory.appendChild(group);
-
-    // Status: what the matcher will actually do with this record
+  const wanted = rules.map(rule => {
     const state = ruleStates.get(rule) || { active: false, detail: '' };
-    const tdStatus = document.createElement('td');
-    tdStatus.className = 'rule-status';
-    tdStatus.setAttribute('data-label', 'Status');
-    tdStatus.dataset.state = state.active ? 'active' : 'inactive';
-    const word = document.createElement('span');
-    word.textContent = state.active ? 'Active' : 'Inactive';
-    tdStatus.appendChild(word);
-    const detail = ruleStateDetail(state);
-    if (detail) {
-      const note = document.createElement('small');
-      note.textContent = detail;
-      tdStatus.appendChild(note);
+    const signature = JSON.stringify([rule.pattern, rule.category, rule.color, state.active, ruleStateDetail(state)]);
+    const key = ruleKey(rule);
+    let entry = ruleRows.get(key);
+    if (!entry || entry.signature !== signature) {
+      entry = { signature, tr: buildRuleRow(rule, state) };
+      ruleRows.set(key, entry);
     }
-
-    // Actions
-    const tdAction = document.createElement('td');
-    tdAction.className = 'num rule-action';
-    const btnEdit = document.createElement('button');
-    btnEdit.type = 'button';
-    btnEdit.className = 'lnk lnk-quiet';
-    btnEdit.textContent = 'Edit';
-    btnEdit.setAttribute('aria-label', `Edit rule for ${String(rule.pattern ?? '')}`);
-    btnEdit.addEventListener('click', () => startRuleEdit(rule));
-    const btnDelete = document.createElement('button');
-    btnDelete.type = 'button';
-    btnDelete.className = 'lnk lnk-quiet';
-    btnDelete.textContent = 'Remove';
-    btnDelete.setAttribute('aria-label', `Remove rule for ${String(rule.pattern ?? '')}`);
-    btnDelete.addEventListener('click', async () => {
-      clearRulesNotice();
-      await LearningCache.deleteRule(rule.pattern);
-      showToast(`Deleted rule for ${rule.pattern}`);
-      await loadLearnedRules();
-    });
-    tdAction.append(btnEdit, btnDelete);
-
-    tr.appendChild(tdPattern);
-    tr.appendChild(tdCategory);
-    tr.appendChild(tdStatus);
-    tr.appendChild(tdAction);
-
-    rulesTableBody.appendChild(tr);
+    return entry.tr;
   });
+  // Put the wanted rows in order, moving or inserting only where they differ.
+  wanted.forEach((tr, i) => {
+    const current = rulesTableBody.children[i];
+    if (current !== tr) rulesTableBody.insertBefore(tr, current || null);
+  });
+  while (rulesTableBody.children.length > wanted.length) {
+    rulesTableBody.removeChild(rulesTableBody.children[wanted.length]);
+  }
 }
+
+rulesTableBody.addEventListener('click', async event => {
+  const button = event.target?.closest?.('button.rule-act');
+  if (!button) return;
+  const rule = ruleByKey.get(button.dataset.key);
+  if (!rule) return;
+  if (button.dataset.action === 'edit') {
+    startRuleEdit(rule);
+    return;
+  }
+  clearRulesNotice();
+  await LearningCache.deleteRule(rule.pattern);
+  showToast(`Deleted rule for ${rule.pattern}`);
+  await loadLearnedRules();
+});
 
 /** A Chrome tab group colour as the theme's token (tokens.css), so badges follow light and dark. */
 function getChromeColorHex(color) {
