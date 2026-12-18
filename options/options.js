@@ -2,7 +2,7 @@
  * Foldnex - Options & Settings Controller
  */
 
-import { ExactResultCache, LearningCache, safeGlobToRegExp } from '../src/cache-engine.js';
+import { ExactResultCache, LearningCache } from '../src/cache-engine.js';
 import {
   CHROME_GROUP_COLORS,
   DEFAULT_PROVIDER,
@@ -172,6 +172,47 @@ function showToast(msg, type = 'success') {
   showToast.timer = setTimeout(() => {
     toast.classList.add('hidden');
   }, 3500);
+}
+
+/**
+ * A result that must stay readable (rule imports, refused additions). Unlike a
+ * toast it is not replaced by a later toast; it stays until dismissed or the
+ * next rules action.
+ */
+function showRulesNotice(msg, type = 'success') {
+  const notice = document.getElementById('rulesNotice');
+  const text = document.getElementById('rulesNoticeText');
+  if (!notice || !text) { showToast(msg, type === 'error' ? 'error' : 'success'); return; }
+  text.textContent = msg;
+  notice.dataset.type = type;
+  notice.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  notice.classList.remove('hidden');
+}
+
+function clearRulesNotice() {
+  const notice = document.getElementById('rulesNotice');
+  const text = document.getElementById('rulesNoticeText');
+  if (text) text.textContent = '';
+  notice?.classList.add('hidden');
+}
+
+const plural = (count, one, many = `${one}s`) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
+
+/** One accurate sentence set for a batch of rules, from applyRules' counts. */
+function describeRuleBatch(result, label) {
+  const done = [];
+  if (result.added) done.push(`${plural(result.added, 'rule')} added`);
+  if (result.updated) done.push(`${plural(result.updated, 'rule')} updated`);
+  const refused = [];
+  if (result.invalid) refused.push(`${result.invalid.toLocaleString()} invalid`);
+  if (result.repeated) refused.push(`${result.repeated.toLocaleString()} repeated in the file`);
+  if (result.unprocessed) {
+    refused.push(`${result.unprocessed.toLocaleString()} not processed because the limit of ${LearningCache.MAX_RULES} rules is full`);
+  }
+  let msg = `${label}: ${done.length ? done.join(', ') : 'nothing changed'}.`;
+  if (refused.length) msg += ` Not imported: ${refused.join(', ')}.`;
+  msg += ` ${plural(result.total, 'rule')} saved.`;
+  return msg;
 }
 
 /**
@@ -1370,6 +1411,7 @@ function renderRules(rules) {
     btnDelete.textContent = 'Remove';
     btnDelete.setAttribute('aria-label', `Remove rule for ${String(rule.pattern ?? '')}`);
     btnDelete.addEventListener('click', async () => {
+      clearRulesNotice();
       await LearningCache.deleteRule(rule.pattern);
       showToast(`Deleted rule for ${rule.pattern}`);
       await loadLearnedRules();
@@ -1408,6 +1450,7 @@ function renderNewRuleColor() {
 }
 newRuleColor.addEventListener('change', renderNewRuleColor);
 renderNewRuleColor();
+document.getElementById('btnDismissRulesNotice')?.addEventListener('click', clearRulesNotice);
 btnClearRulesSearch.addEventListener('click', () => {
   searchRulesInput.value = '';
   filterRules();
@@ -1422,73 +1465,24 @@ btnAddRule.addEventListener('click', async () => {
   const rawCategory = newRuleCategory.value.trim();
   const color = newRuleColor.value;
 
-  if (!rawPattern || !rawCategory) {
-    showToast('Please enter both a URL pattern and a category name.', 'error');
+  clearRulesNotice();
+  const checked = LearningCache.normaliseRule({ pattern: rawPattern, category: rawCategory, color });
+  if (!checked.rule) {
+    showToast(checked.error, 'error');
     return;
   }
+  const { pattern } = checked.rule;
 
-  // 1. Normalize pattern: strip protocol, www, and trim
-  let pattern = rawPattern.toLowerCase().replace(/^https?:\/\//i, '').replace(/^www\./i, '');
-  // Collapse repetitive wildcards
-  pattern = pattern.replace(/\*{2,}/g, '*');
-
-  // 2. Validate pattern content
-  if (!pattern || pattern === '*' || pattern === '/*') {
-    showToast('Wildcard-only patterns ("*") are not allowed as they match all URLs.', 'error');
+  const result = await LearningCache.applyRules([{ pattern: rawPattern, category: rawCategory, color }]);
+  if (result.stale) {
+    showToast('Rules were cleared while saving, so nothing was saved.', 'error');
     return;
   }
-
-  if (/\s/.test(pattern)) {
-    showToast('URL patterns cannot contain whitespace.', 'error');
+  if (result.unprocessed) {
+    showRulesNotice(`Rule not saved: the limit of ${LearningCache.MAX_RULES} rules is full. Remove a rule first, or edit an existing pattern.`, 'error');
+    await loadLearnedRules();
     return;
   }
-
-  if (pattern.length < 3 || pattern.length > 200) {
-    showToast('Pattern must be between 3 and 200 characters.', 'error');
-    return;
-  }
-
-  // 3. Test regex validity
-  const testRegex = safeGlobToRegExp(pattern);
-  if (!testRegex) {
-    showToast('Invalid pattern syntax. Please check wildcards.', 'error');
-    return;
-  }
-
-  // 4. Validate category length
-  const category = rawCategory.slice(0, 40);
-
-  // 5. Validate color
-  const safeColor = CHROME_GROUP_COLORS.includes(color) ? color : 'blue';
-
-  // 6. Deduplicate case-insensitively
-  const rules = await LearningCache.getRules();
-  const existing = rules.find(r => r.pattern.toLowerCase() === pattern.toLowerCase());
-
-  if (existing) {
-    existing.category = category;
-    existing.color = safeColor;
-    existing.confidence = 1.0;
-    existing.userOverride = true;
-    existing.source = 'manual_rule';
-    existing.schemaVersion = 2;
-    existing.updatedAt = Date.now();
-  } else {
-    rules.push({
-      pattern,
-      category,
-      color: safeColor,
-      confidence: 1.0,
-      matchCount: 1,
-      userOverride: true,
-      source: 'manual_rule',
-      schemaVersion: 2,
-      createdAt: Date.now(),
-      updatedAt: Date.now()
-    });
-  }
-
-  await chrome.storage.local.set({ [LearningCache.STORAGE_KEY]: rules });
   // Rules apply as locked groups at plan time, so labels stay valid.
   await ExactResultCache.clear();
   newRulePattern.value = '';
@@ -1499,7 +1493,9 @@ btnAddRule.addEventListener('click', async () => {
 
 // Clear All Rules
 btnClearRules.addEventListener('click', async () => {
-  if (confirm('Are you sure you want to clear all learned rules & memory cache?')) {
+  const count = (await LearningCache.getRules()).length;
+  if (confirm(`Clear ${plural(count, 'saved rule')} and all grouping memory (remembered windows, group renames and cached results) on this device? This cannot be undone.`)) {
+    clearRulesNotice();
     await LearningCache.resetRules();
     showToast('Rules and grouping memory cleared.');
     await loadLearnedRules();
@@ -1539,8 +1535,9 @@ if (btnImportRules && importFileInput) {
     const file = e.target.files?.[0];
     if (!file) return;
 
+    clearRulesNotice();
     if (file.size > 1024 * 1024) {
-      showToast('Import failed: File exceeds 1MB limit.', 'error');
+      showRulesNotice('Import failed: file exceeds the 1 MB limit. No rules were changed.', 'error');
       return;
     }
 
@@ -1550,76 +1547,27 @@ if (btnImportRules && importFileInput) {
       try {
         parsed = JSON.parse(text);
       } catch {
-        showToast('Import failed: Invalid JSON syntax.', 'error');
+        showRulesNotice('Import failed: invalid JSON. No rules were changed.', 'error');
         return;
       }
 
       if (!Array.isArray(parsed)) {
-        showToast('Import failed: JSON root must be an array of rules.', 'error');
+        showRulesNotice('Import failed: the JSON root must be an array of rules. No rules were changed.', 'error');
         return;
       }
 
-      const currentRules = await LearningCache.getRules();
-      const existingRuleMap = new Map(currentRules.map(r => [r.pattern.toLowerCase(), r]));
-
-      let importedCount = 0;
-      let skippedCount = 0;
-
-      for (const item of parsed) {
-        if (!item || typeof item !== 'object') {
-          skippedCount++;
-          continue;
-        }
-
-        let pattern = typeof item.pattern === 'string' ? item.pattern.trim().toLowerCase() : '';
-        pattern = pattern.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\*{2,}/g, '*');
-        const category = typeof item.category === 'string' ? item.category.trim().slice(0, 40) : '';
-
-        if (!pattern || pattern === '*' || pattern === '/*' || !category || /\s/.test(pattern)) {
-          skippedCount++;
-          continue;
-        }
-
-        if (!safeGlobToRegExp(pattern)) {
-          skippedCount++;
-          continue;
-        }
-
-        const color = CHROME_GROUP_COLORS.includes(item.color?.toLowerCase()) ? item.color.toLowerCase() : 'blue';
-        const confidence = typeof item.confidence === 'number' && item.confidence >= 0 && item.confidence <= 1
-          ? item.confidence
-          : 1.0;
-        const matchCount = Number.isInteger(item.matchCount) && item.matchCount >= 0
-          ? Math.min(item.matchCount, 100000)
-          : 1;
-
-        existingRuleMap.set(pattern, {
-          pattern,
-          category,
-          color,
-          confidence,
-          matchCount,
-          userOverride: true,
-          source: 'manual_rule',
-          schemaVersion: 2,
-          createdAt: Number.isInteger(item.createdAt) ? item.createdAt : Date.now(),
-          updatedAt: Date.now()
-        });
-
-        importedCount++;
-        if (existingRuleMap.size >= LearningCache.MAX_RULES) {
-          showToast(`Rule limit of ${LearningCache.MAX_RULES} reached. Further rules truncated.`, 'warning');
-          break;
-        }
+      const result = await LearningCache.applyRules(parsed);
+      if (result.stale) {
+        showRulesNotice('Import stopped: rules were cleared while importing. Nothing was saved.', 'error');
+        await loadLearnedRules();
+        return;
       }
-
-      const mergedRules = Array.from(existingRuleMap.values());
-      await chrome.storage.local.set({ [LearningCache.STORAGE_KEY]: mergedRules });
-      await ExactResultCache.clear();
+      if (result.added || result.updated) await ExactResultCache.clear();
       await loadLearnedRules();
-      showToast(`Successfully imported ${importedCount} rules (${skippedCount} skipped).`, 'success');
+      const mixed = result.invalid || result.repeated || result.unprocessed;
+      showRulesNotice(describeRuleBatch(result, 'Import finished'), mixed ? 'warning' : 'success');
     } catch (err) {
-      showToast(`Import error: ${err.message}`, 'error');
+      showRulesNotice(`Import error: ${err.message}. Saved rules may be unchanged; check the list.`, 'error');
     }
   });
 }

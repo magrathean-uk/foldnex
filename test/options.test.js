@@ -6,6 +6,7 @@ import * as ai from '../src/ai-engine.js';
 import { hasOpenaiProfile } from '../src/settings.js';
 import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
+import { ExactResultCache, LearningCache as RealLearningCache } from '../src/cache-engine.js';
 
 const OPTIONS_HTML = await readFile(new URL('../options/options.html', import.meta.url), 'utf8');
 const OPTIONS_SCRIPT = (await readFile(new URL('../options/options.js', import.meta.url), 'utf8'))
@@ -58,6 +59,7 @@ class FakeElement {
     await flush();
   }
   focus() { this.focused = true; }
+  click() {}
   scrollIntoView() {}
   descendants() { return this.children.flatMap(child => child instanceof FakeElement ? [child, ...child.descendants()] : []); }
   matches(selector) {
@@ -92,10 +94,12 @@ async function openOptions({
   sync = { provider: 'openai' }, run = null, usage = {},
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
-  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null
+  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null,
+  realRules = null, confirmAnswer = true, confirmPrompts = []
 } = {}) {
   const root = parseOptions();
-  const local = { ...storedLocal, ...(run ? { foldnex_last_run: run } : {}) };
+  const local = { ...storedLocal, ...(run ? { foldnex_last_run: run } : {}),
+    ...(realRules ? { foldnex_learning_schema_version: 2, foldnex_learned_rules: realRules } : {}) };
   const storageListeners = [];
   const documentListeners = {};
   const windowListeners = {};
@@ -121,7 +125,7 @@ async function openOptions({
   const context = vm.createContext({
     ...ai,
     hasOpenaiProfile,
-    URL,
+    URL, Blob,
     isLocalOllama,
     // The page's own chrome lives in this context, not in the test's realm.
     requestProviderHostAccess: provider => ai.requestProviderHostAccess(provider, permissions),
@@ -152,8 +156,8 @@ async function openOptions({
       if (catalogError) throw new Error(catalogError);
       return models;
     },
-    LearningCache: { getRules: async () => rules, STORAGE_KEY: 'rules' },
-    ExactResultCache: { clear: async () => {} },
+    LearningCache: realRules ? RealLearningCache : { getRules: async () => rules, STORAGE_KEY: 'rules' },
+    ExactResultCache: realRules ? ExactResultCache : { clear: async () => {} },
     chrome: {
       storage: { sync: syncArea, local: makeArea(local, 'local'), onChanged: { addListener: listener => storageListeners.push(listener) } },
       ...(permissions ? { permissions } : {})
@@ -178,9 +182,10 @@ async function openOptions({
     setTimeout: () => 0,
     clearTimeout() {},
     clearInterval() {},
-    confirm: () => true,
+    confirm: text => { confirmPrompts.push(text); return confirmAnswer; },
     console: { warn: (...args) => warnings.push(args) }
   });
+  if (realRules) globalThis.chrome = context.chrome;
   vm.runInContext(OPTIONS_SCRIPT, context, { filename: 'options/options.js' });
   await Promise.all((documentListeners.DOMContentLoaded || []).map(listener => listener()));
   await flush();
@@ -1143,4 +1148,126 @@ test('the engine register shows a status word per engine and the bands show figu
   assert.equal(options.byId('figRequests').textContent, '4');
   await options.updateRun(null);
   assert.equal(options.byId('figBehaviourLastRun').textContent, 'None');
+});
+
+// ---- Rule limits: one result for imports, one policy for manual additions ----
+
+const RULES_KEY = 'foldnex_learned_rules';
+const savedRule = (i, extra = {}) => ({
+  pattern: `site${i}.example/*`, category: `Group ${i}`, color: 'blue', confidence: 1,
+  matchCount: 1, userOverride: true, source: 'manual_rule', schemaVersion: 2, createdAt: 1, updatedAt: 1, ...extra
+});
+const savedRules = n => Array.from({ length: n }, (_, i) => savedRule(i));
+const importFile = async (options, content, size = Buffer.byteLength(content)) => {
+  const input = options.byId('importFileInput');
+  input.files = [{ size, text: async () => content }];
+  await input.fire('change');
+};
+const noticeText = options => options.byId('rulesNoticeText').textContent;
+const visibleRows = options => options.byId('rulesTableBody').children.length;
+
+test('a mixed import shows one persistent summary that a later toast does not replace', async () => {
+  const options = await openOptions({ realRules: savedRules(298) });
+  await importFile(options, JSON.stringify([
+    { pattern: 'new1.example/*', category: 'A' },
+    { pattern: 'new2.example/*', category: 'B' },
+    { pattern: 'site1.example/*', category: 'Swapped' },
+    { pattern: 'new1.example/*', category: 'Again' },
+    { pattern: '*', category: 'Bad' },
+    'nonsense',
+    { pattern: 'new3.example/*', category: 'C' }
+  ]));
+  const summary = noticeText(options);
+  assert.match(summary, /2 rules added, 1 rule updated/);
+  assert.match(summary, /2 invalid, 1 repeated in the file, 1 not processed because the limit of 300 rules is full/);
+  assert.match(summary, /300 rules saved/);
+  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), false);
+  // A later toast leaves the summary in place.
+  await options.byId('searchRulesInput').fire('input');
+  await options.byId('btnExportRules').fire('click');
+  assert.equal(noticeText(options), summary);
+  // The register, the summary figure and storage agree.
+  assert.equal(options.local[RULES_KEY].length, 300);
+  assert.equal(visibleRows(options), 300);
+  assert.equal(options.byId('figRulesSaved').textContent, '300');
+  await options.byId('btnDismissRulesNotice').fire('click');
+  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true);
+});
+
+test('an exactly full final import batch gives no truncation warning', async () => {
+  const options = await openOptions({ realRules: savedRules(298) });
+  await importFile(options, JSON.stringify([
+    { pattern: 'new1.example/*', category: 'A' }, { pattern: 'new2.example/*', category: 'B' }
+  ]));
+  assert.doesNotMatch(noticeText(options), /not processed|Not imported/);
+  assert.match(noticeText(options), /2 rules added.*300 rules saved/);
+  assert.equal(options.byId('rulesNotice').dataset.type, 'success');
+});
+
+test('malformed, non-array and oversized imports leave saved rules unchanged', async () => {
+  const before = savedRules(3);
+  const options = await openOptions({ realRules: before });
+  for (const [content, size, pattern] of [
+    ['{not json', undefined, /invalid JSON/],
+    [JSON.stringify({ pattern: 'a.example/*' }), undefined, /must be an array/],
+    ['[]', 2 * 1024 * 1024, /1 MB limit/]
+  ]) {
+    await importFile(options, content, size);
+    assert.match(noticeText(options), pattern);
+    assert.match(noticeText(options), /No rules were changed/);
+    assert.deepEqual(options.local[RULES_KEY], before);
+  }
+});
+
+test('importing into an over-limit store neither grows nor truncates it', async () => {
+  const options = await openOptions({ realRules: savedRules(305) });
+  await importFile(options, JSON.stringify([
+    { pattern: 'new.example/*', category: 'N' }, { pattern: 'site2.example/*', category: 'Swap' }
+  ]));
+  assert.equal(options.local[RULES_KEY].length, 305);
+  assert.match(noticeText(options), /1 rule updated.*1 not processed/);
+  assert.equal(options.byId('figRulesSaved').textContent, '305');
+});
+
+test('manual add at capacity replaces an existing pattern but refuses a new one with a persistent message', async () => {
+  const options = await openOptions({ realRules: savedRules(300) });
+  options.byId('newRulePattern').value = 'https://brand-new.example/*';
+  options.byId('newRuleCategory').value = 'Fresh';
+  await options.byId('btnAddRule').fire('click');
+  assert.match(noticeText(options), /limit of 300 rules is full/);
+  assert.equal(options.local[RULES_KEY].length, 300);
+  assert.ok(!options.local[RULES_KEY].some(r => r.pattern === 'brand-new.example/*'));
+
+  options.byId('newRulePattern').value = 'WWW.site4.example/*';
+  options.byId('newRuleCategory').value = 'Changed';
+  await options.byId('btnAddRule').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 300);
+  assert.equal(options.local[RULES_KEY][4].category, 'Changed');
+  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true, 'next action clears the notice');
+});
+
+test('filtering and export agree with the saved count', async () => {
+  const options = await openOptions({ realRules: savedRules(12) });
+  options.byId('searchRulesInput').value = 'site1';
+  await options.byId('searchRulesInput').fire('input');
+  assert.equal(visibleRows(options), 3, 'site1, site10 and site11');
+  assert.equal(options.byId('figRulesSaved').textContent, '12', 'the figure counts saved rules, not rows');
+  let exported = null;
+  const create = URL.createObjectURL;
+  URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  assert.equal(JSON.parse(await exported.text()).length, 12, 'export is not narrowed by the filter');
+});
+
+test('a cancelled reset keeps every rule and its confirmation names rules and grouping memory', async () => {
+  const prompts = [];
+  const options = await openOptions({
+    realRules: savedRules(3), confirmAnswer: false, confirmPrompts: prompts,
+    storedLocal: { foldnex_exact_results_v1: { entries: { a: 1 } } }
+  });
+  await options.byId('btnClearRules').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 3);
+  assert.ok('foldnex_exact_results_v1' in options.local);
+  assert.match(prompts[0], /3 saved rules/);
+  assert.match(prompts[0], /grouping memory/);
 });

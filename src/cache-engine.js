@@ -556,16 +556,16 @@ export class LearningCache {
 
       let ruleArray = Array.from(ruleMap.values());
 
-      // Enforce Rule Cap with LRU / Confidence Pruning
+      // Enforce the cap by confidence and recency, but never drop a rule the
+      // user made (manual, imported or corrected). Those are kept even when
+      // they alone exceed the cap; only observed rules are pruned.
       if (ruleArray.length > this.MAX_RULES) {
-        ruleArray.sort((a, b) => {
-          if (a.userOverride && !b.userOverride) return -1;
-          if (!a.userOverride && b.userOverride) return 1;
-          const scoreA = (a.confidence || 0) * 1000 + (a.updatedAt || 0);
-          const scoreB = (b.confidence || 0) * 1000 + (b.updatedAt || 0);
-          return scoreB - scoreA;
-        });
-        ruleArray = ruleArray.slice(0, this.MAX_RULES);
+        const kept = ruleArray.filter(rule => rule.userOverride);
+        const room = Math.max(0, this.MAX_RULES - kept.length);
+        const observed = ruleArray.filter(rule => !rule.userOverride).sort((a, b) =>
+          ((b.confidence || 0) * 1000 + (b.updatedAt || 0)) - ((a.confidence || 0) * 1000 + (a.updatedAt || 0)));
+        const keepSet = new Set([...kept, ...observed.slice(0, room)]);
+        ruleArray = ruleArray.filter(rule => keepSet.has(rule));
       }
 
       await setUnlessReset(epoch, {
@@ -575,47 +575,127 @@ export class LearningCache {
   }
 
   /**
-   * Learn from explicit user correction in a single batched write
+   * Shared normalisation and validation for a rule typed, imported or
+   * corrected. Returns { rule } or { error }.
    */
-  static async learnUserCorrections(urls, newCategory, color, options) {
-    if (!urls || urls.length === 0 || !newCategory) return;
+  static normaliseRule(input) {
+    if (!input || typeof input !== 'object') return { error: 'Each rule must be an object.' };
+    if (typeof input.pattern !== 'string' || typeof input.category !== 'string'
+      || !input.pattern.trim() || !input.category.trim()) {
+      return { error: 'Please enter both a URL pattern and a category name.' };
+    }
+    const pattern = input.pattern.trim().toLowerCase()
+      .replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\*{2,}/g, '*');
+    if (!pattern || pattern === '*' || pattern === '/*') {
+      return { error: 'Wildcard-only patterns ("*") are not allowed as they match all URLs.' };
+    }
+    if (/\s/.test(pattern)) return { error: 'URL patterns cannot contain whitespace.' };
+    if (pattern.length < 3 || pattern.length > MAX_RULE_PATTERN_LENGTH) {
+      return { error: `Pattern must be between 3 and ${MAX_RULE_PATTERN_LENGTH} characters.` };
+    }
+    if (!safeGlobToRegExp(pattern)) return { error: 'Invalid pattern syntax. Please check wildcards.' };
+    const category = input.category.trim().slice(0, 40);
+    const color = typeof input.color === 'string' && CHROME_COLORS.has(input.color.toLowerCase())
+      ? input.color.toLowerCase() : 'blue';
+    return { rule: { pattern, category, color } };
+  }
+
+  /**
+   * The single write path for manual additions, imports and explicit
+   * corrections. Existing records are never discarded or truncated. A valid
+   * replacement of an existing pattern is always allowed; a new pattern is
+   * refused once storage holds MAX_RULES records (or more), so an over-limit
+   * store is never made larger. Every entry is counted:
+   * added, updated, invalid, repeated (same pattern earlier in this batch)
+   * and unprocessed (new pattern refused for capacity).
+   * Entries: { pattern, category, color?, confidence?, matchCount?, createdAt? }.
+   * options.bumpMatches adds one to an existing rule's match count instead of
+   * using the entry's own count.
+   */
+  static async applyRules(entries, options = {}) {
+    const result = { added: 0, updated: 0, invalid: 0, repeated: 0, unprocessed: 0, total: 0, stale: false };
+    const list = Array.isArray(entries) ? entries : [];
     const origin = await writeOrigin(options);
     await serializeWrite(async () => {
-      const { rules: existingRules, epoch } = await this.readRules();
-      if (epoch !== origin) return;
-      const ruleMap = new Map(existingRules.map(r => [r.pattern.toLowerCase(), r]));
+      await this.ensureSchema();
+      const data = await chrome.storage.local.get([this.STORAGE_KEY, RESET_EPOCH_KEY]);
+      const epoch = resetEpochOf(data);
+      const stored = Array.isArray(data[this.STORAGE_KEY]) ? data[this.STORAGE_KEY] : [];
+      result.total = stored.length;
+      if (epoch !== origin) { result.stale = true; return; }
+
+      const next = stored.slice();
+      const indexByKey = new Map();
+      next.forEach((rule, index) => {
+        if (typeof rule?.pattern === 'string') indexByKey.set(rule.pattern.toLowerCase(), index);
+      });
+      const seen = new Set();
+      const now = Date.now();
       let changed = false;
 
-      for (const url of urls) {
-        if (!url) continue;
-        const pattern = extractPatternKey(url);
-        if (!safeGlobToRegExp(pattern)) continue;
+      for (const entry of list) {
+        const { rule } = this.normaliseRule(entry);
+        if (!rule) { result.invalid++; continue; }
+        if (seen.has(rule.pattern)) { result.repeated++; continue; }
+        seen.add(rule.pattern);
 
-        const lowerKey = pattern.toLowerCase();
-        ruleMap.set(lowerKey, {
-          pattern,
-          category: newCategory,
-          color: color || 'blue',
-          confidence: 1.0, // Explicit user preference gets max confidence
-          matchCount: (ruleMap.get(lowerKey)?.matchCount || 0) + 1,
+        const index = indexByKey.get(rule.pattern);
+        const previous = index === undefined ? null : next[index];
+        if (previous === null && next.length >= this.MAX_RULES) { result.unprocessed++; continue; }
+
+        const confidence = typeof entry.confidence === 'number' && entry.confidence >= 0 && entry.confidence <= 1
+          ? entry.confidence : 1.0;
+        const given = Number.isInteger(entry.matchCount) && entry.matchCount >= 0
+          ? Math.min(entry.matchCount, 100000) : null;
+        const priorCount = Number.isInteger(previous?.matchCount) ? previous.matchCount : 0;
+        const matchCount = options.bumpMatches ? priorCount + 1
+          : given ?? (previous ? Math.max(priorCount, 1) : 1);
+        const record = {
+          ...rule,
+          confidence,
+          matchCount,
           userOverride: true,
           source: 'manual_rule',
           schemaVersion: LEARNING_SCHEMA_VERSION,
-          updatedAt: Date.now()
-        });
+          createdAt: previous?.createdAt ?? (Number.isInteger(entry.createdAt) ? entry.createdAt : now),
+          updatedAt: now
+        };
+        if (previous) {
+          next[index] = record;
+          result.updated++;
+        } else {
+          indexByKey.set(rule.pattern, next.length);
+          next.push(record);
+          result.added++;
+        }
         changed = true;
       }
 
-      if (changed) {
-        let ruleArray = Array.from(ruleMap.values());
-        if (ruleArray.length > this.MAX_RULES) {
-          ruleArray = ruleArray.slice(0, this.MAX_RULES);
-        }
-        await setUnlessReset(epoch, {
-          [this.STORAGE_KEY]: ruleArray
-        });
+      result.total = next.length;
+      if (changed && !await setUnlessReset(epoch, { [this.STORAGE_KEY]: next })) {
+        result.stale = true;
+        result.total = stored.length;
       }
     });
+    return result;
+  }
+
+  /**
+   * Learn from explicit user correction in a single batched write. Uses the
+   * shared policy, so a correction at capacity updates an existing pattern but
+   * never evicts another record; refused patterns are counted in the result.
+   */
+  static async learnUserCorrections(urls, newCategory, color, options) {
+    if (!urls || urls.length === 0 || !newCategory) return null;
+    const entries = [];
+    for (const url of urls) {
+      if (!url) continue;
+      const pattern = extractPatternKey(url);
+      if (!safeGlobToRegExp(pattern)) continue;
+      entries.push({ pattern, category: newCategory, color, confidence: 1.0 });
+    }
+    if (entries.length === 0) return null;
+    return this.applyRules(entries, { ...options, bumpMatches: true });
   }
 
   static async learnUserCorrection(url, newCategory, color, options) {
