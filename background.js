@@ -90,6 +90,23 @@ function setBadgeSuccess(count) {
   }, 2200);
 }
 
+// A partial or failed outcome never shows the green success badge.
+function setBadgeOutcome(result, count) {
+  if (result?.outcome === 'failed') setBadgeError();
+  else if (result?.outcome === 'partial') setBadgePartial(count);
+  else setBadgeSuccess(count);
+}
+
+function setBadgePartial(count) {
+  clearBadgeTimer();
+  chrome.action.setBadgeText({ text: count > 0 ? `${count}!` : '!' });
+  chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' });
+  activeBadgeTimer = setTimeout(() => {
+    chrome.action.setBadgeText({ text: '' });
+    activeBadgeTimer = null;
+  }, 3000);
+}
+
 function setBadgeError() {
   clearBadgeTimer();
   chrome.action.setBadgeText({ text: '!' });
@@ -155,7 +172,7 @@ async function triggerOneClickGrouping(windowId) {
     setBadgeLoading();
     result = await executeTabGrouping(windowId, null, { onPlanOffer: announcePlanOffer, onPlanFailed: announcePlanFailed });
     if (result.success) {
-      setBadgeSuccess(result.groupsCreated);
+      setBadgeOutcome(result, result.groupsCreated);
     } else {
       setBadgeError();
     }
@@ -242,7 +259,7 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   } else if (command === 'ungroup-tabs') {
     try {
       const res = await ungroupWindow(tab?.windowId);
-      setBadgeSuccess(res.ungroupedCount);
+      setBadgeOutcome(res, res.ungroupedCount);
     } catch (err) {
       console.error('[Foldnex] Ungroup shortcut failed:', err);
       setBadgeError();
@@ -451,7 +468,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (result?.success === false) sendResponse({ success: false, error: result.error || result.message || 'Grouping failed' });
         else sendResponse({ success: true, result });
       } catch (err) {
-        sendResponse({ success: false, error: err.message });
+        sendResponse(err.duplicateTabsClosed > 0
+          ? { success: false, error: err.message, duplicateTabsClosed: err.duplicateTabsClosed }
+          : { success: false, error: err.message });
       }
     })();
     return true; // Keep message channel open for async response
@@ -484,6 +503,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await pauseAndSettleAttaches();
         const result = await applyPlanOffer(message.windowId);
         if (result.success) setBadgeSuccess(result.groupsCreated);
+        else if (result.reason === 'failed') setBadgeOutcome({ outcome: result.groupsCreated > 0 ? 'partial' : 'failed' }, result.groupsCreated);
         sendResponse({ success: true, result });
       } catch (err) {
         setBadgeError();

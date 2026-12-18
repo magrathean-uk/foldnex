@@ -1062,19 +1062,29 @@ export async function applyPlanOffer(windowId, settings = null) {
   const live = liveTabs ? getGroupableTabs(liveTabs) : null;
   if (!await offerStillValid(offer, live, effectiveSettings) || await readResetEpoch() !== epoch) return changed();
   cancelPlanWork(offer.windowId);
-  const { created, failed } = await placeGroups(groups, offer.windowId, {
+  const { created, failed, attempted, skipped, titleFailed, outcome, placedGroups } = await placeGroups(groups, offer.windowId, {
     incognito: false,
     collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
     liveTabs
   });
-  if (failed > 0) {
+  if (failed > 0 || titleFailed > 0) {
     // The strip is unchanged only if nothing was created; then the offer stays.
+    // Otherwise the offer is spent and the strip is not recorded as the applied plan.
     if (created > 0) await PlanOfferStore.remove(offer.windowId);
+    const total = attempted || created + failed;
     return {
       success: false,
       reason: 'failed',
-      message: 'Chrome refused the late grouping, so it was not applied.',
+      outcome,
+      message: created > 0
+        ? `${created} of ${total} groups created. Run cleanup again to retry.`
+        : 'Chrome refused the late grouping, so it was not applied.',
       groupsCreated: created,
+      groupsAttempted: total,
+      groupsFailed: failed,
+      groupsSkipped: skipped,
+      titlesFailed: titleFailed,
+      groups: placedGroups,
       windowId: offer.windowId
     };
   }
@@ -1092,6 +1102,11 @@ export async function applyPlanOffer(windowId, settings = null) {
     timestamp: Date.now(),
     groupsCreated: created,
     tabsGrouped: live.length,
+    tabsAttempted: live.length,
+    groupsAttempted: attempted,
+    groupsFailed: 0,
+    groupsSkipped: skipped,
+    outcome,
     duplicateTabsClosed: 0,
     strategy: 'task',
     provider,
@@ -1120,6 +1135,7 @@ export async function applyPlanOffer(windowId, settings = null) {
   });
   return {
     success: true,
+    outcome,
     source: 'plan-offer',
     message: `Applied the late grouping: ${created} groups.`,
     groupsCreated: created,
@@ -1177,6 +1193,10 @@ export async function executeTabGrouping(windowId, settings, { budgetMs = null, 
   const tableLoad = usesLocalEngine(effectiveSettings) ? loadTable() : null;
   try {
     return await groupWindow(windowId, effectiveSettings, budget, totalMs, { onPlanOffer, onPlanFailed, pending, tableLoad });
+  } catch (err) {
+    // Tabs already closed stay reported when a later step fails.
+    if (pending.duplicatesClosed > 0 && err && typeof err === 'object') err.duplicateTabsClosed = pending.duplicatesClosed;
+    throw err;
   } finally {
     budget.dispose();
     // Whatever threw after the deadline, the late plan is settled: no window stays pending.
@@ -1213,6 +1233,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   const trace = isIncognitoWindow ? noopTrace : createTrace({ tabsInWindow: boundedTabs.length });
   trace.mark('start');
   const duplicateTabsClosed = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId);
+  pending.duplicatesClosed = duplicateTabsClosed;
   trace.mark('duplicates_closed', { closed: duplicateTabsClosed });
 
   // Refresh after closing duplicates so AI, learning, and grouping see only
@@ -1228,7 +1249,8 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       message: 'Not enough tabs to group (minimum 2 unpinned tabs required)',
       groupsCreated: 0,
       totalTabs: groupableTabs.length,
-      duplicateTabsClosed
+      duplicateTabsClosed,
+      outcome: duplicateTabsClosed > 0 ? 'complete' : 'unchanged'
     };
   }
 
@@ -1335,6 +1357,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       groupsCreated: 0,
       totalTabs: n,
       duplicateTabsClosed,
+      outcome: duplicateTabsClosed > 0 ? 'complete' : 'unchanged',
       strategy: groupingStrategy,
       provider,
       source,
@@ -1484,6 +1507,9 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   trace.mark('groups_ready', { groups: finalGroups.length, source: resultSource });
 
   let groupsCreatedCount = 0;
+  let plannedGroups = null;
+  // What Chrome confirmed: counts for the result, the run record and the badge.
+  let placement = { attempted: 0, failed: 0, skipped: 0, titleFailed: 0, confirmedTabs: null, ungroupFailed: 0, placedGroups: null };
   try {
     // Upkeep works on the strip as it is unless the strip has no group at all.
     const onStrip = upkeep ? await placeUpkeepOnStrip(finalGroups, upkeep.newIds, resolvedWindowId, {
@@ -1502,14 +1528,21 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
         if (planForStore.applied) planForStore.applied.groups = finalGroups;
       }
     } else {
-      groupsCreatedCount = await applyGroupsToWindow(finalGroups, resolvedWindowId, {
+      const placed = await placeGroups(finalGroups, resolvedWindowId, {
         incognito: isIncognitoWindow,
         collapse: Boolean(effectiveSettings.collapseGroupsOnCreation)
       });
+      groupsCreatedCount = placed.created;
+      placement = { ...placement, ...placed };
+      // An incomplete placement shows the groups that exist, not the plan.
+      if (placed.failed > 0 || placed.titleFailed > 0) {
+        plannedGroups = finalGroups;
+        finalGroups = placed.placedGroups;
+      }
     }
     // Tabs reported as ungrouped (no free slot) leave any group they were in;
     // upkeep never takes a tab out of a group.
-    if (unplacedTabIds.length > 0 && !upkeep) await ungroupTabs(unplacedTabIds, resolvedWindowId);
+    if (unplacedTabIds.length > 0 && !upkeep) placement.ungroupFailed = await ungroupTabs(unplacedTabIds, resolvedWindowId);
     // A late plan's offer is checked against the membership the local result left.
     if (latePlan) {
       const placed = await chrome.tabs.query({ windowId: resolvedWindowId });
@@ -1519,12 +1552,30 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     latePlan?.setBaseline(null);
   }
   trace.mark('groups_applied', { created: groupsCreatedCount });
+  // An incomplete placement is never stored or cached as the applied plan.
+  const incomplete = placement.failed > 0 || placement.titleFailed > 0 || placement.ungroupFailed > 0;
+  const outcome = placement.attempted === 0 && !incomplete
+    ? (groupsCreatedCount > 0 || upkeep ? 'complete' : 'unchanged')
+    : changeOutcome({
+      attempted: placement.attempted,
+      confirmed: groupsCreatedCount,
+      failed: placement.failed + placement.ungroupFailed,
+      issues: placement.titleFailed
+    });
+  if (incomplete) {
+    exactCacheToWrite = null;
+    if (planForStore) {
+      planForStore.applied = null;
+      planForStore.groups = finalGroups;
+      planForStore.signature = planSignature(finalGroups);
+    }
+  }
 
   // C12: persist after the strip is regrouped.
   if (!isIncognitoWindow && groupingStrategy === 'task') {
     if (planForStore) await WindowPlanStore.put(resolvedWindowId, planForStore, { epoch });
     if (exactCacheToWrite) await ExactResultCache.put(exactCacheToWrite, finalGroups, { epoch });
-    if (planApplied) {
+    if (planApplied && !incomplete) {
       // This window took a plan: an offer or request from an earlier late click is stale.
       cancelPlanWork(resolvedWindowId);
       await PlanOfferStore.remove(resolvedWindowId);
@@ -1547,7 +1598,12 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     await recordRun({
       timestamp: now,
       groupsCreated: groupsCreatedCount,
-      tabsGrouped: n,
+      tabsGrouped: incomplete ? placement.confirmedTabs ?? 0 : n,
+      tabsAttempted: n,
+      groupsAttempted: placement.attempted,
+      groupsFailed: placement.failed,
+      groupsSkipped: placement.skipped,
+      outcome,
       duplicateTabsClosed,
       strategy: groupingStrategy,
       provider,
@@ -1576,12 +1632,21 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     });
   }
 
+  const shortfall = incomplete
+    ? `Chrome applied only part of the grouping: ${groupsCreatedCount} of ${placement.attempted || groupsCreatedCount} groups created${placement.ungroupFailed > 0 ? `; ${placement.ungroupFailed} unplaced tabs could not be ungrouped` : ''}. Run cleanup again to retry.`
+    : null;
   return {
     success: true,
+    outcome,
+    groupsAttempted: placement.attempted,
+    groupsFailed: placement.failed,
+    groupsSkipped: placement.skipped,
+    titlesFailed: placement.titleFailed,
+    tabsConfirmed: incomplete ? placement.confirmedTabs ?? 0 : n,
     fallbackUsed,
     fallbackReason,
     fallbackCode,
-    message: groupingStrategy === 'site'
+    message: shortfall || (groupingStrategy === 'site'
       ? `Organized ${n} tabs into ${groupsCreatedCount} groups by site category.`
       : planReviewOnly
         ? `Organized ${n} tabs into ${groupsCreatedCount} groups locally; the model put every tab in Review Later.`
@@ -1593,7 +1658,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
         ? `Organized ${n} tabs into ${groupsCreatedCount} groups locally; nothing was sent because access to ${PROVIDER_CATALOG[provider]?.name || 'the engine'} is not allowed. Allow it in Settings.`
       : fallbackUsed
         ? `Organized ${n} tabs into ${groupsCreatedCount} groups using Offline Smart Mode (AI unavailable/blocked).`
-        : `Successfully organized ${n} tabs into ${groupsCreatedCount} groups!`,
+        : `Successfully organized ${n} tabs into ${groupsCreatedCount} groups!`),
     groupsCreated: groupsCreatedCount,
     totalTabs: n,
     duplicateTabsClosed,
@@ -1606,6 +1671,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     qualityFlags: qualityIssues,
     qualityCodes,
     groups: finalGroups,
+    plannedGroups: incomplete ? plannedGroups || finalGroups : undefined,
     groupCeiling: ceiling,
     nameSources,
     deadlineHit,
@@ -1623,18 +1689,25 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
 }
 
 /**
- * Apply groups to a window's tab strip in strip order, each with a valid,
- * non-repeating colour. Tabs closed or pinned meanwhile are skipped; a group
- * that fails is retried with its surviving tabs. Returns the groups created.
+ * The outcome of a change Chrome may only part-complete. 'unchanged': nothing
+ * was attempted; 'complete': everything attempted is confirmed; 'partial':
+ * some of it is confirmed and some refused; 'failed': nothing attempted took.
+ * A vanished or newly pinned tab is skipped, not failed.
  */
-async function applyGroupsToWindow(finalGroups, windowId, options = {}) {
-  return (await placeGroups(finalGroups, windowId, options)).created;
+export function changeOutcome({ attempted = 0, confirmed = 0, failed = 0, issues = 0 } = {}) {
+  if ((attempted === 0 && failed === 0) || (confirmed === 0 && failed === 0 && issues === 0)) return 'unchanged';
+  if (failed === 0 && issues === 0) return 'complete';
+  return confirmed > 0 ? 'partial' : 'failed';
 }
 
 /**
- * applyGroupsToWindow's work, reporting {created, failed}: a group counts as
- * failed when Chrome refused it and its retry. `liveTabs` is a snapshot the
- * caller has just verified; otherwise the window is read here.
+ * applyGroupsToWindow's work. A group is attempted when it still has a live,
+ * unpinned tab. It is failed when Chrome refused it and its retry, or when its
+ * title and colour were refused (it exists, untitled: `titleFailed`). Groups
+ * whose tabs all vanished or were pinned meanwhile are skipped. After any
+ * trouble the window is read again, so `created`, `confirmedTabs` and `placed`
+ * describe the strip as Chrome holds it, not what was requested.
+ * `liveTabs` is a snapshot the caller has just verified; otherwise the window is read here.
  */
 async function placeGroups(finalGroups, windowId, { incognito = false, collapse = false, liveTabs = null } = {}) {
   // Tab strip ordering & anti-thrashing
@@ -1656,9 +1729,12 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
   });
 
   // Step 4: Apply groups to Chrome Tab Strip
-  let groupsCreatedCount = 0;
+  let attempted = 0;
   let groupsFailed = 0;
+  let skipped = 0;
+  let titleFailed = 0;
   let lastAssignedColor = null;
+  const made = [];
 
   for (let i = 0; i < finalGroups.length; i++) {
     const grp = finalGroups[i];
@@ -1666,7 +1742,10 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
 
     // Filter tabIds to only those that currently exist and are unpinned
     const validTabIds = grp.tabIds.filter(id => liveTabMap.has(id));
-    if (validTabIds.length === 0) continue;
+    if (validTabIds.length === 0) {
+      skipped++;
+      continue;
+    }
 
     // Color fallback: ensure valid Chrome color and prevent adjacent duplicate colors
     let assignedColor = grp.color;
@@ -1679,71 +1758,116 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
     }
     lastAssignedColor = assignedColor;
 
-    try {
-      const groupId = await chrome.tabs.group({
-        tabIds: validTabIds,
-        createProperties: { windowId: windowId }
-      });
-
+    const title = async groupId => {
       // Register in shared session state before the title event reaches the
       // background worker's rename listener.
       await markProgrammaticGroupUpdate(groupId, grp.name, { incognito: incognito });
-
       await chrome.tabGroups.update(groupId, {
         title: grp.name,
         color: assignedColor,
         collapsed: collapse
       });
+    };
 
-      groupsCreatedCount++;
+    attempted++;
+    let groupId = null;
+    let ids = validTabIds;
+    try {
+      groupId = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
     } catch (err) {
       // Group names stay out of logs: they can reveal browsing context.
       console.warn('[Foldnex] Retrying a group after a tab state change:', err?.message);
+      const survivingIds = [];
+      for (const id of validTabIds) {
+        try {
+          const t = await chrome.tabs.get(id);
+          if (t && t.windowId === windowId && !t.pinned) survivingIds.push(id);
+        } catch { /* Tab was closed */ }
+      }
+      if (survivingIds.length === 0) {
+        // Every tab vanished or was pinned: nothing was refused.
+        attempted--;
+        skipped++;
+        continue;
+      }
+      ids = survivingIds;
       try {
-        const survivingIds = [];
-        for (const id of validTabIds) {
-          try {
-            const t = await chrome.tabs.get(id);
-            if (t && t.windowId === windowId && !t.pinned) survivingIds.push(id);
-          } catch { /* Tab was closed */ }
-        }
-        if (survivingIds.length > 0) {
-          const groupId = await chrome.tabs.group({
-            tabIds: survivingIds,
-            createProperties: { windowId: windowId }
-          });
-          await markProgrammaticGroupUpdate(groupId, grp.name, { incognito: incognito });
-          await chrome.tabGroups.update(groupId, {
-            title: grp.name,
-            color: assignedColor,
-            collapsed: collapse
-          });
-          groupsCreatedCount++;
-        } else {
-          groupsFailed++;
-        }
+        groupId = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
       } catch (retryErr) {
         groupsFailed++;
         console.error('[Foldnex] A group could not be placed:', retryErr?.message);
+        continue;
       }
     }
+
+    let titled = true;
+    try {
+      await title(groupId);
+    } catch (err) {
+      console.warn('[Foldnex] Retrying a group title:', err?.message);
+      try {
+        await title(groupId);
+      } catch (retryErr) {
+        titled = false;
+        titleFailed++;
+        console.error('[Foldnex] A group title could not be set:', retryErr?.message);
+      }
+    }
+    made.push({ groupId, tabIds: ids, group: grp, titled });
   }
 
-  return { created: groupsCreatedCount, failed: groupsFailed };
+  let placed = made;
+  let confirmedGroups = made.length;
+  if (groupsFailed > 0 || titleFailed > 0 || skipped > 0) {
+    // Uncertain placement: read the strip again before reporting anything.
+    try {
+      const after = await chrome.tabs.query({ windowId });
+      const byId = new Map(after.map(tab => [tab.id, tab]));
+      placed = [];
+      for (const entry of made) {
+        const members = entry.tabIds.filter(id => byId.get(id)?.groupId === entry.groupId);
+        if (members.length > 0) placed.push({ ...entry, tabIds: members });
+        else if (entry.tabIds.some(id => byId.has(id) && !byId.get(id).pinned)) groupsFailed++;
+        else skipped++;
+      }
+      confirmedGroups = placed.length;
+      titleFailed = placed.filter(entry => !entry.titled).length;
+    } catch { /* keep what Chrome reported */ }
+  }
+
+  const confirmedTabs = placed.reduce((sum, entry) => sum + entry.tabIds.length, 0);
+  return {
+    created: confirmedGroups,
+    failed: groupsFailed,
+    attempted,
+    skipped,
+    titleFailed,
+    confirmedTabs,
+    placedGroups: placed.map(entry => entry.group),
+    outcome: changeOutcome({ attempted, confirmed: confirmedGroups, failed: groupsFailed, issues: titleFailed })
+  };
 }
 
-/** Remove these tabs from any group they are in, where they are still in the window. */
+/** Remove these tabs from any group they are in, where they are still in the window. Returns how many are still grouped after a refusal. */
 async function ungroupTabs(tabIds, windowId) {
   const ids = new Set(tabIds);
   const tabs = await chrome.tabs.query({ windowId });
   const grouped = tabs
     .filter(tab => ids.has(tab.id) && Number.isInteger(tab.groupId) && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
     .map(tab => tab.id);
-  if (grouped.length === 0) return;
+  if (grouped.length === 0) return 0;
   try {
     await chrome.tabs.ungroup(grouped);
+    return 0;
   } catch (err) {
     console.warn('[Foldnex] Could not ungroup the unplaced tabs:', err);
+    // Read again: tabs that left their group meanwhile were not refused.
+    try {
+      const after = await chrome.tabs.query({ windowId });
+      return after.filter(tab => grouped.includes(tab.id) && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE && Number.isInteger(tab.groupId)).length;
+    } catch {
+      return grouped.length;
+    }
   }
 }
 
@@ -1772,25 +1896,47 @@ export async function ungroupAllTabs(windowId) {
       .map(t => t.id);
 
     if (groupedTabIds.length === 0) {
-      return { ungroupedCount: 0 };
+      return { ungroupedCount: 0, attempted: 0, skipped: 0, failed: 0, remainingGroups: 0, outcome: 'unchanged' };
     }
+    const groupCount = new Set(tabs.filter(t => groupedTabIds.includes(t.id)).map(t => t.groupId)).size;
+    const done = (ungrouped, skipped, failed, remainingGroups) => ({
+      ungroupedCount: ungrouped,
+      attempted: groupedTabIds.length,
+      skipped,
+      failed,
+      remainingGroups,
+      outcome: changeOutcome({ attempted: groupedTabIds.length - skipped, confirmed: ungrouped, failed })
+    });
 
     // Try batch ungrouping first
     try {
       await chrome.tabs.ungroup(groupedTabIds);
-      return { ungroupedCount: groupedTabIds.length };
+      return done(groupedTabIds.length, 0, 0, 0);
     } catch (batchErr) {
       console.warn('[Foldnex] Batch ungroup failed. Retrying per-tab:', batchErr);
-      let successCount = 0;
+      let skipped = 0;
       for (const tabId of groupedTabIds) {
         try {
           await chrome.tabs.ungroup(tabId);
-          successCount++;
-        } catch {
-          // Tab may have closed
+        } catch { /* Counted from the live strip below */ }
+      }
+      // The strip says what happened: a closed or pinned tab is skipped, a
+      // tab still grouped was refused.
+      let live = null;
+      try { live = await chrome.tabs.query(queryParams.windowId == null ? queryParams : { windowId: queryParams.windowId }); } catch { /* unknown */ }
+      if (!live) return done(0, 0, groupedTabIds.length, groupCount);
+      const byId = new Map(live.map(t => [t.id, t]));
+      let failed = 0;
+      const remaining = new Set();
+      for (const tabId of groupedTabIds) {
+        const tab = byId.get(tabId);
+        if (!tab || tab.pinned) { skipped++; continue; }
+        if (Number.isInteger(tab.groupId) && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
+          failed++;
+          remaining.add(tab.groupId);
         }
       }
-      return { ungroupedCount: successCount };
+      return done(groupedTabIds.length - skipped - failed, skipped, failed, remaining.size);
     }
   } catch (err) {
     console.error('[Foldnex] Critical error in ungroupAllTabs:', err);

@@ -210,7 +210,7 @@ test('L4: a placement failure logs no group name', async () => {
   try {
     const result = await executeTabGrouping(902, { provider: 'offline', groupingStrategy: 'task' });
     assert.ok(logged.some(line => /group/i.test(line)), 'the failure is still logged');
-    const names = (result.groups || []).map(group => group.name).filter(Boolean);
+    const names = [...(result.groups || []), ...(result.plannedGroups || [])].map(group => group.name).filter(Boolean);
     assert.ok(names.length > 0);
     for (const name of names) assert.ok(!logged.some(line => line.includes(name)), `"${name}" in the log`);
   } finally {

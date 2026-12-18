@@ -928,3 +928,26 @@ test('an engine problem shows as one washed note with its fix; a ready engine sh
   await sleep(10);
   assert.ok(ready.opened.some(url => url.endsWith('options/options.html#engine')));
 });
+
+test('a partial cleanup says how many groups exist and what to do; a failed status read changes nothing', async () => {
+  const partial = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 61,
+    groupingResult: { success: true, outcome: 'partial', groupsCreated: 2, groupsAttempted: 5, duplicateTabsClosed: 1, source: 'local', provider: 'openai', qualityCodes: [] }
+  });
+  await partial.byId('btnGroupTabs').click();
+  const text = partial.byId('statusMessage').textContent;
+  assert.match(text, /2 of 5 groups created/);
+  assert.match(text, /Removed 1 duplicate tab/);
+  assert.match(text, /Try again/);
+  assert.doesNotMatch(text, /Created 2 groups/);
+
+  const failed = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 62,
+    groupingResult: { success: true, outcome: 'failed', groupsCreated: 0, groupsAttempted: 3, duplicateTabsClosed: 2, source: 'local', provider: 'openai', qualityCodes: [] }
+  });
+  await failed.byId('btnGroupTabs').click();
+  assert.match(failed.byId('statusMessage').textContent, /Chrome refused the grouping/);
+  assert.match(failed.byId('statusMessage').textContent, /Removed 2 duplicate tabs/);
+});

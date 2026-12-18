@@ -760,10 +760,20 @@ btnGroupTabs.addEventListener('click', async () => {
       windowId: activeTab?.windowId
     });
     // A refused run (busy) leaves any offer strip as it was.
-    if (!response?.success) throw new Error(response?.error || 'Grouping failed');
+    if (!response?.success) {
+      const refused = new Error(response?.error || 'Grouping failed');
+      refused.duplicateTabsClosed = Number(response?.duplicateTabsClosed) || 0;
+      throw refused;
+    }
     const res = response.result;
     if (res.provider) latestPopupRun = res;
-    await refreshEngineStatus();
+    // The action is done: a failed status read must not turn it into an error.
+    await refreshEngineStatus().catch(() => {});
+    const settleCounts = () => {
+      refreshTabCount();
+      refreshStats();
+      renderGroupRegister(res.windowId ?? popupWindowId);
+    };
     const duplicates = res.duplicateTabsClosed || 0;
     const duplicateSummary = duplicates === 1
       ? ' Removed 1 duplicate tab.'
@@ -775,6 +785,7 @@ btnGroupTabs.addEventListener('click', async () => {
     if (res.planOffer) {
       // The window is unchanged and its late plan is still waiting.
       showPlanOffer(true);
+      settleCounts();
       showStatus(`${unchangedLead} The late grouping for this window is waiting below.`, 'warning');
       hideStatusAfter(4500);
       return;
@@ -783,6 +794,7 @@ btnGroupTabs.addEventListener('click', async () => {
     if (res.planPending && res.groupsCreated === 0) {
       // The late request for this unchanged window is still out; nothing was sent or moved.
       planPendingWindowId = res.windowId ?? popupWindowId;
+      settleCounts();
       showStatus(`${unchangedLead} The model is still answering; its grouping will be offered here.`, 'warning');
       return;
     }
@@ -796,8 +808,21 @@ btnGroupTabs.addEventListener('click', async () => {
       return;
     }
 
+    if (res.outcome === 'partial' || res.outcome === 'failed') {
+      // Chrome took only part of the grouping: say what exists and what to do.
+      const total = res.groupsAttempted || res.groupsCreated;
+      const lead = res.groupsCreated > 0
+        ? `${res.groupsCreated} of ${total} ${total === 1 ? 'group' : 'groups'} created.`
+        : 'Chrome refused the grouping, so no groups were created.';
+      settleCounts();
+      showStatus(`${lead}${duplicateSummary} Try again.`, res.outcome === 'failed' ? 'error' : 'warning');
+      hideStatusAfter(6000);
+      return;
+    }
+
     if (res.groupsCreated === 0) {
       refreshTabCount();
+      renderGroupRegister(res.windowId ?? popupWindowId);
       if (duplicates > 0) {
         showStatus(`Cleanup complete.${duplicateSummary}`, 'success');
       } else {
@@ -855,7 +880,10 @@ btnGroupTabs.addEventListener('click', async () => {
     renderGroupRegister(res.windowId ?? popupWindowId);
     if (!res.planPending) hideStatusAfter(3500);
   } catch (error) {
-    showStatus(error.message || 'Grouping failed. Check options.', 'error');
+    const closed = Number(error?.duplicateTabsClosed) || 0;
+    if (closed > 0) refreshTabCount();
+    const closedNote = closed > 0 ? ` ${closed === 1 ? '1 duplicate tab was' : `${closed} duplicate tabs were`} already closed.` : '';
+    showStatus(`${error.message || 'Grouping failed. Check options.'}${closedNote}`, 'error');
   } finally {
     cleanupRunning = false;
     // A late plan announced or failed before the response: settle from the verified lookup.
@@ -884,10 +912,13 @@ btnApplyPlan.addEventListener('click', async () => {
       showStatus('The window changed, so the late grouping was dropped. Run a cleanup again.', 'warning');
     } else if (res?.reason === 'failed') {
       if (!res.groupsCreated) showPlanOffer(true);
-      // Chrome can create some groups before refusing the rest.
-      showStatus(res.groupsCreated > 0
-        ? `Chrome applied only part of the late grouping: ${res.groupsCreated === 1 ? '1 group' : `${res.groupsCreated} groups`} created.`
-        : res.message || 'Chrome refused the late grouping, so it was not applied.', 'error');
+      else {
+        // Chrome created some groups before refusing the rest: show them.
+        refreshTabCount();
+        refreshStats();
+        renderGroupRegister(popupWindowId);
+      }
+      showStatus(res.message || 'Chrome refused the late grouping, so it was not applied.', 'error');
     } else {
       showStatus('No late grouping is waiting for this window.', 'warning');
     }
@@ -921,10 +952,19 @@ btnUngroup.addEventListener('click', async () => {
     if (!response?.success) throw new Error(response?.error || 'Failed to ungroup tabs');
     planPendingWindowId = null;
     showPlanOffer(false);
-    hideGroupRegister();
-    const count = Number(response.result?.ungroupedCount);
-    showStatus(Number.isFinite(count) ? `Ungrouped ${count === 1 ? '1 tab' : `${count} tabs`}` : 'Groups removed', 'success');
+    const result = response.result;
+    const count = Number(result?.ungroupedCount);
     refreshTabCount();
+    if (result?.outcome === 'partial' || result?.outcome === 'failed') {
+      // Some groups remain: show them and offer the safe next action.
+      const remaining = Number(result.remainingGroups) || 0;
+      renderGroupRegister(activeTab.windowId);
+      showStatus(`${remaining === 1 ? '1 group remains' : `${remaining} groups remain`}${count > 0 ? ` (${count === 1 ? '1 tab' : `${count} tabs`} ungrouped)` : ''}. Try Ungroup again.`, result.outcome === 'failed' ? 'error' : 'warning');
+      hideStatusAfter(6000);
+      return;
+    }
+    hideGroupRegister();
+    showStatus(Number.isFinite(count) ? `Ungrouped ${count === 1 ? '1 tab' : `${count} tabs`}` : 'Groups removed', 'success');
     hideStatusAfter(2000);
   } catch (error) {
     showStatus(error.message || 'Failed to ungroup tabs', 'error');
