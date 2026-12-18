@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import * as ai from '../src/ai-engine.js';
 import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
+import * as behaviour from '../src/effective-behaviour.js';
 import { hasOpenaiProfile } from '../src/settings.js';
 import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
@@ -153,6 +154,7 @@ async function openOptions({
     hasOpenaiProfile,
     describeCommand,
     describeQualityCode, normaliseQuality,
+    ...behaviour,
     URL, Blob,
     isLocalOllama,
     // The page's own chrome lives in this context, not in the test's realm.
@@ -758,9 +760,9 @@ test('diagnostics show the fallback class with its fixed detail: the HTTP status
     modelCalls: { plan: 1 }, fallbackCode: 'rejected', fallbackDetail: 'Provider returned HTTP 400'
   };
   const options = await openOptions({ run });
-  assert.equal(options.byId('diagFallback').textContent, 'rejected · Provider returned HTTP 400');
+  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider rejected the request (Provider returned HTTP 400)');
   await options.updateRun({ ...run, fallbackCode: 'network', fallbackDetail: 'Provider request could not be sent' });
-  assert.equal(options.byId('diagFallback').textContent, 'network · Provider request could not be sent');
+  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The request could not be sent (Provider request could not be sent)');
   await options.updateRun({ ...run, source: 'cloud-plan', fallbackCode: null, fallbackDetail: null });
   assert.equal(options.byId('diagFallback').textContent, 'None');
 });
@@ -1203,7 +1205,7 @@ test('the engine register shows a status word per engine and the bands show figu
   assert.equal(options.byId('figRulesSaved').textContent, '2');
   assert.equal(options.byId('figRulesActive').textContent, '1', 'the imported record below the threshold is not active');
   assert.equal(options.byId('figStrategy').textContent, 'By site');
-  assert.equal(options.byId('figToolbar').textContent, 'On');
+  assert.equal(options.byId('figToolbar').textContent, 'Awaiting setup', 'no setup answer is saved in this fixture');
   assert.equal(options.byId('figAutoGroup').textContent, 'Off');
 
   await options.updateUsage({ calls: 4 });
@@ -1890,4 +1892,113 @@ test('Settings shows the shortcuts Chrome has assigned and labels suggested defa
   const unreadable = await openOptions({ commands: new Error('synthetic failure') });
   assert.match(unreadable.byId('shortcutTabNote').textContent, /could not be read/);
   assert.match(OPTIONS_HTML, /href="chrome:\/\/extensions\/shortcuts"/, 'the link to Chrome\'s shortcut settings stays');
+});
+
+// ---- #14: effective behaviour beside the saved preference ----
+
+test('site mode shows Auto-group inactive for that strategy, and task mode shows it on', async () => {
+  const options = await openOptions({ sync: { provider: 'offline', groupingStrategy: 'site', autoGroupNewTabs: true } });
+  assert.equal(options.byId('prefAutoGroup').checked, true, 'the saved preference stays on');
+  assert.equal(options.byId('figAutoGroup').textContent, 'Inactive');
+  assert.match(options.byId('autoGroupStatus').textContent, /^Now: Inactive\. Saved on, but Auto-group works only in By task/);
+  await options.updateSync({ groupingStrategy: 'task' });
+  assert.equal(options.byId('figAutoGroup').textContent, 'On');
+  assert.match(options.byId('autoGroupStatus').textContent, /^Now: On\./);
+  await options.updateSync({ autoGroupNewTabs: false });
+  assert.equal(options.byId('figAutoGroup').textContent, 'Off');
+});
+
+test('direct toolbar mode awaiting setup reads the same in its figure, switch note and confirmation', async () => {
+  const options = await openOptions({ sync: { provider: 'offline', oneClickIconMode: true } });
+  assert.equal(options.byId('figToolbar').textContent, 'Awaiting setup');
+  assert.match(options.byId('toolbarStatus').textContent, /^Now: Awaiting setup\. Saved on, but the icon still opens the popup until you answer setup/);
+  await options.byId('prefOneClickMode').fire('change');
+  const toast = options.root.descendants().map(node => node.textContent).find(text => /Run from toolbar saved/.test(text));
+  assert.match(toast || '', /Run from toolbar saved, awaiting setup: the icon opens the popup until setup is answered/);
+  await options.updateSync({ setupChoice: 'offline' });
+  assert.equal(options.byId('figToolbar').textContent, 'On');
+  assert.match(options.byId('toolbarStatus').textContent, /^Now: On\. The toolbar icon cleans up the current window immediately/);
+  const answered = await openOptions({ sync: { provider: 'offline', oneClickIconMode: true, setupChoice: 'offline' } });
+  assert.equal(answered.byId('figToolbar').textContent, 'On');
+  const off = await openOptions({ sync: { provider: 'offline', setupChoice: 'offline' } });
+  assert.equal(off.byId('figToolbar').textContent, 'Off');
+});
+
+test('a site run shows no ceiling, even when an older record stored one', async () => {
+  const options = await openOptions({ run: { provider: 'offline', strategy: 'site', source: 'site-category', tabsGrouped: 40, groupsCreated: 5, groupCeiling: 12 } });
+  assert.equal(options.byId('diagOutcome').textContent, '40 tabs · 5 groups · 0 duplicates');
+  await options.updateRun({ provider: 'offline', strategy: 'site', source: 'site-category', groupCeiling: null, groupLimit: null });
+  assert.doesNotMatch(options.byId('diagOutcome').textContent, /ceiling|target|limit/);
+});
+
+test('a target, a limit, an unchecked result and a completed assessment read differently', async () => {
+  const task = { provider: 'offline', strategy: 'task', source: 'offline', tabsGrouped: 20, groupsCreated: 4, groupCeiling: 6, groupLimit: 30 };
+  const options = await openOptions({ run: { ...task, qualityAssessed: true, qualityFlags: [] } });
+  assert.equal(options.byId('diagOutcome').textContent, '20 tabs · 4 groups · 0 duplicates · preferred target 6 · limit 30 groups');
+  assert.equal(options.byId('diagQuality').textContent, 'Assessment completed · nothing flagged');
+  await options.updateRun({ ...task, qualityAssessed: false });
+  assert.equal(options.byId('diagQuality').textContent, 'Not checked · no assessment ran');
+  await options.updateRun({ provider: 'offline', strategy: 'site', source: 'site-category', qualityFlags: [] });
+  assert.equal(options.byId('diagQuality').textContent, 'Not checked · site grouping is not assessed');
+  // An older task record without the marker is not claimed as passed.
+  await options.updateRun({ ...task });
+  assert.equal(options.byId('diagQuality').textContent, 'No flags recorded · older record, not known to be checked');
+  await options.updateRun({ ...task, qualityAssessed: true, qualityFlags: ['oversized'], qualityValues: { oversized: 9 } });
+  assert.equal(options.byId('diagQuality').textContent, 'A group was too broad at 9 tabs');
+});
+
+test('cached, local, late, upkeep and fallback runs describe model work and unknown usage', async () => {
+  const base = { provider: 'openai', strategy: 'task', modelCalls: { plan: 0 } };
+  const options = await openOptions({ run: { ...base, source: 'exact-cache' } });
+  const read = () => ['diagSource', 'diagTokens', 'diagReasoning', 'diagReasoningTokens'].map(id => options.byId(id).textContent);
+  assert.deepEqual(read(), ['exact cache', 'No new request · cached result', 'Not used · cached result', 'Not used']);
+  await options.updateRun({ ...base, source: 'plan-upkeep' });
+  assert.deepEqual(read(), ['plan upkeep', 'No new request · earlier plan kept', 'Not used · no new request', 'Not used']);
+  await options.updateRun({ ...base, source: 'plan-offer' });
+  assert.equal(options.byId('diagTokens').textContent, 'No new request · late plan applied');
+  await options.updateRun({ provider: 'offline', strategy: 'task', source: 'offline', modelCalls: {} });
+  assert.deepEqual(read(), ['offline', 'Local result · nothing sent', 'Not used · local grouping', 'Not used']);
+  // A late plan still running has reported nothing yet.
+  await options.updateRun({ ...base, source: 'plan-pending', modelCalls: { plan: 1 }, reasoningEffort: 'low' });
+  assert.equal(options.byId('diagTokens').textContent, 'Not reported yet · the late plan is still running');
+  // Fallback after a sent request: work happened, usage unknown, effort shown.
+  const fell = { ...base, source: 'offline-fallback', modelCalls: { plan: 1 }, reasoningEffort: 'low', fallbackCode: 'timeout', fallbackDetail: 'Provider timed out' };
+  await options.updateRun(fell);
+  assert.deepEqual(read(), ['offline fallback · 1 cloud plan', 'Provider usage not reported', 'Low', 'Not reported']);
+  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider took too long (Provider timed out)');
+  // Fallback where nothing was sent.
+  await options.updateRun({ ...base, source: 'offline-fallback', fallbackCode: 'permission', fallbackDetail: 'Host access for this engine is not allowed in Chrome' });
+  assert.equal(options.byId('diagTokens').textContent, 'Local result · nothing sent');
+  // Reported zero differs from not reported.
+  await options.updateRun({ ...base, source: 'cloud-plan', modelCalls: { plan: 1 }, usageReported: true, promptTokens: 0, completionTokens: 0, reasoningTokens: 0 });
+  assert.equal(options.byId('diagTokens').textContent, '0 in · 0 out · 0 cached');
+  assert.equal(options.byId('diagReasoningTokens').textContent, '0');
+});
+
+test('provider totals show HTTP attempts, known service tiers, and unknown usage rather than zero', async () => {
+  const options = await openOptions();
+  await options.updateUsage({ calls: 4, unknownUsageCalls: 4, promptTokens: 0, byProvider: { openai: { calls: 4 } }, serviceTiers: { priority: 3, unknown: 1, 'private-tier': 9 } });
+  assert.equal(options.byId('usageRequests').textContent, '4');
+  assert.equal(options.byId('usageTokens').textContent, 'Not reported by the provider');
+  assert.equal(options.byId('usageReasoning').textContent, 'Not reported by the provider');
+  assert.equal(options.byId('usageTiers').textContent, 'priority: 3 · not reported: 1');
+  await options.updateUsage({ calls: 2, unknownUsageCalls: 1, promptTokens: 5, completionTokens: 1, totalTokens: 6, serviceTiers: {} });
+  assert.equal(options.byId('usageTokens').textContent, '5 in · 1 out · 6 total');
+  assert.equal(options.byId('usageTiers').textContent, 'None recorded');
+  await options.updateUsage({ calls: 0 });
+  assert.equal(options.byId('usageTokens').textContent, '0 in · 0 out · 0 total');
+});
+
+test('each clear action touches only its own records', async () => {
+  const usage = { v: 1, epoch: 0, totals: { calls: 2 }, byProvider: {}, serviceTiers: {} };
+  const options = await openOptions({
+    run: { source: 'offline', strategy: 'task' },
+    storedLocal: { foldnex_run_history_v1: [{ source: 'offline' }], [PROVIDER_USAGE_KEY]: usage }
+  });
+  await options.byId('btnClearProviderUsage').fire('click');
+  assert.ok(options.local.foldnex_last_run, 'run record kept');
+  assert.equal(options.local.foldnex_run_history_v1.length, 1);
+  await options.byId('btnClearDiagnostics').fire('click');
+  assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false);
+  assert.deepEqual(options.local[PROVIDER_USAGE_KEY], usage, 'usage ledger untouched by clearing run history');
 });

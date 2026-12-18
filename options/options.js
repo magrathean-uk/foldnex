@@ -32,6 +32,7 @@ import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
 import { hasOpenaiProfile, loadSettings as loadSavedSettings, saveEngineChoice, saveProviderSecrets } from '../src/settings.js';
 import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
+import { describeAutoGroup, describeToolbar, describeFallback, describeGroupBounds, describeQualityStatus, describeServiceTiers } from '../src/effective-behaviour.js';
 import { PROVIDER_USAGE_KEY, readProviderUsageSummary, clearProviderUsage } from '../src/provider-usage.js';
 
 // DOM elements - Navigation
@@ -76,6 +77,11 @@ const compatibleReasoningEffort = document.getElementById('compatibleReasoningEf
 const openaiPrioritySection = document.getElementById('openaiPrioritySection');
 const prefOpenaiPriority = document.getElementById('prefOpenaiPriority');
 const prefAutoGroup = document.getElementById('prefAutoGroup');
+const autoGroupStatus = document.getElementById('autoGroupStatus');
+const toolbarStatus = document.getElementById('toolbarStatus');
+const usageTiers = document.getElementById('usageTiers');
+// Whether the popup's setup card has been answered; direct toolbar mode waits for it.
+let setupAnswered = false;
 const compatibleReasoningHelp = document.getElementById('compatibleReasoningHelp');
 const compatibleModelOptions = document.getElementById('compatibleModelOptions');
 const compatibleCustomModel = document.getElementById('compatibleCustomModel');
@@ -473,8 +479,12 @@ function renderFigures() {
 
   const strategy = Array.from(groupingStrategyInputs).find(input => input.checked)?.value;
   setFigure('figStrategy', strategy === 'site' ? 'By site' : strategy === 'task' ? 'By task' : 'Unavailable');
-  setFigure('figToolbar', prefOneClickMode.checked ? 'On' : 'Off');
-  setFigure('figAutoGroup', prefAutoGroup.checked ? 'On' : 'Off');
+  const toolbar = describeToolbar({ enabled: prefOneClickMode.checked, setupAnswered });
+  const autoGroup = describeAutoGroup({ enabled: prefAutoGroup.checked, strategy });
+  setFigure('figToolbar', toolbar.word);
+  setFigure('figAutoGroup', autoGroup.word);
+  if (toolbarStatus) toolbarStatus.textContent = `Now: ${toolbar.word}. ${toolbar.detail}`;
+  if (autoGroupStatus) autoGroupStatus.textContent = `Now: ${autoGroup.word}. ${autoGroup.detail}`;
 }
 
 function focusProviderDetails(provider) {
@@ -1021,15 +1031,23 @@ async function loadSettings() {
   prefOneClickMode.checked = Boolean(syncData.oneClickIconMode);
   prefCollapseGroups.checked = Boolean(syncData.collapseGroupsOnCreation);
   prefAutoGroup.checked = Boolean(syncData.autoGroupNewTabs);
+  setupAnswered = Boolean(syncData.setupChoice);
   const strategy = syncData.groupingStrategy === 'site' ? 'site' : 'task';
   const strategyInput = document.querySelector(`input[name="groupingStrategy"][value="${strategy}"]`);
   if (strategyInput) strategyInput.checked = true;
 
+  renderFigures();
   await loadLearnedRules();
   await loadRunDiagnostics();
   await loadProviderUsage();
   await refreshEngineStatuses();
 }
+
+// Results that send nothing, with what they reused.
+const NO_REQUEST_SOURCES = {
+  'exact-cache': 'cached result', 'label-cache': 'cached result', 'stored-plan': 'stored plan reused',
+  'plan-upkeep': 'earlier plan kept', 'plan-offer': 'late plan applied'
+};
 
 async function loadRunDiagnostics() {
   if (!diagEngine) return;
@@ -1073,7 +1091,8 @@ async function loadRunDiagnostics() {
   // A shared cloud response has no newly dispatched requests. Older records
   // with absent counters cannot establish a request count from source alone.
   const sharedCloudResult = run.source === 'cloud' && recordedCallCount && modelCallCount === 0;
-  const hasTokenUsage = ['promptTokens', 'completionTokens', 'cachedTokens', 'cacheWriteTokens', 'reasoningTokens']
+  // A newer record says whether the provider reported usage, so a reported zero differs from none reported.
+  const hasTokenUsage = run.usageReported === true || ['promptTokens', 'completionTokens', 'cachedTokens', 'cacheWriteTokens', 'reasoningTokens']
     .some(key => Number(run[key]) > 0);
   const didModelWork = modelCallCount > 0 || hasTokenUsage
     || (!sharedCloudResult && ['cloud', 'nano', 'cloud-plan', 'plan-pending'].includes(run.source));
@@ -1085,36 +1104,22 @@ async function loadRunDiagnostics() {
       : cloudWork ? ' · request count not recorded' : '';
   diagSource.textContent = `${String(run.source || 'unknown').replaceAll('-', ' ')}${requestSummary}${provisional > 0 ? ` · ${provisional} provisional` : ''}`;
   diagOutcome.textContent = `${run.tabsGrouped || 0} tabs · ${run.groupsCreated || 0} groups · ${run.duplicateTabsClosed || 0} duplicates`
-    + (Number.isFinite(run.groupCeiling) ? ` · ${run.strategy === 'task' ? 'preferred target' : 'ceiling'} ${run.groupCeiling}` : '');
+    + (describeGroupBounds(run) ? ` · ${describeGroupBounds(run)}` : '');
   diagTokens.textContent = hasTokenUsage
     ? `${run.promptTokens || 0} in · ${run.completionTokens || 0} out · ${run.cachedTokens || 0} cached`
     : sharedCloudResult ? 'No new request tokens · shared result'
-      : didModelWork ? 'Provider usage not reported' : 'Local or cache result';
+      : run.source === 'plan-pending' ? 'Not reported yet · the late plan is still running'
+      : didModelWork ? 'Provider usage not reported'
+        : NO_REQUEST_SOURCES[run.source] ? `No new request · ${NO_REQUEST_SOURCES[run.source]}` : 'Local result · nothing sent';
   diagLatency.textContent = run.latencyMs ? `${run.latencyMs} ms total` : 'Not recorded';
   // Fixed codes and numbers become plain descriptions here. Older records may
   // hold free text (which can name groups): known shapes map to a code, the rest is withheld.
   const quality = normaliseQuality(run.qualityFlags, run.qualityValues);
   const qualityLines = quality.codes.map(code => describeQualityCode(code, quality.values[code])).filter(Boolean);
   if (quality.unrecognised > 0) qualityLines.push('Older record: details not shown');
-  diagQuality.textContent = qualityLines.length ? qualityLines.join(' · ') : 'Passed';
+  diagQuality.textContent = describeQualityStatus(run, qualityLines);
   // Older records may contain arbitrary text. Display only known classes and details.
-  const fallbackCodes = new Set(['permission', 'refusal', 'max_tokens', 'timeout', 'quota', 'auth', 'network', 'rejected', 'provider_error']);
-  const fixedDetails = new Set([
-    'Host access for this engine is not allowed in Chrome',
-    'The provider declined this window',
-    'The answer was cut off at its output limit',
-    'Provider timed out',
-    'Provider quota or rate limit reached',
-    'Provider authentication failed',
-    'Provider request could not be sent',
-    'Provider answer could not be used',
-    'Provider request failed'
-  ]);
-  const code = fallbackCodes.has(run.fallbackCode) ? run.fallbackCode : null;
-  const detail = typeof run.fallbackDetail === 'string' &&
-    (/^Provider returned HTTP [1-5]\d{2}$/.test(run.fallbackDetail) || fixedDetails.has(run.fallbackDetail))
-    ? run.fallbackDetail : null;
-  diagFallback.textContent = code ? [code, detail].filter(Boolean).join(' · ') : 'None';
+  diagFallback.textContent = describeFallback(run.fallbackCode, run.fallbackDetail);
   const inferredOffline = run.strategy === 'site' || ['offline', 'offline-fallback'].includes(run.source);
   // Reuse, upkeep and Apply send no new request.
   const cachedWithoutModelWork = ['exact-cache', 'label-cache', 'stored-plan', 'plan-upkeep', 'plan-offer'].includes(run.source) && !didModelWork;
@@ -1140,16 +1145,21 @@ async function loadRunDiagnostics() {
 
 /** Lifetime provider totals, including requests that finish after a cleanup. */
 async function loadProviderUsage() {
-  const fields = [usageRequests, usageTokens, usageCache, usageProviders, usageReasoning, usageCoverage];
+  const fields = [usageRequests, usageTokens, usageCache, usageProviders, usageTiers, usageReasoning, usageCoverage];
   if (!usageRequests) return;
   try {
     const summary = await readProviderUsageSummary();
     const count = value => Math.max(0, Number(value) || 0).toLocaleString();
+    // Attempts that reported nothing are unknown, so an all-unknown ledger shows no zero.
+    const noneReported = Number(summary.calls) > 0 && (Number(summary.unknownUsageCalls) || 0) >= Number(summary.calls);
     usageRequests.textContent = count(summary.calls);
     providerUsageCalls = Math.max(0, Number(summary.calls) || 0);
-    usageTokens.textContent = `${count(summary.promptTokens)} in · ${count(summary.completionTokens)} out · ${count(summary.totalTokens)} total`;
-    usageCache.textContent = `${count(summary.cachedTokens)} read · ${count(summary.cacheWriteTokens)} written`;
-    usageReasoning.textContent = count(summary.reasoningTokens);
+    usageTokens.textContent = noneReported ? 'Not reported by the provider'
+      : `${count(summary.promptTokens)} in · ${count(summary.completionTokens)} out · ${count(summary.totalTokens)} total`;
+    usageCache.textContent = noneReported ? 'Not reported by the provider'
+      : `${count(summary.cachedTokens)} read · ${count(summary.cacheWriteTokens)} written`;
+    usageReasoning.textContent = noneReported ? 'Not reported by the provider' : count(summary.reasoningTokens);
+    usageTiers.textContent = describeServiceTiers(summary.serviceTiers) || 'None recorded';
     usageProviders.textContent = Object.entries(summary.byProvider || {})
       .filter(([, usage]) => Number(usage.calls) > 0)
       .map(([provider, usage]) => `${PROVIDER_CATALOG[provider]?.name || 'Other provider'}: ${count(usage.calls)}`)
@@ -1925,7 +1935,9 @@ groupingStrategyInputs.forEach(input => {
 prefOneClickMode.addEventListener('change', async (e) => {
   renderFigures();
   await chrome.storage.sync.set({ oneClickIconMode: e.target.checked });
-  showToast(e.target.checked ? '1-Click icon mode enabled!' : 'Popup menu mode enabled.');
+  const toolbar = describeToolbar({ enabled: e.target.checked, setupAnswered });
+  showToast(!e.target.checked ? 'Popup menu mode enabled.'
+    : setupAnswered ? 'Run from toolbar is on.' : `Run from toolbar saved, ${toolbar.word.toLowerCase()}: the icon opens the popup until setup is answered.`);
 });
 
 prefOpenaiPriority.addEventListener('change', async (e) => {
@@ -1945,7 +1957,9 @@ prefOpenaiPriority.addEventListener('change', async (e) => {
 prefAutoGroup.addEventListener('change', async (e) => {
   renderFigures();
   await chrome.storage.sync.set({ autoGroupNewTabs: e.target.checked });
-  showToast(e.target.checked ? 'New tabs will join matching groups.' : 'Auto-grouping off.');
+  const autoGroup = describeAutoGroup({ enabled: e.target.checked, strategy: Array.from(groupingStrategyInputs).find(input => input.checked)?.value });
+  showToast(!e.target.checked ? 'Auto-grouping off.'
+    : autoGroup.word === 'Inactive' ? 'Auto-group saved, but inactive while By site category is selected.' : 'New tabs will join matching groups.');
 });
 
 prefModelUnloadAfter.addEventListener('change', async (e) => {
@@ -2008,6 +2022,10 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       const strategy = changes.groupingStrategy.newValue === 'site' ? 'site' : 'task';
       const strategyInput = document.querySelector(`input[name="groupingStrategy"][value="${strategy}"]`);
       if (strategyInput) strategyInput.checked = true;
+      renderFigures();
+    }
+    if (changes.setupChoice !== undefined) {
+      setupAnswered = Boolean(changes.setupChoice.newValue);
       renderFigures();
     }
     if (changes.oneClickIconMode !== undefined) {

@@ -845,3 +845,57 @@ test('a failed plan names itself: fixed code and HTTP status in the fallback det
     }
   }
 });
+
+// ---- #14: logical plans and HTTP attempts are counted apart ----
+
+test('a compatibility retry is one logical plan and two HTTP attempts in the totals', async () => {
+  installBrowser([]);
+  registerAnthropicModelProfile({ model: 'claude-effort-usage', ...EFFORT_ONLY });
+  const { clearProviderUsage, readProviderUsageSummary } = await import('../src/provider-usage.js');
+  await clearProviderUsage();
+  const settings = { ...ANTHROPIC, anthropicModel: 'claude-effort-usage' };
+  const api = installAnthropic({ fail: payload => payload.output_config?.effort ? 'output_config.effort: Input should be a supported level' : null });
+  try {
+    const plan = await planWindowWithCloud(rows, 2, settings);
+    assert.equal(plan.meta.calls, 1, 'one logical plan');
+    assert.equal(api.requests.length, 2);
+    let summary = await readProviderUsageSummary();
+    assert.equal(summary.calls, 2, 'two HTTP attempts');
+    assert.equal(summary.byProvider.anthropic.calls, 2);
+    assert.equal(summary.unknownUsageCalls, 1, 'the rejected attempt reported no usage');
+
+    // A private window adds no attempts; a connection test (default recording) adds its own.
+    await planWindowWithCloud(rows, 2, settings, { recordUsage: false });
+    assert.equal((await readProviderUsageSummary()).calls, 2);
+    await planWindowWithCloud(rows, 2, settings);
+    summary = await readProviderUsageSummary();
+    assert.equal(summary.calls, 4, 'the connection test retried too: two more attempts');
+  } finally {
+    api.restore();
+  }
+});
+
+test('a response that arrives after the totals were cleared is not added to them', async () => {
+  installBrowser([]);
+  const { clearProviderUsage, readProviderUsageSummary } = await import('../src/provider-usage.js');
+  await clearProviderUsage();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const original = globalThis.fetch;
+  const api = installAnthropic();
+  const inner = globalThis.fetch;
+  globalThis.fetch = async (...args) => { await gate; return inner(...args); };
+  try {
+    const pending = planWindowWithCloud(rows, 2, ANTHROPIC);
+    await new Promise(resolve => setImmediate(resolve));
+    await clearProviderUsage();
+    release();
+    await pending;
+    assert.equal((await readProviderUsageSummary()).calls, 0, 'the late attempt belongs to the cleared epoch');
+    await planWindowWithCloud(rows, 2, ANTHROPIC);
+    assert.equal((await readProviderUsageSummary()).calls, 1);
+  } finally {
+    globalThis.fetch = original;
+    api.restore();
+  }
+});

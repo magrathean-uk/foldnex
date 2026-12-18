@@ -127,3 +127,50 @@ test('the scrub turns older quality descriptions into codes and withholds unknow
     noNames(record);
   }
 });
+
+// ---- #14: records say what was enforced, assessed and reported ----
+
+test('a site run records no ceiling and no assessment; a task run records its target, limit and assessment', async () => {
+  installBrowser(makeTabs(911, 91100));
+  await executeTabGrouping(911, { provider: 'offline', groupingStrategy: 'site' });
+  let { foldnex_last_run: run } = await chrome.storage.local.get('foldnex_last_run');
+  assert.equal(run.strategy, 'site');
+  assert.equal(run.groupCeiling, null, 'By site category enforces no ceiling');
+  assert.equal(run.groupLimit, null);
+  assert.equal(run.qualityAssessed, false);
+
+  installBrowser(makeTabs(912, 91200));
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(912, OPENAI);
+    ({ foldnex_last_run: run } = await chrome.storage.local.get('foldnex_last_run'));
+    assert.equal(run.strategy, 'task');
+    assert.ok(Number.isFinite(run.groupCeiling) && Number.isFinite(run.groupLimit));
+    assert.equal(run.qualityAssessed, true);
+    assert.equal(run.modelCalls.plan, 1);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('an applied late plan records its limit, no target, no assessment and no new request', async () => {
+  installBrowser(makeTabs(913, 91300));
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const provider = installProvider({ gate });
+  try {
+    let offered = false;
+    await executeTabGrouping(913, OPENAI, { budgetMs: 300, onPlanOffer: () => { offered = true; } });
+    release();
+    assert.ok(await waitFor(() => offered));
+    await applyPlanOffer(913, OPENAI);
+    const { foldnex_last_run: run } = await chrome.storage.local.get('foldnex_last_run');
+    assert.equal(run.source, 'plan-offer');
+    assert.equal(run.groupCeiling, null);
+    assert.ok(Number.isFinite(run.groupLimit));
+    assert.equal(run.qualityAssessed, false);
+    assert.equal(run.modelCalls.plan, 0);
+  } finally {
+    provider.restore();
+  }
+});

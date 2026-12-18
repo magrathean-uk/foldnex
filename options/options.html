@@ -258,19 +258,21 @@
 
             <section class="ssec" aria-labelledby="usageTitle">
               <div class="sechead">
-                <h2 id="usageTitle" class="sectitle">Provider request usage</h2>
+                <h2 id="usageTitle" class="sectitle">Provider request usage (all time)</h2>
               </div>
               <dl class="facts" aria-live="polite">
-                <div><dt>Requests</dt><dd id="usageRequests">0</dd></div>
+                <div><dt>HTTP attempts</dt><dd id="usageRequests">0</dd></div>
                 <div><dt>Reported tokens</dt><dd id="usageTokens">None</dd></div>
                 <div><dt>Input cache tokens</dt><dd id="usageCache">None</dd></div>
                 <div><dt>Reasoning tokens</dt><dd id="usageReasoning">None</dd></div>
                 <div><dt>Providers</dt><dd id="usageProviders">No requests recorded</dd></div>
+                <div><dt>OpenAI service tiers</dt><dd id="usageTiers">None recorded</dd></div>
                 <div><dt>Usage coverage</dt><dd id="usageCoverage">No requests recorded</dd></div>
               </dl>
-              <div class="note">Every cleanup and connection-test request Foldnex starts, including failed and late ones, with the tokens the provider reports. Model lists and Incognito cleanups are not counted. Totals accumulate until cleared. Titles, URLs, prompts and keys are never stored here.</div>
+              <div class="note">Running totals, separate from the latest cleanup. Each HTTP attempt Foldnex sends counts once, so a retry inside one plan adds two attempts here but one plan in the latest cleanup. Cleanup and connection-test attempts are included, failed and late ones too, with the tokens the provider reports; an attempt with no reported usage is counted as unknown, not zero. Model lists and Incognito cleanups are not counted. Totals accumulate until cleared. Titles, URLs, prompts and keys are never stored here.</div>
               <div class="act act-quiet">
                 <button id="btnClearProviderUsage" class="lnk lnk-danger" type="button">Clear provider usage</button>
+                <span class="form-help">Clears only these totals. Run history is kept.</span>
               </div>
             </section>
           </div>
@@ -436,6 +438,7 @@
                 <div class="k">
                   <div class="setting-name">Auto-group new tabs</div>
                   <div class="setting-description">In By task, file each tab you open, or send to a new page, into a matching existing group as it loads. A tab you take out of a group stays out until it opens another page. Matching happens on this device on every engine; nothing is sent.</div>
+                  <div class="setting-description" id="autoGroupStatus" aria-live="polite"></div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="prefAutoGroup" aria-label="Auto-group new tabs">
@@ -463,6 +466,7 @@
                 <div class="k">
                   <div class="setting-name">Run from toolbar</div>
                   <div class="setting-description">Skip the popup and clean the current window immediately, once setup is answered.</div>
+                  <div class="setting-description" id="toolbarStatus" aria-live="polite"></div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="prefOneClickMode" aria-label="Run directly from toolbar">
@@ -509,10 +513,10 @@
                 <div><dt>Reasoning effort</dt><dd id="diagReasoning">None</dd></div>
                 <div><dt>Reasoning tokens</dt><dd id="diagReasoningTokens">None</dd></div>
               </dl>
-              <div class="note">The latest non-private cleanup recorded on this device, from any window. Records keep fixed codes and numbers, never titles, URLs, prompts, provider responses or group names; older records are shown the same way.</div>
+              <div class="note">The latest recorded run only: the latest non-private cleanup on this device, from any window. Cumulative provider totals are shown separately under Engine.  Records keep fixed codes and numbers, never titles, URLs, prompts, provider responses or group names; older records are shown the same way.</div>
               <div class="act act-quiet">
                 <button id="btnClearDiagnostics" class="lnk lnk-danger" type="button">Clear run history</button>
-                <span class="form-help">Clears the latest cleanup and up to 20 retained non-private run records on this device.</span>
+                <span class="form-help">Clears the latest cleanup and up to 20 retained non-private run records on this device. Provider totals are kept.</span>
               </div>
             </section>
           </div>

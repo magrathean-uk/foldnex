@@ -1170,7 +1170,11 @@ export async function applyPlanOffer(windowId, settings = null) {
     qualityFlags: [],
     fallbackCode: null,
     fallbackDetail: null,
-    groupCeiling: MAX_GROUPS,
+    // A late grouping is held to the group maximum; no compactness target applied and no assessment ran.
+    groupCeiling: null,
+    groupLimit: MAX_GROUPS,
+    qualityAssessed: false,
+    usageReported: false,
     labelSources: { cache: 0, model: 0, siteAffinity: 0, site: 0, lexicon: 0, tokenAttach: 0, review: 0 },
     modelCalls: { plan: 0 },
     nameSources,
@@ -1313,6 +1317,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   let qualityIssues = [];
   let qualityCodes = [];
   let qualityValues = {};
+  let qualityAssessed = false;
   let deadlineHit = false;
   let labelSources = { cache: 0, model: 0, siteAffinity: 0, site: 0, lexicon: 0, tokenAttach: 0, review: 0 };
   let modelCalls = {};
@@ -1523,6 +1528,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     qualityIssues = [...new Set([...qualityIssues, ...quality.codes])];
     qualityValues = quality.values;
     qualityCodes = quality.codes;
+    qualityAssessed = true;
     planForStore = {
       K: keepsPolicy ? MAX_GROUPS : ceiling,
       signature: plan?.signature || planSignature(finalGroups),
@@ -1675,7 +1681,11 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       qualityValues,
       fallbackCode,
       fallbackDetail: fallbackReason,
-      groupCeiling: ceiling,
+      // By site category enforces no ceiling, so none is recorded for it.
+      groupCeiling: groupingStrategy === 'site' && !APPLY_CEILING_TO_SITE_MODE ? null : ceiling,
+      groupLimit: groupingStrategy === 'site' ? null : MAX_GROUPS,
+      qualityAssessed,
+      usageReported: Boolean(aiMeta?.usage),
       labelSources,
       modelCalls,
       nameSources,
@@ -1725,7 +1735,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     qualityCodes,
     groups: finalGroups,
     plannedGroups: incomplete ? plannedGroups || finalGroups : undefined,
-    groupCeiling: ceiling,
+    groupCeiling: groupingStrategy === 'site' && !APPLY_CEILING_TO_SITE_MODE ? null : ceiling,
     nameSources,
     deadlineHit,
     planPending: resultSource === 'plan-pending',

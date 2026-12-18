@@ -34,6 +34,7 @@ FILES=(
   src/planner.js
   src/provider-usage.js
   src/run-quality.js
+  src/effective-behaviour.js
   src/settings.js
   src/shortcuts.js
   src/site-clusterer.js
