@@ -8,6 +8,11 @@ import test from 'node:test';
 const POPUP_HTML = await readFile(new URL('../popup.html', import.meta.url), 'utf8');
 const VOID_TAGS = new Set(['meta', 'link', 'img', 'input', 'br']);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Wait for an asynchronous refresh instead of a fixed sleep, which is tight under load.
+const until = async (check, ms = 2000) => {
+  const end = Date.now() + ms;
+  while (!check() && Date.now() < end) await sleep(5);
+};
 
 class FakeClassList {
   constructor(names = []) { this.names = new Set(names); }
@@ -322,11 +327,11 @@ test('matching cloud authentication failure is historical, actionable, and never
     provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'auth',
     fallbackDetail: 'Provider returned HTTP 401'
   } });
-  await sleep(20);
+  await until(() => /HTTP 401/.test(popup.byId('engineHint').textContent));
   assert.match(popup.byId('engineHint').textContent, /HTTP 401\. See Settings > Behaviour > Last cleanup/);
 
   await chrome.storage.sync.set({ openaiModel: 'another-model' });
-  await sleep(20);
+  await until(() => popup.byId('engineBadge').textContent === 'OpenAI configured');
   assert.equal(popup.byId('engineBadge').textContent, 'OpenAI configured');
   assert.doesNotMatch(popup.byId('engineHint').textContent, /authentication failed/);
 });
@@ -370,7 +375,7 @@ test('stored cleanup failure changes refresh the badge and remote Ollama copy id
   await chrome.storage.local.set({ foldnex_last_run: {
     provider: 'ollama', model: 'selected-model', strategy: 'task', fallbackCode: 'timeout'
   } });
-  await sleep(20);
+  await until(() => popup.byId('engineBadge').textContent === 'Last run: timed out');
   assert.equal(popup.byId('engineBadge').textContent, 'Last run: timed out');
   assert.match(popup.byId('engineHint').textContent, /Last cleanup ran offline because the provider timed out/);
 });
@@ -991,7 +996,7 @@ test('a delayed scan waits, then offers Retry; a failed scan says so and Retry r
     assert.equal(waiting.byId('btnRetryScan').classList.contains('hidden'), false);
     scan.mode = 'ok';
     await waiting.byId('btnRetryScan').click();
-    await sleep(20);
+    await until(() => waiting.byId('btnGroupTabs').disabled === false);
     assert.equal(waiting.byId('btnGroupTabs').disabled, false);
     assert.match(waiting.byId('decisionWindow').textContent, /will group 2 tabs/);
 
@@ -1003,7 +1008,7 @@ test('a delayed scan waits, then offers Retry; a failed scan says so and Retry r
     assert.equal(failed.byId('btnRetryScan').classList.contains('hidden'), false);
     failScan.mode = 'ok';
     await failed.byId('btnRetryScan').click();
-    await sleep(20);
+    await until(() => failed.byId('btnGroupTabs').disabled === false);
     assert.equal(failed.byId('btnGroupTabs').disabled, false);
     assert.equal(failed.byId('btnRetryScan').classList.contains('hidden'), true);
   } finally {
@@ -1466,4 +1471,57 @@ test('popup CSS keeps the first view compact, wraps long text and scrolls long r
   assert.match(POPUP_CSS, /\.register-name \{[^}]*overflow-wrap: anywhere/);
   assert.match(POPUP_CSS, /\.register-count \{[^}]*tabular-nums[^}]*nowrap/);
   assert.match(POPUP_CSS, /\.engine-row \.row-k span \{[^}]*line-clamp: 2/);
+});
+
+test('a burst of settings changes shares one trailing engine read and still ends on the last value', async () => {
+  const popup = await openPopup({ sync: { provider: 'offline', setupChoice: 'offline' } });
+  const realGet = chrome.storage.local.get;
+  let runReads = 0;
+  chrome.storage.local.get = async keys => {
+    if ([].concat(keys).includes('foldnex_last_run')) runReads++;
+    return realGet.call(chrome.storage.local, keys);
+  };
+  // Five changes, each raising its own storage event.
+  await Promise.all(['groq', 'openai', 'groq', 'openai', 'offline'].map(provider => chrome.storage.sync.set({ provider })));
+  await sleep(80);
+  // Before: one engine read per event (5). Now: at most one running plus one trailing.
+  assert.ok(runReads >= 1 && runReads <= 2, `engine reads: ${runReads}`);
+  assert.equal(popup.byId('providerSelect').value, 'offline', 'the last change is what shows');
+  assert.equal(popup.byId('btnGroupTabs').disabled, false, 'the action returns once the read settles');
+  chrome.storage.local.get = realGet;
+});
+
+test('a duplicate-heavy window keeps exact counts and protected survivors without per-insert copying', async () => {
+  const copies = Array.from({ length: 1000 }, (_, i) => syntheticTab(i + 1, 'https://example.test/same', i === 0 ? { active: true } : {}));
+  copies.push(syntheticTab(2001, 'https://example.test/same', { pinned: true }));
+  copies.push(syntheticTab(2002, 'https://example.test/same', { audible: true }));
+  copies.push(syntheticTab(2003, 'https://example.test/other'));
+  copies.push(syntheticTab(2004, 'https://example.test/other#section'));
+  copies.push(syntheticTab(2005, 'https://example.test/solo'));
+  const started = performance.now();
+  const popup = await openPopup({ windowTabs: copies });
+  const text = popup.byId('decisionWindow').textContent;
+  // 1002 same-page tabs: one pinned survivor, the active and audible copies stay (2 kept), 999 close; 'other' closes 1.
+  assert.match(text, /will close 1000 duplicate tabs/);
+  assert.match(text, /2 extra protected copies stay open/);
+  assert.ok(performance.now() - started < 5000);
+  // Source check: buckets are appended to, never rebuilt with spread.
+  const source = await readFile(new URL('../popup.js', import.meta.url), 'utf8');
+  const bucketCode = source.slice(source.indexOf('function closableDuplicates'), source.indexOf('const tabsPhrase'));
+  assert.match(bucketCode, /copies\.push\(tab\)/);
+  assert.doesNotMatch(bucketCode, /\[\.\.\.copies,/);
+});
+
+test('the activity meter reserves a 2px clipped track and moves with transform only', async () => {
+  const css = await readFile(new URL('../popup.css', import.meta.url), 'utf8');
+  assert.match(css, /\.meter \{[^}]*height: 2px[^}]*overflow: hidden/);
+  const keyframes = css.match(/@keyframes meter-run \{[\s\S]*?\} \}/)[0];
+  assert.match(keyframes, /transform: translateX/);
+  assert.doesNotMatch(keyframes, /\b(left|right|top|width|height|margin)\s*:/);
+  assert.doesNotMatch(css.match(/\.meter i \{[^}]*\}/)[0], /left: -/);
+  // The strip is a hidden, display:none element when idle, so no animation runs.
+  const tokens = await readFile(new URL('../tokens.css', import.meta.url), 'utf8');
+  assert.match(tokens, /\.hidden \{ display: none !important; \}/);
+  const html = await readFile(new URL('../popup.html', import.meta.url), 'utf8');
+  assert.match(html, /id="activityMeter" class="meter hidden"/);
 });

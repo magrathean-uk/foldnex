@@ -34,9 +34,10 @@ p { margin: 0; }
 
 /* Activity meter: thin, indeterminate, while a cleanup runs */
 .meter { position: relative; height: 2px; overflow: hidden; background: var(--track); }
-.meter i { position: absolute; top: 0; bottom: 0; left: -40%; width: 40%; background: var(--accent); animation: meter-run 1600ms var(--ease-out) infinite; }
-@keyframes meter-run { from { left: -40%; } to { left: 100%; } }
-@media (prefers-reduced-motion: reduce) { .meter i { left: 0; width: 100%; opacity: .5; animation: none; } }
+.meter { contain: paint; }
+.meter i { position: absolute; top: 0; left: 0; width: 40%; height: 100%; background: var(--accent); transform: translateX(-100%); will-change: transform; animation: meter-run 1600ms var(--ease-out) infinite; }
+@keyframes meter-run { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .meter i { width: 100%; opacity: .5; transform: none; will-change: auto; animation: none; } }
 
 /* The one filled button */
 .act { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); }

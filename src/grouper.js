@@ -1040,7 +1040,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
         if (stored) await PlanOfferStore.remove(windowId);
         return finish();
       }
-      if (stored && await getPlanOffer(windowId, { verify: true, settings })) {
+      if (stored && await getPlanOffer(windowId, { verify: true, settings, tabs: live })) {
         finish();
         onPlanOffer?.(windowId);
       } else {
@@ -1060,11 +1060,13 @@ export async function groupByPlan(groupableTabs, locked, settings, {
 /**
  * The offer waiting for a window, or null. A private window reads nothing.
  * With `verify`, an offer that no longer fits the window or the settings
- * (`settings`, else the saved ones) is dropped and null returned.
+ * (`settings`, else the saved ones) is dropped and null returned. `tabs` is a
+ * window read the caller made an instant ago (never a stale one), so the
+ * announcement does not read the same window twice.
  * @returns {Promise<{windowId: number, groups: number, createdAt: number}|null>}
  */
-export async function getPlanOffer(windowId, { verify = false, settings = null } = {}) {
-  const tabs = await readWindowTabs(windowId);
+export async function getPlanOffer(windowId, { verify = false, settings = null, tabs: readTabs = null } = {}) {
+  const tabs = readTabs || await readWindowTabs(windowId);
   if (!tabs) return null;
   const offer = await PlanOfferStore.get(windowId);
   if (!offer) return null;

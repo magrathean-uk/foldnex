@@ -308,6 +308,30 @@ function armSlowTimer() {
  * Refresh current tab count. The action waits for this read; a slow read
  * offers Retry and a failed one says so, never "ready".
  */
+
+/**
+ * Run `task`, but never two at once: while one runs, any number of further
+ * requests share ONE trailing run that starts after it, so a burst of changes
+ * costs at most two reads and the last answer always comes from a read made
+ * after the last request. `queued` marks the view pending at once.
+ */
+const coalescing = new Map();
+function coalesced(name, task, queued) {
+  const state = coalescing.get(name) || {};
+  coalescing.set(name, state);
+  queued?.();
+  if (state.running) {
+    state.next ||= state.running.then(() => {
+      state.next = null;
+      return coalesced(name, task);
+    });
+    return state.next;
+  }
+  const run = task().catch(() => {}).finally(() => { if (state.running === run) state.running = null; });
+  state.running = run;
+  return run;
+}
+
 async function refreshTabCount() {
   const revision = ++scanRevision;
   armSlowTimer();
@@ -656,11 +680,25 @@ function setSetupChoicesActive() {
 }
 
 let engineViewRevision = 0;
-async function refreshEngineStatus() {
-  const mine = ++engineViewRevision;
+// Storage events arrive one per write, often several for one user change
+// (a provider, its model, a key). They wait this long for the burst to finish,
+// then share one read; direct callers are not delayed.
+const STORAGE_BURST_MS = 8;
+let burstTimer = null;
+function refreshEngineStatusSoon() {
   armSlowTimer();
-  // The old destination must not stay beside an enabled action while this reads.
   setReady('engine', 'pending');
+  clearTimeout(burstTimer);
+  burstTimer = setTimeout(() => { burstTimer = null; refreshEngineStatus().catch(() => {}); }, STORAGE_BURST_MS);
+}
+
+function refreshEngineStatus() {
+  // The old destination must not stay beside an enabled action while this reads.
+  return coalesced('engine', runEngineRefresh, () => { armSlowTimer(); setReady('engine', 'pending'); });
+}
+
+async function runEngineRefresh() {
+  const mine = ++engineViewRevision;
   try {
     await updateEngineStatus();
     if (mine !== engineViewRevision) return;
@@ -1544,7 +1582,7 @@ linkManageRules.addEventListener('click', (e) => {
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === 'sync') {
     if (changes.provider || changes.groupingStrategy || providerPreferenceKeys.some(key => changes[key])) {
-      refreshEngineStatus();
+      refreshEngineStatusSoon();
     }
     if (changes.setupChoice || changes.provider || changes[OLLAMA_BASE_URL_KEY]) {
       refreshSetupCard().catch(() => {});
@@ -1557,7 +1595,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     if (changes.foldnex_last_run) latestPopupRun = null;
     // Run history changes matter only to an ordinary window; both refreshes skip reads in a private one.
     if (changes.foldnex_last_run || Object.keys(changes).some(key => key === 'geminiApiKey' || key === 'openaiOAuthToken' || key.endsWith('ApiKey'))) {
-      refreshEngineStatus();
+      refreshEngineStatusSoon();
     }
     if (changes[LearningCache.STORAGE_KEY] || changes.foldnex_last_run || changes[RUN_CLEARED_KEY]) {
       refreshStats();
