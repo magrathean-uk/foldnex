@@ -9,7 +9,7 @@ import {
   PROVIDER_CATALOG,
   LEGACY_PROVIDERS,
   isLoopbackUrl,
-  getEffectiveReasoningEffort,
+  planReasoningEffort,
   getReasoningEffortOptions,
   isOpenAIResponsesOnlyModel,
   ANTHROPIC_HOST,
@@ -49,6 +49,12 @@ const panelOfflineDetails = document.getElementById('panel-offline-details');
 // Gemini fields
 const geminiApiKey = document.getElementById('geminiApiKey');
 const geminiModel = document.getElementById('geminiModel');
+const geminiModelFull = document.getElementById('geminiModelFull');
+const compatibleModelFull = document.getElementById('compatibleModelFull');
+const geminiTestStatus = document.getElementById('geminiTestStatus');
+const geminiSaveStatus = document.getElementById('geminiSaveStatus');
+const compatibleTestStatus = document.getElementById('compatibleTestStatus');
+const compatibleSaveStatus = document.getElementById('compatibleSaveStatus');
 const geminiReasoningEffort = document.getElementById('geminiReasoningEffort');
 const geminiReasoningHelp = document.getElementById('geminiReasoningHelp');
 const geminiModelOptions = document.getElementById('geminiModelOptions');
@@ -505,6 +511,7 @@ function modelUi(provider) {
       input: geminiModel,
       options: geminiModelOptions,
       custom: geminiCustomModel,
+      full: geminiModelFull,
       status: geminiModelsStatus,
       button: btnRefreshGeminiModels
     };
@@ -513,6 +520,7 @@ function modelUi(provider) {
     input: compatibleModel,
     options: compatibleModelOptions,
     custom: compatibleCustomModel,
+    full: compatibleModelFull,
     status: compatibleModelsStatus,
     button: btnRefreshCompatibleModels
   };
@@ -572,6 +580,27 @@ function catalogContextCurrent(context) {
   return current.apiKey === context.apiKey && current.baseUrl === context.baseUrl;
 }
 
+/** Inline outcome for Test or Save, kept apart from the model catalogue status. */
+function setOutcome(element, text, warning = false) {
+  element.textContent = text;
+  element.classList.toggle('is-warning', Boolean(warning) && Boolean(text));
+}
+
+/** Long model IDs wrap in full beneath the picker and are the tooltip of both controls. */
+function syncModelReadout(provider) {
+  const ui = modelUi(provider);
+  const id = ui.input.value.trim();
+  ui.full.textContent = id;
+  ui.full.classList.toggle('hidden', !id);
+  ui.options.title = id;
+  ui.input.title = id;
+}
+
+/** Keep the selector's last list visible; only a genuine connection change empties it. */
+function ensureCustomEntryRoute(ui) {
+  if (ui.options.children.length <= 1) ui.custom.classList.remove('hidden');
+}
+
 function renderModelOptions(provider, models, fetchedAt = 0) {
   if (!catalogProviderCurrent(provider)) return;
   const ui = modelUi(provider);
@@ -584,12 +613,14 @@ function renderModelOptions(provider, models, fetchedAt = 0) {
     const option = document.createElement('option');
     option.value = model;
     option.textContent = model;
+    option.title = model;
     ui.options.append(option);
   }
   const selected = ui.input.value.trim();
   const listed = models.includes(selected);
   ui.options.value = listed ? selected : '';
   ui.custom.classList.toggle('hidden', listed);
+  syncModelReadout(provider);
   if (!models.length) return;
   const age = fetchedAt ? ` · updated ${new Date(fetchedAt).toLocaleString()}` : '';
   ui.status.classList.remove('is-warning');
@@ -610,6 +641,7 @@ function invalidateModelCatalog(provider) {
   ui.button.textContent = 'Refresh models';
   ui.status.classList.remove('is-warning');
   ui.status.textContent = 'Catalog needs refresh for the current connection settings.';
+  setOutcome(provider === 'gemini_api' ? geminiTestStatus : compatibleTestStatus, '');
   const testButton = provider === 'gemini_api' ? btnTestGemini : btnTestCompatible;
   testButton.textContent = 'Test connection';
   testButton.disabled = provider === 'openai' && isOpenAIResponsesOnlyModel(ui.input.value.trim() || PROVIDER_CATALOG[provider].defaultModel);
@@ -646,8 +678,8 @@ async function refreshModelCatalog(provider) {
   const context = catalogContext(provider);
   const isCurrent = () => catalogRevisions[slot] === revision && catalogContextCurrent(context);
   // Provider-only persistent caches can belong to a different account or
-  // endpoint. Catalog GETs always refresh; the selected model is preserved.
-  renderModelOptions(provider, []);
+  // endpoint. Catalog GETs always refresh; the selected model and the last
+  // list for this same connection stay in place until the answer arrives.
 
   ui.button.disabled = true;
   ui.button.textContent = 'Loading…';
@@ -676,6 +708,7 @@ async function refreshModelCatalog(provider) {
       // A failed listing (access not allowed, rejected key, no answer) reads as a warning.
       ui.status.classList.add('is-warning');
       ui.status.textContent = connectionErrorMessage(error, 'Model catalog request');
+      ensureCustomEntryRoute(ui);
     }
     return false;
   } finally {
@@ -686,50 +719,44 @@ async function refreshModelCatalog(provider) {
   }
 }
 
+/**
+ * Every cleanup and connection test sends one effort, chosen by Foldnex for the
+ * model (planReasoningEffort), whatever preference is stored. No editable
+ * choice reaches a request, so the control shows that effort as a fixed value.
+ * The stored preference is left untouched (select.dataset.saved).
+ */
 function renderReasoningControl(provider, model, select, help) {
   const options = getReasoningEffortOptions(provider, model);
-  const effective = getEffectiveReasoningEffort(provider, model, select.dataset.saved);
+  const effort = planReasoningEffort(provider, model);
   const responsesOnly = provider === 'openai' && isOpenAIResponsesOnlyModel(model);
   if (provider !== 'gemini_api') {
-    btnSaveCompatible.disabled = responsesOnly;
+    btnSaveCompatible.disabled = responsesOnly || compatibleSaving;
     // A test in flight keeps its button disabled whatever the effort control does.
     btnTestCompatible.disabled = responsesOnly || compatibleTestRevision === connectionRevisions.compatible;
   }
   select.textContent = '';
-
-  if (options.length === 0) {
-    const option = document.createElement('option');
-    option.value = '';
-    option.textContent = responsesOnly
-      ? 'Unavailable in Foldnex'
-      : effective ? `${effective[0].toUpperCase()}${effective.slice(1)} · fixed` : 'Provider default';
-    select.append(option);
-    select.disabled = true;
-    help.textContent = responsesOnly
-      ? 'This model requires the OpenAI Responses API. Choose a Chat Completions model.'
-      : effective
-        ? 'This model alias uses a fixed Low setting. Choose a versioned model to adjust it.'
-        : 'This model has no adjustable reasoning effort in Foldnex.';
-    return;
-  }
-
-  for (const value of options) {
-    const option = document.createElement('option');
-    option.value = value;
-    option.textContent = `${value[0].toUpperCase()}${value.slice(1)}`;
-    select.append(option);
-  }
-  select.disabled = false;
-  select.value = effective;
-  help.textContent = 'Cleanups and connection tests request the lowest effort Foldnex offers for this model, whatever is chosen here, to keep a cleanup fast.';
+  const option = document.createElement('option');
+  option.value = '';
+  option.textContent = responsesOnly
+    ? 'Unavailable in Foldnex'
+    : effort ? `${effort[0].toUpperCase()}${effort.slice(1)} · set by Foldnex` : 'Provider default';
+  select.append(option);
+  select.disabled = true;
+  help.textContent = responsesOnly
+    ? 'This model requires the OpenAI Responses API. Choose a Chat Completions model.'
+    : effort
+      ? `Cleanups and connection tests send this effort for ${options.length ? 'this model' : 'this model alias'}, whatever was saved earlier, to keep a cleanup fast. It cannot be changed here.`
+      : 'This model has no adjustable reasoning effort in Foldnex.';
 }
 
 geminiModel.addEventListener('input', () => {
   geminiModelOptions.value = '';
+  syncModelReadout('gemini_api');
   renderReasoningControl('gemini_api', geminiModel.value.trim(), geminiReasoningEffort, geminiReasoningHelp);
 });
 compatibleModel.addEventListener('input', () => {
   compatibleModelOptions.value = '';
+  syncModelReadout('compatible');
   renderReasoningControl(selectedCompatibleProvider, compatibleModel.value.trim(), compatibleReasoningEffort, compatibleReasoningHelp);
 });
 
@@ -741,6 +768,7 @@ for (const provider of ['gemini_api', 'compatible']) {
     ui.custom.classList.toggle('hidden', !custom);
     if (custom) ui.input.focus();
     else ui.input.value = ui.options.value;
+    syncModelReadout(provider);
     renderReasoningControl(id, ui.input.value.trim(), provider === 'compatible' ? compatibleReasoningEffort : geminiReasoningEffort,
       provider === 'compatible' ? compatibleReasoningHelp : geminiReasoningHelp);
   });
@@ -756,19 +784,24 @@ for (const [input, selected] of [
   input.addEventListener('input', () => invalidateModelCatalog(selected()));
   input.addEventListener('change', () => refreshModelCatalog(selected()));
 }
-geminiReasoningEffort.addEventListener('change', () => {
-  geminiReasoningEffort.dataset.saved = geminiReasoningEffort.value;
-});
-compatibleReasoningEffort.addEventListener('change', () => {
-  compatibleReasoningEffort.dataset.saved = compatibleReasoningEffort.value;
-});
-
 async function loadCompatibleProvider(provider) {
   const config = PROVIDER_CATALOG[provider];
   if (!config || !usesKeyPanel(provider)) return;
   selectedCompatibleProvider = provider;
   const revision = ++compatibleLoadRevision;
   invalidateModelCatalog(provider);
+  // Nothing of the previous engine may stay on screen while this one loads:
+  // its sections, labels, key visibility, outcomes and stored effort go first.
+  resetKeyVisibility(btnToggleCompatibleKey, compatibleApiKey);
+  compatibleProviderTitle.textContent = `${config.name} configuration`;
+  compatibleApiKeyLabel.textContent = config.keyOptional ? 'API key (optional)' : `${config.name} API key`;
+  compatibleApiKey.placeholder = config.keyOptional ? 'Optional' : 'Paste provider key';
+  oauthSection.classList.toggle('hidden', provider !== 'openai');
+  openaiPrioritySection.classList.toggle('hidden', provider !== 'openai');
+  compatibleBaseUrlNote.classList.add('hidden');
+  compatibleReasoningEffort.dataset.saved = 'low';
+  setOutcome(compatibleSaveStatus, '');
+  setOutcome(compatibleTestStatus, '');
   const loadingFields = [compatibleApiKey, compatibleModel, compatibleModelOptions, compatibleBaseUrl, openaiOAuthToken,
     compatibleReasoningEffort, prefOpenaiPriority];
   loadingFields.forEach(field => { field.disabled = true; });
@@ -825,6 +858,8 @@ function updateProviderPanels(provider) {
   invalidateModelCatalog(panelProvider);
   compatibleLoadRevision++;
   panelProvider = provider;
+  resetKeyVisibility(btnToggleGeminiKey, geminiApiKey);
+  resetKeyVisibility(btnToggleCompatibleKey, compatibleApiKey);
   panelGeminiDetails.classList.toggle('hidden', provider !== 'gemini_api');
   panelCompatibleDetails.classList.toggle('hidden', !usesKeyPanel(provider));
   panelOfflineDetails.classList.toggle('hidden', provider !== 'offline');
@@ -1123,6 +1158,14 @@ function setupPasswordToggle(btn, input) {
     btn.title = `${isHidden ? 'Show' : 'Hide'} API key`;
   });
 }
+/** A key field always starts masked, with the matching button state. */
+function resetKeyVisibility(btn, input) {
+  input.type = 'password';
+  const icon = btn.querySelector('.material-symbols-rounded');
+  if (icon) icon.textContent = 'visibility';
+  btn.setAttribute('aria-label', 'Show API key');
+  btn.title = 'Show API key';
+}
 setupPasswordToggle(btnToggleGeminiKey, geminiApiKey);
 setupPasswordToggle(btnToggleCompatibleKey, compatibleApiKey);
 
@@ -1170,21 +1213,40 @@ async function runConnectionTest(settings) {
 /**
  * Save Gemini Settings securely to storage.local
  */
+let geminiSaving = false;
 btnSaveGemini.addEventListener('click', async () => {
+  if (geminiSaving) return;
   const key = geminiApiKey.value.trim();
   const model = geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel;
+  // The stored effort is kept as it was: no request uses it (see renderReasoningControl).
   const reasoning = getReasoningEffortOptions('gemini_api', model).length
-    ? { geminiReasoningEffort: geminiReasoningEffort.value }
+    ? { geminiReasoningEffort: geminiReasoningEffort.dataset.saved || 'low' }
     : {};
 
-  await saveProviderSecrets({ geminiApiKey: key });
-  await chrome.storage.sync.set({ geminiModel: model, ...reasoning });
+  geminiSaving = true;
+  btnSaveGemini.disabled = true;
+  btnSaveGemini.textContent = 'Saving…';
+  setOutcome(geminiSaveStatus, '');
+  try {
+    await saveProviderSecrets({ geminiApiKey: key });
+    await chrome.storage.sync.set({ geminiModel: model, ...reasoning });
 
-  if (pendingCloudProvider === 'gemini_api' && key) {
-    await activatePendingProvider('gemini_api');
-    showToast('Google Gemini saved and selected.');
-  } else {
-    showToast('Gemini settings saved successfully!');
+    if (pendingCloudProvider === 'gemini_api' && key) {
+      await activatePendingProvider('gemini_api');
+      showToast('Google Gemini saved and selected.');
+      setOutcome(geminiSaveStatus, 'Saved. Google Gemini is now the active engine.');
+    } else {
+      showToast('Gemini settings saved successfully!');
+      setOutcome(geminiSaveStatus, 'Saved.');
+    }
+  } catch {
+    setOutcome(geminiSaveStatus, 'Could not save. Try again.', true);
+    showToast('Could not save Gemini settings. Try again.', 'error');
+    return;
+  } finally {
+    geminiSaving = false;
+    btnSaveGemini.disabled = false;
+    btnSaveGemini.textContent = 'Save Gemini settings';
   }
   await refreshModelCatalog('gemini_api');
 });
@@ -1199,28 +1261,30 @@ btnTestGemini.addEventListener('click', async () => {
     return;
   }
   const selectedModel = geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel;
-  const reasoning = geminiReasoningEffort.value;
   const context = catalogContext('gemini_api');
   const revision = ++connectionRevisions.gemini;
   const isCurrent = () => revision === connectionRevisions.gemini && catalogContextCurrent(context)
-    && (geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel) === selectedModel
-    && geminiReasoningEffort.value === reasoning;
+    && (geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel) === selectedModel;
 
-  btnTestGemini.textContent = 'Testing...';
+  btnTestGemini.textContent = 'Testing…';
   btnTestGemini.disabled = true;
+  setOutcome(geminiTestStatus, 'Testing with two synthetic tabs…');
 
   try {
     await runConnectionTest({
       provider: 'gemini_api',
       geminiApiKey: key,
-      geminiModel: selectedModel,
-      geminiReasoningEffort: reasoning
+      geminiModel: selectedModel
     });
     if (!isCurrent()) return;
     showToast('Gemini grouping test passed.', 'success');
+    setOutcome(geminiTestStatus, 'Test passed: the model grouped two synthetic tabs.');
     await refreshModelCatalog('gemini_api');
   } catch (e) {
-    if (isCurrent()) showToast(connectionErrorMessage(e), 'error');
+    if (isCurrent()) {
+      showToast(connectionErrorMessage(e), 'error');
+      setOutcome(geminiTestStatus, `Test failed. ${connectionErrorMessage(e)}`, true);
+    }
   } finally {
     if (revision === connectionRevisions.gemini && catalogProviderCurrent('gemini_api')) {
       btnTestGemini.textContent = 'Test connection';
@@ -1251,7 +1315,7 @@ btnSaveCompatible.addEventListener('click', async () => {
   };
   const preferences = {
     [modelName]: model,
-    ...(getReasoningEffortOptions(provider, model).length ? { [reasoningName]: compatibleReasoningEffort.value } : {}),
+    ...(getReasoningEffortOptions(provider, model).length ? { [reasoningName]: compatibleReasoningEffort.dataset.saved || 'low' } : {}),
     ...(provider === 'ollama' ? { [baseUrlName]: providerEndpoint(provider, compatibleBaseUrl.value) } : {})
   };
   const hasAuth = Boolean(secrets[apiKeyName] || (provider === 'openai' && secrets.openaiOAuthToken));
@@ -1263,6 +1327,9 @@ btnSaveCompatible.addEventListener('click', async () => {
   savingPriority = prefOpenaiPriority.checked;
   prefOpenaiPriority.disabled = true;
   btnSaveCompatible.disabled = true;
+  btnSaveCompatible.textContent = 'Saving…';
+  setOutcome(compatibleSaveStatus, '');
+  let saveOutcome = null;
   try {
   // Saving Anthropic with a key asks for its host on this click (D48), after the
   // checks above and before any await so the gesture still counts. The save
@@ -1295,6 +1362,7 @@ btnSaveCompatible.addEventListener('click', async () => {
       await saveProviderSecrets(secrets);
     } catch {
       showToast('Could not save OpenAI setup. Try again.', 'error');
+      saveOutcome = ['Could not save. Try again.', true];
       return;
     }
   } else {
@@ -1312,14 +1380,22 @@ btnSaveCompatible.addEventListener('click', async () => {
   if (pendingCloudProvider === provider && hasAuth) {
     await activatePendingProvider(provider);
     showToast(granted ? `${config.name} saved and selected.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
+    saveOutcome = granted ? [`Saved. ${config.name} is now the active engine.`, false] : [`Saved, but ${HOST_ACCESS_DENIED}`, true];
   } else {
     showToast(granted ? `${config.name} settings saved.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
+    saveOutcome = granted ? ['Saved.', false] : [`Saved, but ${HOST_ACCESS_DENIED}`, true];
   }
+  if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, ...saveOutcome);
   await refreshModelCatalog(provider);
+  } catch (error) {
+    if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, 'Could not save. Try again.', true);
+    throw error;
   } finally {
     compatibleSaving = false;
     savingPriority = null;
     if (selectedCompatibleProvider === provider) {
+      if (saveOutcome && !compatibleSaveStatus.textContent) setOutcome(compatibleSaveStatus, ...saveOutcome);
+      btnSaveCompatible.textContent = 'Save provider';
       prefOpenaiPriority.disabled = false;
       renderReasoningControl(provider, compatibleModel.value, compatibleReasoningEffort, compatibleReasoningHelp);
     }
@@ -1345,21 +1421,23 @@ btnTestCompatible.addEventListener('click', async () => {
   // before any await, so it still runs inside the user's gesture.
   const access = requestProviderHostAccess(provider);
   const context = catalogContext(provider);
-  const reasoning = compatibleReasoningEffort.value;
   const priority = prefOpenaiPriority.checked;
   const revision = ++connectionRevisions.compatible;
   const isCurrent = () => revision === connectionRevisions.compatible && catalogContextCurrent(context)
     && (compatibleModel.value.trim() || config.defaultModel) === selectedModel
-    && compatibleReasoningEffort.value === reasoning
     && (provider !== 'openai' || prefOpenaiPriority.checked === priority);
 
   btnTestCompatible.textContent = 'Testing…';
   btnTestCompatible.disabled = true;
   compatibleTestRevision = revision;
+  setOutcome(compatibleTestStatus, 'Testing with two synthetic tabs…');
 
   try {
     if (!(await access)) {
-      if (isCurrent()) showToast(HOST_ACCESS_DENIED, 'error');
+      if (isCurrent()) {
+        showToast(HOST_ACCESS_DENIED, 'error');
+        setOutcome(compatibleTestStatus, `Test not run. ${HOST_ACCESS_DENIED}`, true);
+      }
       return;
     }
     const base = providerEndpoint(provider, compatibleBaseUrl.value);
@@ -1367,15 +1445,18 @@ btnTestCompatible.addEventListener('click', async () => {
       provider,
       [providerSettingKey(provider, 'apiKey')]: keyOrToken,
       [providerSettingKey(provider, 'model')]: selectedModel,
-      [providerSettingKey(provider, 'reasoningEffort')]: reasoning,
       [providerSettingKey(provider, 'baseUrl')]: base,
       ...(provider === 'openai' ? { openaiPriority: priority } : {})
     });
     if (!isCurrent()) return;
     showToast(`${config.name} grouping test passed.`, 'success');
+    setOutcome(compatibleTestStatus, 'Test passed: the model grouped two synthetic tabs.');
     await refreshModelCatalog(provider);
   } catch (e) {
-    if (isCurrent()) showToast(connectionErrorMessage(e), 'error');
+    if (isCurrent()) {
+      showToast(connectionErrorMessage(e), 'error');
+      setOutcome(compatibleTestStatus, `Test failed. ${connectionErrorMessage(e)}`, true);
+    }
   } finally {
     if (compatibleTestRevision === revision) compatibleTestRevision = null;
     if (revision === connectionRevisions.compatible && catalogProviderCurrent(provider)) {

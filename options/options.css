@@ -588,3 +588,10 @@ kbd {
 }
 
 .engine-tag { margin-left: 6px; font-size: 0.85em; font-weight: var(--weight-semibold); color: var(--text-2); }
+
+/* Provider forms: full model ID, inline Test and Save outcomes, stable catalogue status. */
+.model-full { display: block; margin-top: var(--space-1); overflow-wrap: anywhere; white-space: normal; font-size: 0.85em; color: var(--text-2); }
+.model-picker-row > .form-select { text-overflow: ellipsis; }
+.form-help.action-status:empty { display: none; }
+.act > .action-status { margin-right: auto; align-self: center; }
+[id$="ModelsStatus"] { display: block; min-height: 2.6em; }

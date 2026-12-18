@@ -96,6 +96,8 @@
                       <button id="btnTestGemini" class="btn line" type="button">Test connection</button>
                     </div>
                     <span class="form-help">Get a key from <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. Stored only in Chrome local storage on this device. The key you type is sent to Google to list models, even before you save.</span>
+                    <span class="form-help">Test connection sends one grouping request made of two synthetic tabs (example.com addresses). None of your tabs are sent.</span>
+                    <span id="geminiTestStatus" class="form-help action-status" role="status" aria-live="polite"></span>
                   </div>
                 </div>
 
@@ -110,6 +112,7 @@
                       <label for="geminiModel">Custom model ID</label>
                       <input type="text" id="geminiModel" class="form-input" autocomplete="off" placeholder="gemini-flash-lite-latest">
                     </div>
+                    <code id="geminiModelFull" class="model-full hidden"></code>
                     <span id="geminiModelsStatus" class="form-help" role="status" aria-live="polite">Enter an API key to load the live catalogue.</span>
                   </div>
                 </div>
@@ -125,6 +128,7 @@
                 </div>
 
                 <div class="act">
+                  <span id="geminiSaveStatus" class="form-help action-status" role="status" aria-live="polite"></span>
                   <button id="btnSaveGemini" class="btn fill" type="button">Save Gemini settings</button>
                 </div>
               </div>
@@ -143,6 +147,8 @@
                       <button id="btnTestCompatible" class="btn line" type="button">Test connection</button>
                     </div>
                     <span class="form-help">Stored only in Chrome local storage on this device. The key you type is sent to this provider’s address to list models, even before you save.</span>
+                    <span class="form-help">Test connection sends one grouping request made of two synthetic tabs (example.com addresses). None of your tabs are sent.</span>
+                    <span id="compatibleTestStatus" class="form-help action-status" role="status" aria-live="polite"></span>
                   </div>
                 </div>
 
@@ -157,6 +163,7 @@
                       <label for="compatibleModel">Custom model ID</label>
                       <input type="text" id="compatibleModel" class="form-input" autocomplete="off">
                     </div>
+                    <code id="compatibleModelFull" class="model-full hidden"></code>
                     <span id="compatibleModelsStatus" class="form-help" role="status" aria-live="polite">Add a key to load the provider’s live catalogue.</span>
                   </div>
                 </div>
@@ -201,6 +208,7 @@
                 </div>
 
                 <div class="act">
+                  <span id="compatibleSaveStatus" class="form-help action-status" role="status" aria-live="polite"></span>
                   <button id="btnSaveCompatible" class="btn fill" type="button">Save provider</button>
                 </div>
               </div>

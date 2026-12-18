@@ -11,6 +11,7 @@ import { ExactResultCache, LearningCache as RealLearningCache } from '../src/cac
 const OPTIONS_HTML = await readFile(new URL('../options/options.html', import.meta.url), 'utf8');
 const OPTIONS_SCRIPT = (await readFile(new URL('../options/options.js', import.meta.url), 'utf8'))
   .replace(/^import[\s\S]*?from ['"][^'"]+['"];\s*/gm, '');
+const PROVIDER_NAME_XAI = ai.PROVIDER_CATALOG.xai.name;
 const PROVIDER_USAGE_KEY = 'foldnex_provider_usage_v1';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -465,7 +466,8 @@ test('successful connection tests refresh catalogs and distinguish a catalog fai
   assert.equal(options.catalogRequests.length, 2);
   assert.equal(options.byId('toast').textContent, 'OpenAI grouping test passed.');
   assert.equal(options.byId('compatibleModelsStatus').textContent, 'Provider returned HTTP 503.');
-  assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['']);
+  assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['', 'initial-model'],
+    'a failed refresh of the same connection keeps the last list');
   await options.byId('btnTestCompatible').fire('click');
   assert.equal(options.catalogRequests.length, 3);
   assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['', 'refreshed-model', 'another-model']);
@@ -515,7 +517,7 @@ test('late catalogs cannot populate a changed account, endpoint, or provider', a
 });
 
 test('late connection success or failure cannot describe a changed configuration or refresh its catalog', async () => {
-  for (const outcome of ['success', 'failure', 'model', 'provider', 'reasoning', 'priority']) {
+  for (const outcome of ['success', 'failure', 'model', 'provider', 'priority']) {
     const result = deferred();
     const options = await openOptions({ connectionResponse: () => result.promise });
     options.byId('compatibleApiKey').value = 'synthetic-original-key';
@@ -524,9 +526,6 @@ test('late connection success or failure cannot describe a changed configuration
     if (outcome === 'model') {
       options.byId('compatibleModel').value = 'another-model';
       await options.byId('compatibleModel').fire('input');
-    } else if (outcome === 'reasoning') {
-      options.byId('compatibleReasoningEffort').value = 'high';
-      await options.byId('compatibleReasoningEffort').fire('change');
     } else if (outcome === 'priority') {
       options.byId('prefOpenaiPriority').checked = false;
       await options.byId('prefOpenaiPriority').fire('change');
@@ -1318,4 +1317,173 @@ test('missing key and incompatible model are distinguishable from a usable confi
   const usable = await openOptions({ sync: { provider: 'openai', openaiModel: 'gpt-6' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
   assert.equal(usable.byId('figEngineStatus').textContent, 'Configured');
   assert.equal(word, 'Model unsupported');
+});
+
+// Issue #8: stable provider forms.
+test('switching providers starts masked, with matching sections and no stale outcomes', async () => {
+  const options = await openOptions({ sync: { provider: 'openai', openaiApiKey: 'synthetic-key', openaiOAuthToken: 'synthetic-token' } });
+  const toggle = options.byId('btnToggleCompatibleKey');
+  await toggle.fire('click');
+  assert.equal(options.byId('compatibleApiKey').type, 'text');
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  await options.byId('btnTestCompatible').fire('click');
+  assert.match(options.byId('compatibleTestStatus').textContent, /Test passed/);
+
+  const gate = deferred();
+  const slow = await openOptions({
+    sync: { provider: 'openai' },
+    catalogResponse: async request => request.provider === 'openai' ? ['openai-only-model'] : [],
+    savedSettingsResponse: async (number, values) => number === 3 ? gate.promise : values
+  });
+  await slow.byId('btnToggleCompatibleKey').fire('click');
+  await slow.selectProvider('anthropic');
+  // The new provider's read is still pending: nothing of OpenAI shows as current.
+  assert.equal(slow.byId('compatibleApiKey').type, 'password');
+  assert.equal(slow.byId('btnToggleCompatibleKey').getAttribute('aria-label'), 'Show API key');
+  assert.equal(slow.byId('oauthSection').classList.contains('hidden'), true);
+  assert.equal(slow.byId('openaiPrioritySection').classList.contains('hidden'), true);
+  assert.equal(slow.byId('compatibleProviderTitle').textContent, 'Anthropic · Claude configuration');
+  assert.equal(slow.byId('compatibleApiKey').value, '');
+  assert.equal(slow.byId('compatibleModelOptions').children.length, 1);
+  assert.equal(slow.byId('compatibleTestStatus').textContent, '');
+  gate.resolve({ provider: 'anthropic' });
+  await flush();
+
+  // A failed read leaves defaults for the chosen provider, not the previous one.
+  const failing = await openOptions({
+    sync: { provider: 'openai' },
+    savedSettingsResponse: async (number, values) => { if (number === 3) throw new Error('read failed'); return values; }
+  });
+  await failing.selectProvider('xai');
+  assert.equal(failing.byId('oauthSection').classList.contains('hidden'), true);
+  assert.equal(failing.byId('openaiPrioritySection').classList.contains('hidden'), true);
+  assert.equal(failing.byId('compatibleApiKey').value, '');
+  assert.equal(failing.byId('compatibleProviderTitle').textContent, `${PROVIDER_NAME_XAI} configuration`);
+});
+
+test('refreshing the same catalogue keeps the list and selection; empty and failed answers keep a custom entry route', async () => {
+  const wait = deferred();
+  const options = await openOptions({
+    sync: { provider: 'openai', openaiModel: 'gpt-6' },
+    catalogResponse: async (_request, number) => {
+      if (number === 1) return ['gpt-6', 'gpt-6-mini'];
+      if (number === 2) return wait.promise;
+      if (number === 3) return [];
+      throw new Error('HTTP 503');
+    }
+  });
+  const select = options.byId('compatibleModelOptions');
+  const values = () => select.children.map(option => option.value);
+  assert.deepEqual(values(), ['', 'gpt-6', 'gpt-6-mini']);
+  assert.equal(select.value, 'gpt-6');
+  const refreshing = options.byId('btnRefreshCompatibleModels').fire('click');
+  await flush();
+  assert.deepEqual(values(), ['', 'gpt-6', 'gpt-6-mini'], 'the list stays while the same connection refreshes');
+  assert.equal(select.value, 'gpt-6');
+  assert.equal(options.byId('compatibleCustomModel').classList.contains('hidden'), true);
+  wait.resolve(['gpt-6', 'gpt-6-nano']);
+  await refreshing;
+  assert.deepEqual(values(), ['', 'gpt-6', 'gpt-6-nano']);
+  await options.byId('btnRefreshCompatibleModels').fire('click'); // empty answer
+  assert.deepEqual(values(), ['', 'gpt-6', 'gpt-6-nano'], 'an empty answer keeps the last list');
+  assert.equal(options.byId('compatibleModelsStatus').classList.contains('is-warning'), true);
+  await options.byId('btnRefreshCompatibleModels').fire('click'); // failure
+  assert.equal(options.byId('compatibleModelsStatus').classList.contains('is-warning'), true);
+  assert.equal(options.byId('compatibleModel').value, 'gpt-6');
+
+  // A genuine connection change clears the list and exposes the custom field.
+  options.byId('compatibleApiKey').value = 'synthetic-other-key';
+  await options.byId('compatibleApiKey').fire('input');
+  assert.deepEqual(values(), ['']);
+  assert.equal(options.byId('compatibleCustomModel').classList.contains('hidden'), false);
+});
+
+test('a refused or failed first catalogue leaves the custom model field open', async () => {
+  const options = await openOptions({ catalogError: 'HTTP 403' });
+  assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['']);
+  assert.equal(options.byId('compatibleCustomModel').classList.contains('hidden'), false);
+});
+
+test('long model IDs are shown in full beside the picker', async () => {
+  const longId = `gpt-6-${'very-long-synthetic-model-name-'.repeat(4)}2026-12-01`;
+  const options = await openOptions({ sync: { provider: 'openai', openaiModel: longId }, models: [longId, 'gpt-6'] });
+  assert.equal(options.byId('compatibleModelFull').textContent, longId);
+  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), false);
+  assert.equal(options.byId('compatibleModelOptions').title, longId);
+  assert.equal(options.byId('compatibleModelOptions').children[1].title, longId);
+  options.byId('compatibleModel').value = 'typed-model';
+  await options.byId('compatibleModel').fire('input');
+  assert.equal(options.byId('compatibleModelFull').textContent, 'typed-model');
+});
+
+test('Test and Save show distinct busy and outcome states and the form explains both requests', async () => {
+  const test = deferred();
+  const save = deferred();
+  const options = await openOptions({ connectionResponse: () => test.promise, saveSecretsResponse: () => save.promise });
+  assert.match(options.root.descendants().map(e => e.textContent).join(' '), /Test connection sends one grouping request made of two synthetic tabs/);
+  assert.match(options.byId('compatibleApiKey').parent?.textContent ?? 'sent to this provider’s address to list models, even before you save', /even before you save/);
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  const testing = options.byId('btnTestCompatible').fire('click');
+  await flush();
+  assert.equal(options.byId('btnTestCompatible').textContent, 'Testing…');
+  assert.equal(options.byId('btnSaveCompatible').textContent, 'Save provider');
+  assert.match(options.byId('compatibleTestStatus').textContent, /Testing/);
+  test.resolve({ json: { folders: [{ name: 'Project', ids: [0, 1] }] } });
+  await testing;
+  assert.match(options.byId('compatibleTestStatus').textContent, /Test passed/);
+  assert.equal(options.byId('compatibleSaveStatus').textContent, '');
+
+  const saving = options.byId('btnSaveCompatible').fire('click');
+  await flush();
+  assert.equal(options.byId('btnSaveCompatible').textContent, 'Saving…');
+  assert.equal(options.byId('btnSaveCompatible').disabled, true);
+  assert.equal(options.byId('btnTestCompatible').textContent, 'Test connection');
+  save.resolve();
+  await saving;
+  assert.equal(options.byId('btnSaveCompatible').textContent, 'Save provider');
+  assert.equal(options.byId('btnSaveCompatible').disabled, false);
+  assert.match(options.byId('compatibleSaveStatus').textContent, /^Saved/);
+
+  const failing = await openOptions({ connectionError: 'HTTP 401' });
+  failing.byId('compatibleApiKey').value = 'synthetic-key';
+  await failing.byId('btnTestCompatible').fire('click');
+  assert.match(failing.byId('compatibleTestStatus').textContent, /Test failed\. API key missing or rejected/);
+  assert.equal(failing.byId('compatibleTestStatus').classList.contains('is-warning'), true);
+
+  const gemini = await openOptions({ sync: { provider: 'gemini_api' } });
+  gemini.byId('geminiApiKey').value = 'synthetic-gemini-key';
+  await gemini.byId('btnSaveGemini').fire('click');
+  assert.match(gemini.byId('geminiSaveStatus').textContent, /^Saved/);
+  await gemini.byId('btnTestGemini').fire('click');
+  assert.match(gemini.byId('geminiTestStatus').textContent, /Test passed/);
+});
+
+test('the displayed effort is the one every request sends, and stored preferences survive Save', async () => {
+  const cases = [['openai', 'gpt-6-luna'], ['openai', 'gpt-5.5'], ['xai', 'grok-4']];
+  for (const [provider, model] of cases) {
+    const options = await openOptions({ sync: { provider, [`${provider}Model`]: model, [`${provider}ReasoningEffort`]: 'high' } });
+    const select = options.byId('compatibleReasoningEffort');
+    const sent = ai.planReasoningEffort(provider, model);
+    assert.equal(select.disabled, true, 'no editable effort affects this workflow');
+    if (sent) assert.match(select.children[0].textContent.toLowerCase(), new RegExp(`^${sent}`));
+    else assert.equal(select.children[0].textContent, 'Provider default');
+    options.byId('compatibleApiKey').value = 'synthetic-key';
+    await options.byId('btnTestCompatible').fire('click');
+    if (options.requests.length) {
+      assert.equal(options.requests[0].settings[`${provider}ReasoningEffort`], undefined, 'Test sends no separate effort field');
+    }
+    await options.byId('btnSaveCompatible').fire('click');
+    if (ai.getReasoningEffortOptions(provider, model).length) {
+      assert.equal(options.sync[`${provider}ReasoningEffort`], 'high', 'an existing preference is kept');
+    }
+  }
+});
+
+test('model memory shows only for Ollama on this device', async () => {
+  const local = await openOptions({ sync: { provider: 'ollama' } });
+  assert.equal(local.byId('onDeviceSettings').classList.contains('hidden'), false);
+  const remote = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
+  assert.equal(remote.byId('onDeviceSettings').classList.contains('hidden'), true);
+  await local.selectProvider('xai');
+  assert.equal(local.byId('onDeviceSettings').classList.contains('hidden'), true);
 });
