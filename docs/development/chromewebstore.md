@@ -1,8 +1,8 @@
 # Chrome Web Store submission
 
-This file contains proposed store metadata, privacy answers, permission justifications, reviewer instructions, and packaging steps. Check them against the package being submitted. The existing [Chrome Web Store item](https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB) delivers 2.0.0 as of 1 December 2026. This guide describes proposed 2.4.1 metadata. Use the existing item ID and check the public version before changing the linked notice.
+This file contains proposed store metadata, privacy answers, permission justifications, reviewer instructions, and packaging steps. Check them against the package being submitted. The existing [Chrome Web Store item](https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB) delivers 2.5.0 as of 19 December 2026. The candidate is 2026.12.1; versions follow the calendar scheme (`YYYY.MM.N`) from 2026.12.0 onward. Use the existing item ID and check the public version before changing the linked notice.
 
-The Foldnex owner will submit the verified 2.4.1 archive and its matching artwork from the existing item’s dashboard. Both are in the 2.4.1 publisher packet kept with the release records. The API procedure below documents the equivalent steps for a separately authorised release.
+The Foldnex owner submits the verified archive from the existing item's dashboard, or through the API procedure below when that is authorised. Listing copy and artwork stay as published unless the candidate needs a factual correction.
 
 ## Proposed listing
 
@@ -148,7 +148,7 @@ Cloud providers are optional and require reviewer-supplied credentials. Choosing
 
 ## Package and submission checklist
 
-For the existing 2.4.1 submission, use the prepared archive and evidence in the publisher packet. Steps 1–4 describe how to prepare a future candidate.
+Steps 1–4 prepare a candidate archive.
 
 1. Run `npm test` and the `node --check` syntax checks documented in [Contributing](../../.github/CONTRIBUTING.md).
 2. Run `npm run package:store`.

@@ -2,9 +2,9 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
-## Unreleased
+## 2026.12.1
 
-Source changes on main since 2026.12.0, from the 18 December 2026 issue batch (#2 to #20). Permissions are unchanged. Not yet packaged for the Chrome Web Store.
+Fix release, 19 December 2026, from the 18 December 2026 issue batch (#2 to #20). Permissions are unchanged from 2.5.0. Version numbers follow the calendar scheme from 2026.12.0 onward.
 
 - Cleanup shows, before you click, which exact duplicates will close, how many tabs will group and where tab data may go; it waits for the window and engine to be read.
 - Results report what Chrome confirmed. Partial or refused grouping and Ungroup are no longer shown as success, and an incomplete plan is never recorded as applied.

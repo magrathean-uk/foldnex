@@ -4,7 +4,7 @@
 
 ## Platform
 
-Version 2026.12.0 (the `manifest.json` version, shown in full in the popup and Settings footers) is a Chrome extension using Manifest V3, with no transpilation step and no runtime package dependencies. `manifest.json` declares Chrome 120 as the minimum browser version. The module service worker is `background.js`, the popup is `popup.html`, and Settings opens `options/options.html` in a tab. The package includes a 4.1 MB word-embedding table (`models/potion-base-4M.int8.bin`, MIT, see `docs/legal/third-party-notices.md`); the store archive is about 3.9 MB.
+Version 2026.12.1 (the `manifest.json` version, shown in full in the popup and Settings footers) is a Chrome extension using Manifest V3, with no transpilation step and no runtime package dependencies. `manifest.json` declares Chrome 120 as the minimum browser version. The module service worker is `background.js`, the popup is `popup.html`, and Settings opens `options/options.html` in a tab. The package includes a 4.1 MB word-embedding table (`models/potion-base-4M.int8.bin`, MIT, see `docs/legal/third-party-notices.md`); the store archive is about 3.9 MB.
 
 The extension requests `tabs`, `tabGroups`, and `storage`, plus the seven HTTPS provider hosts and `http://localhost:11434/*`. `https://api.anthropic.com/*` is an optional host permission (`optional_host_permissions`), granted only when the user allows it; it adds no install-time warning. It has no content scripts or browser-history permission. The `tabs` permission exposes tab metadata, and host access permits configured provider requests; neither means page bodies are inspected.
 
