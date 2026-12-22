@@ -52,7 +52,7 @@ The tests replace `chrome` with a mock, so a pass says nothing about what Chrome
 **Local means local.** People choose the offline engine because nothing leaves the browser.
 
 - Offline smart mode, By site category, Auto-group and private windows make no network request, and neither does opening the popup.
-- A cloud cleanup sends one request with tab titles and a short host and path hint. Never send a full address: query strings and fragments carry tokens and names. Tabs that match a rule or a social site are never sent.
+- A cloud cleanup sends at most one request with tab titles and a short host and path hint. Anthropic alone gets it a second time, without the thinking or effort setting, after an HTTP 400 that rejects that setting. Never send a full address: query strings and fragments carry tokens and names. Tabs that match a rule or a social site are never sent.
 - Page titles and model answers are untrusted text, because any website can write a title. Pass titles as data, validate every identifier and name that comes back in `src/planner.js`, and write them to the page with `textContent`.
 - Provider keys stay in `chrome.storage.local`, which is restricted to the extension's own pages and worker. Keep them out of synced settings, exports, logs and error messages.
 - Private windows read no rules and store nothing.
@@ -72,7 +72,7 @@ The tests replace `chrome` with a mock, so a pass says nothing about what Chrome
 
 ## What needs separate approval
 
-- Changing the version in `manifest.json` and `package.json`, tagging, and making a GitHub release. Versions are `YYYY.MM.N`. The same number stands in both files, in the footers of `popup.html` and `options/options.html`, in `docs/architecture/product.md`, `docs/development/chromewebstore.md` and `.github/SUPPORT.md`, and as a heading in `CHANGELOG.md`.
+- Changing the version in `manifest.json` and `package.json`, tagging, and making a GitHub release. Versions are `YYYY.MM.N`. The same number stands in both files, in the footers of `popup.html` and `options/options.html`, in `docs/architecture/product.md`, `docs/architecture/design.md`, `docs/development/chromewebstore.md` and `.github/SUPPORT.md`, and as a heading in `CHANGELOG.md`.
 - `npm run package:store` for a release, and any upload or submission to the Chrome Web Store. `docs/development/chromewebstore.md` describes the steps.
 - A new or wider permission or host, because of its effect on existing users.
 - `LICENSE`, any change to `docs/legal/` that is more than a correction of a fact, and anything that spends money.
