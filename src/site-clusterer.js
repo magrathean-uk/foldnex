@@ -11,10 +11,18 @@ import { CHROME_GROUP_COLORS } from './ai-engine.js';
 export const SITE_GROUP_SOFT_LIMIT = 15;
 export const REVIEW_GROUP_LIMIT = 8;
 
-const COMMON_SECOND_LEVEL_SUFFIXES = new Set([
-  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.au', 'net.au', 'org.au',
-  'co.nz', 'co.jp', 'co.kr', 'com.br', 'com.mx', 'com.sg', 'com.tr',
-  'co.za', 'com.cn', 'com.hk', 'co.in'
+// Labels that registries use below a two-letter country ending (com.ar, co.il,
+// or.jp, gov.au): together with the country they are the ending, not a site.
+const REGISTRY_LABELS = new Set([
+  'com', 'co', 'org', 'or', 'net', 'ne', 'edu', 'ac', 'sch', 'mil',
+  'gov', 'govt', 'gob', 'gub', 'gouv', 'go'
+]);
+
+// Endings below which every address is a site or service of its own.
+const SHARED_HOST_SUFFIXES = new Set([
+  'github.io', 'gitlab.io', 'blogspot.com', 'vercel.app', 'netlify.app',
+  'pages.dev', 'workers.dev', 'web.app', 'firebaseapp.com', 'herokuapp.com',
+  'onrender.com', 'fly.dev', 'cloud.microsoft'
 ]);
 
 const BRAND_OVERRIDES = new Map([
@@ -86,7 +94,7 @@ const CATEGORY_DEFINITIONS = [
       service('Slack', ['slack.com']),
       service('LinkedIn', [], ({ host, path }) => hostMatches(host, 'linkedin.com') && !path.startsWith('/jobs')),
       service('Facebook', ['facebook.com']), service('Instagram', ['instagram.com']),
-      service('Threads', ['threads.net']), service('Discord', ['discord.com']),
+      service('Threads', ['threads.com', 'threads.net']), service('Discord', ['discord.com']),
       service('Bluesky', ['bsky.app']), service('Mastodon', ['mastodon.social']),
       service('TikTok', ['tiktok.com'])
     ]
@@ -95,7 +103,9 @@ const CATEGORY_DEFINITIONS = [
     name: 'Email', color: 'cyan', overflowPrefix: 'Email',
     services: [
       service('Gmail', ['mail.google.com']),
-      service('Outlook', ['outlook.live.com', 'outlook.office.com']),
+      service('Outlook', [
+        'outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.cloud.microsoft'
+      ]),
       service('Proton', ['proton.me', 'protonmail.com']), service('Yahoo', ['mail.yahoo.com'])
     ]
   },
@@ -177,13 +187,15 @@ const CATEGORY_DEFINITIONS = [
     services: [
       service('Linear', ['linear.app']), service('Jira', ['atlassian.net']),
       service('Asana', ['asana.com']), service('Trello', ['trello.com']),
-      service('Notion', ['notion.so']), service('Monday', ['monday.com']),
+      service('Notion', ['notion.so', 'notion.com']), service('Monday', ['monday.com']),
       service('Basecamp', ['basecamp.com']),
       service('Google Workspace', [
         'docs.google.com', 'drive.google.com', 'sheets.google.com',
         'slides.google.com', 'meet.google.com', 'calendar.google.com'
       ]),
-      service('Microsoft 365', ['office.com', 'sharepoint.com', 'teams.microsoft.com']),
+      service('Microsoft 365', [
+        'office.com', 'sharepoint.com', 'teams.microsoft.com', 'teams.cloud.microsoft', 'm365.cloud.microsoft'
+      ]),
       service('Published Projects', ['chatgpt.site'])
     ]
   },
@@ -200,7 +212,7 @@ const CATEGORY_DEFINITIONS = [
   {
     name: 'Reading & News', color: 'grey', overflowPrefix: 'Reading',
     services: [
-      service('BBC', ['bbc.co.uk']), service('Reuters', ['reuters.com']),
+      service('BBC', ['bbc.co.uk', 'bbc.com']), service('Reuters', ['reuters.com']),
       service('The Guardian', ['theguardian.com']), service('Bloomberg', ['bloomberg.com']),
       service('Wikipedia', ['wikipedia.org']), service('Medium', ['medium.com']),
       service('Internet Archive', ['archive.org'])
@@ -293,8 +305,9 @@ function baseSiteLabel(host) {
   const parts = host.split('.').filter(Boolean);
   if (parts.length === 0) return 'other';
   if (parts.length === 1) return parts[0];
-  const lastTwo = parts.slice(-2).join('.');
-  const labelIndex = COMMON_SECOND_LEVEL_SUFFIXES.has(lastTwo) ? parts.length - 3 : parts.length - 2;
+  const [second, last] = parts.slice(-2);
+  const isEnding = (last.length === 2 && REGISTRY_LABELS.has(second)) || SHARED_HOST_SUFFIXES.has(`${second}.${last}`);
+  const labelIndex = isEnding ? parts.length - 3 : parts.length - 2;
   return parts[Math.max(0, labelIndex)];
 }
 
