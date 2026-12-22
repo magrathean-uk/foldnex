@@ -400,7 +400,8 @@ async function setTabPopups(windowId, popup) {
  * with a verified late grouping opens the popup (where Apply and Keep are);
  * every other window keeps the direct click, and a window whose offer is gone,
  * stale or private goes back to it. The waiting badge follows the offer in both
- * modes; popup mode leaves checking (and dropping) a stale offer to the popup.
+ * modes; popup mode leaves checking (and dropping) a stale offer to the popup,
+ * except on a forced check: a restarted worker must not bring its badge back.
  * `windowId` adds one window to those known to have an offer, and `force` sets
  * its tabs whatever they carry. Serialised, and left alone while an operation
  * runs. An offer lookup that fails changes nothing but a forced popup mode.
@@ -417,7 +418,7 @@ function reconcileOfferPopups(windowId, { force = false } = {}) {
       if (forced && !isDirect) await setTabPopups(id, 'popup.html');
       let offered = false;
       try {
-        offered = Boolean(await getPlanOffer(id, { verify: isDirect }));
+        offered = Boolean(await getPlanOffer(id, { verify: isDirect || forced }));
       } catch {
         // The next check sets this window's tabs.
         if (forced) deferredOfferChecks.set(id, true);

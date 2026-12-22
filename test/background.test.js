@@ -432,6 +432,44 @@ test('an attach that was overtaken or refused gets one more try without a new ev
   }
 });
 
+test('a second try cut short by a pause is tried again, even when it settles after the pause has ended', async () => {
+  const W = 224;
+  const [tab] = makeTopicTabs(W, 22400, { food: 1 });
+  installBrowser([tab]);
+  let tries = 0;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const { classifier, tracker } = recordingClassifier({
+    retryMs: 20,
+    attach: async (id, { signal }) => {
+      const count = ++tries;
+      if (count === 1) return { placed: false, reason: 'moved' };
+      if (count > 2) return { placed: true };
+      await held;
+      return { placed: false, reason: signal.aborted ? 'cancelled' : 'no_match' };
+    }
+  });
+  try {
+    await tracker.markNew(tab.id);
+    await classifier.noteTabUpdated(tab.id, { status: 'complete' }, { ...tab }, { autoGroup: true });
+    assert.ok(await waitFor(() => tries === 2), 'the second try runs');
+
+    // A cleanup that stopped waiting for the attach: it ends while the try is still out.
+    classifier.pause();
+    classifier.resume();
+    await sleep(60);
+    assert.equal(tries, 2, 'nothing starts while the try is still out');
+    release();
+    assert.ok(await waitFor(() => tries === 3), 'the cancelled try is made up for');
+    await classifier.whenIdle();
+    assert.deepEqual(await tracker.candidateIds(), [], 'the tab is placed');
+    await sleep(60);
+    assert.equal(tries, 3, 'and not tried again');
+  } finally {
+    classifier.pause();
+  }
+});
+
 /* ------------------------------------------------------------------------ */
 /* Auto-group consent: an attach in flight                                  */
 /* ------------------------------------------------------------------------ */
@@ -1436,6 +1474,34 @@ test('in popup mode the plan cue goes once the offer is kept or applied', async 
     assert.equal((await message({ type: 'APPLY_PLAN_OFFER', windowId: W })).result.success, true);
     assert.ok(await waitFor(() => textOf(26500) === '2G'));
     assert.ok(await waitFor(() => textOf(26500) === '', 4000), 'nothing waits after Apply');
+  } finally {
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a worker restarted in popup mode shows the plan cue only for an offer that still fits its window', async () => {
+  const W = 269;
+  const OTHER = 270;
+  const tabs = [...makeTopicTabs(W, 26900, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 27000, { food: 3, travel: 3 })];
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+  installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.runtime.sendMessage = async () => {};
+  const textOf = id => toolbar.shown.get(id)?.text;
+  try {
+    // Both offers were stored by the earlier worker; one window has gained a tab since.
+    await storeFittingOffer(W);
+    await storeFittingOffer(OTHER);
+    tabs.push({ ...makeTopicTabs(W, 26950, { dev: 1 })[0], index: 6 });
+
+    await import('../background.js?toolbar-popup-mode-restart');
+    assert.ok(await waitFor(() => textOf(27000) === 'PLAN'), 'an offer that still fits shows its cue again');
+    assert.ok(await waitFor(() => textOf(26900) === '' && textOf(26950) === ''), 'the changed window shows none');
+    assert.ok(!toolbar.texts.some(([id, text]) => id < 27000 && text === 'PLAN'), 'not even for a moment');
+    assert.equal(await PlanOfferStore.get(W), null, 'the stale offer is dropped');
+    assert.ok(await PlanOfferStore.get(OTHER), 'the fitting offer is kept');
   } finally {
     sync.groupingStrategy = 'site';
   }

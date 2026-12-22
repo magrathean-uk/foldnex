@@ -293,6 +293,7 @@ export function createBackgroundClassifier({
   /** Attach a tab, registered until it settles. */
   function startAttach(tabId, { again = false } = {}) {
     const controller = new AbortController();
+    const admitted = pauses;
     const work = { controller, done: null };
     work.done = (async () => {
       let lost = false;
@@ -307,8 +308,9 @@ export function createBackgroundClassifier({
       } finally {
         if (attaches.get(tabId) === work) attaches.delete(tabId);
       }
-      // A second try is not repeated, unless a pause cut it short.
-      if (lost && (!again || paused())) missed.add(tabId);
+      // A second try is not repeated, unless a pause cut it short: that pause
+      // may have ended before the try settled.
+      if (lost && (!again || admitted !== pauses)) missed.add(tabId);
       if (missed.has(tabId) && !paused()) retrySoon();
     })();
     attaches.set(tabId, work);
