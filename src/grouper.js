@@ -692,11 +692,12 @@ function planUpkeep(base, groupableTabs, locked, { fingerprints, memory, applied
  * group attachTabs chose, or the live Review Later group (whatever the user
  * named it). A Review Later, rule or Socials group that is not on the strip is
  * made while a slot is free. Tabs in `moves` changed their rule or Socials
- * owner (ownerChanges) and move even when grouped; `updates` are rules whose
- * name or colour changed, and their live group follows. No other tab moves, no
- * other group is recreated or renamed. Returns null only when the strip has no
- * tab group at all; the caller then applies the groups as on any click.
- * `reviewIds` are the stored plan's Review Later tabs; `stale` in the result
+ * owner (ownerChanges) and move even when grouped; a plan group that is gone
+ * because a rule took all its tabs is made again for the tabs the rule let go,
+ * while a slot is free. `updates` are rules whose name or colour changed, and
+ * their live group follows. No other tab moves, no other group is recreated or
+ * renamed. Returns null only when the strip has no tab group at all; the
+ * caller then applies the groups as on any click. `reviewIds` are the stored plan's Review Later tabs; `stale` in the result
  * are tabs whose group Chrome did not let follow its rule.
  */
 async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Set(), moves = new Map(), updates = [], incognito = false, collapse = false } = {}) {
@@ -759,6 +760,8 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
     const from = moves.get(tab.id);
     return from === null || sameName(liveTitles.get(tab.groupId), from);
   };
+  /** Whether one of these tabs for a plan group is still in the group of a rule that let it go. */
+  const released = ids => ids.some(id => moves.has(id) && !ungrouped(liveById.get(id)));
   const moved = new Set();
   const joined = new Set();
   /** Live groups that still hold a tab once these have left. */
@@ -812,7 +815,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
         console.warn('[Foldnex] Could not add new tabs to a live group:', error?.message);
         unplaced.push(...ids);
       }
-    } else if ((index === reviewIndex || isLockedPlanGroup(group)) && occupied(ids) + created < MAX_GROUPS) {
+    } else if ((index === reviewIndex || isLockedPlanGroup(group) || released(ids)) && occupied(ids) + created < MAX_GROUPS) {
       const result = await placeGroups([{ ...group, tabIds: ids }], windowId, { incognito, collapse });
       created += result.created;
       if (result.created > 0) {
@@ -821,7 +824,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
         if (index === reviewIndex) reviewed += ids.length;
       } else unplaced.push(...ids);
     } else {
-      // Its plan group is not on the strip, or no slot is free: left ungrouped.
+      // Its plan group is not on the strip, or no slot is free: left where it is.
       unplaced.push(...ids);
     }
   }

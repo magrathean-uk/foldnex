@@ -191,6 +191,48 @@ test('a rule added, renamed, recoloured or deleted after a model plan moves only
   }
 });
 
+test('deleting a rule that took over a whole plan group makes that group again for its tabs', async () => {
+  const W = 808;
+  const tabs = makeTabs(W, 80800, { count: 20 });
+  const browser = installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider({ answer: tenFolders });
+  const rule = tab => ({ pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category: 'Acme', color: 'red', source: 'manual_rule', confidence: 1, userOverride: true });
+  const title = tab => browser.groups.get(tab.groupId)?.title;
+  try {
+    await LearningCache.ensureSchema();
+    await executeTabGrouping(W, OPENAI);
+    const alpha = tabs[0].groupId;
+    const others = tabs.slice(2).map(tab => tab.groupId);
+    assert.deepEqual([title(tabs[0]), title(tabs[1])], ['Alpha Project', 'Alpha Project']);
+
+    // The rule takes both tabs, so Chrome removes the plan's group.
+    browser.local[LearningCache.STORAGE_KEY] = [rule(tabs[0]), rule(tabs[1])];
+    await ExactResultCache.clear();
+    await executeTabGrouping(W, OPENAI);
+    assert.deepEqual([title(tabs[0]), title(tabs[1])], ['Acme', 'Acme']);
+    assert.ok(!groupsOnStrip(tabs).has(alpha), 'the plan group is gone');
+
+    browser.local[LearningCache.STORAGE_KEY] = [];
+    await ExactResultCache.clear();
+    const deleted = await executeTabGrouping(W, OPENAI);
+    assert.equal(deleted.source, 'plan-upkeep');
+    assert.equal(deleted.groupsCreated, 1);
+    assert.equal(deleted.unplacedTabs, 0);
+    assert.deepEqual([title(tabs[0]), title(tabs[1])], ['Alpha Project', 'Alpha Project']);
+    assert.equal(tabs[1].groupId, tabs[0].groupId);
+    assert.deepEqual(tabs.slice(2).map(tab => tab.groupId), others, 'no other tab moves');
+    assert.equal(groupsOnStrip(tabs).size, 10);
+
+    // A repeat click keeps them there.
+    await executeTabGrouping(W, OPENAI);
+    assert.deepEqual([title(tabs[0]), title(tabs[1])], ['Alpha Project', 'Alpha Project']);
+    assert.equal(groupsOnStrip(tabs).size, 10);
+    assert.equal(provider.requests.length, 1, 'no rule change sends a request');
+  } finally {
+    provider.restore();
+  }
+});
+
 test('a rule that takes most of a plan group gets its own group, and one with no free slot waits for one', async () => {
   const W = 807;
   const tabs = makeTabs(W, 80700, { count: 20 });
