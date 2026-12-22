@@ -133,6 +133,21 @@ test('planner, validateGroupName: punctuation that names need is kept, the rest 
   assert.equal(validateGroupName('<b>Trip</b>'), 'bTrip/b');
 });
 
+test('planner, validateGroupName: a source-file ending that is no country is not an address', () => {
+  for (const name of ['Deno.ts', 'Main.go', 'App.kt', 'Program.cs', 'Tasks.rb']) {
+    assert.equal(validateGroupName(name), name, name);
+  }
+  // Real endings still make an address, also when such a word appears elsewhere in it.
+  for (const address of ['example.rs', 'ts.example.de', 'example.ts.com', 'example.de/main.ts']) {
+    assert.equal(validateGroupName(address), null, address);
+  }
+
+  const tabs = [1, 2].map(id => ({ id, title: `Zephyrbook ${id}`, url: `https://site-${id}.example/` }));
+  const [group] = enforcePlan({ folders: [{ name: 'Deno.ts', ids: [0, 1] }] }, tabs).groups;
+  assert.equal(group.name, 'Deno.ts');
+  assert.equal(group.nameSource, 'model');
+});
+
 test('planner, enforcePlan: one tab in a folder neither names it nor overrules the model', () => {
   const laptops = Array.from({ length: 6 }, (_, index) => ({
     id: index + 1, title: `Zephyrbook laptop ${index}`, url: `https://shop-${index}.example/item`

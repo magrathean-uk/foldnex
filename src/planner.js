@@ -45,8 +45,9 @@ const MODEL_TOKEN_JACCARD = 0.25;
 
 const CODE_HOSTS = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
 const GOVERNMENT_HOST = /(^|\.)(gov|gouv|gob|govt)(\.|$)/;
-// A whole name that is an address. 'js' is no country, so 'Node.js' stays a name.
-const BARE_DOMAIN = /^(?:https?:\/\/.*|(?:[\p{L}\p{N}-]+\.)+(?:com|org|net|io|ai|dev|co|app|(?!js)[a-z]{2})(?:[:/?#]\S*)?)$/iu;
+// A whole name that is an address. Source-file endings that are no country's
+// are left out, so 'Node.js' and 'Deno.ts' stay names.
+const BARE_DOMAIN = /^(?:https?:\/\/.*|(?:[\p{L}\p{N}-]+\.)+(?:com|org|net|io|ai|dev|co|app|(?!cs|go|js|kt|rb|ts)[a-z]{2})(?:[:/?#]\S*)?)$/iu;
 // Everything before the first and after the last letter, mark or digit.
 const OUTER_PUNCTUATION = /^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu;
 const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
