@@ -281,11 +281,12 @@ export function createBackgroundClassifier({
       // Read last: an Ungroup during the wait above takes its tabs out.
       const candidate = (await tracker.candidateIds()).includes(tabId);
       if (version !== configuration) return;
-      if (paused()) {
+      if (paused() || attaches.has(tabId)) {
+        // The end of the pause or of the running attach brings the retry.
         missed.add(tabId);
         continue;
       }
-      if (candidate && !attaches.has(tabId) && tab?.status === 'complete' && String(tab.title || '').trim()
+      if (candidate && tab?.status === 'complete' && String(tab.title || '').trim()
         && (tab.groupId ?? NO_GROUP) === NO_GROUP) startAttach(tabId, { again: true });
     }
   }

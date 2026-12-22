@@ -470,6 +470,47 @@ test('a second try cut short by a pause is tried again, even when it settles aft
   }
 });
 
+test('an event refused during a tab\'s own attach still gets its try when another tab\'s retry comes first', async () => {
+  const W = 225;
+  const tabs = makeTopicTabs(W, 22500, { food: 2 });
+  installBrowser(tabs);
+  const [slow, other] = tabs;
+  const on = { autoGroup: true };
+  const tries = [];
+  const triesOf = tab => tries.filter(id => id === tab.id).length;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const { classifier, tracker } = recordingClassifier({
+    retryMs: 20,
+    attach: async id => {
+      tries.push(id);
+      if (id === other.id) return { placed: false, reason: triesOf(other) === 1 ? 'moved' : 'no_match' };
+      if (triesOf(slow) > 1) return { placed: true };
+      await held;
+      return { placed: false, reason: 'no_match' };
+    }
+  });
+  try {
+    await tracker.markNew(slow.id);
+    await tracker.markNew(other.id);
+    const running = classifier.noteTabUpdated(slow.id, { status: 'complete' }, { ...slow }, on);
+    assert.ok(await waitFor(() => triesOf(slow) === 1));
+    // A new title arrives while the attempt still decides on the old one.
+    await classifier.noteTabUpdated(slow.id, { title: 'Kitchen notes' }, { ...slow, title: 'Kitchen notes' }, on);
+    await classifier.noteTabUpdated(other.id, { status: 'complete' }, { ...other }, on);
+    assert.ok(await waitFor(() => triesOf(other) === 2), 'the other tab is retried while the first attempt is out');
+    assert.equal(triesOf(slow), 1, 'no second attempt beside the running one');
+    release();
+    await running;
+    assert.ok(await waitFor(() => triesOf(slow) === 2), 'the refused event is made up for');
+    await classifier.whenIdle();
+    await sleep(60);
+    assert.deepEqual([slow, other].map(triesOf), [2, 2], 'one more try each, not a loop');
+  } finally {
+    classifier.pause();
+  }
+});
+
 /* ------------------------------------------------------------------------ */
 /* Auto-group consent: an attach in flight                                  */
 /* ------------------------------------------------------------------------ */
@@ -1543,6 +1584,36 @@ test('WAIT goes when Ungroup or a new cleanup cancels the late request', async (
     assert.ok(await waitFor(() => textOf(26600) === '', 4000), 'nothing is being prepared after the new cleanup');
   } finally {
     plan.restore();
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a tab moved out of a window with a waiting offer takes the click of its new window', async () => {
+  const W = 271;
+  const OTHER = 272;
+  const tabs = [...makeTopicTabs(W, 27100, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 27200, { dev: 2 })];
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', oneClickIconMode: true, groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+  const listeners = installWorkerEvents();
+  chrome.tabs.onAttached = { addListener(listener) { listeners.tabAttached = listener; } };
+  chrome.tabs.onDetached = { addListener(listener) { listeners.tabDetached = listener; } };
+  chrome.runtime.sendMessage = async () => {};
+  const perTab = new Map();
+  chrome.action.setPopup = async ({ tabId, popup }) => { if (tabId !== undefined) perTab.set(tabId, popup); };
+  try {
+    await storeFittingOffer(W);
+    await import('../background.js?moved-tab-popup');
+    const moved = tabs.find(tab => tab.id === 27105);
+    assert.ok(await waitFor(() => perTab.get(moved.id) === 'popup.html' && perTab.get(27200) === ''), 'only the window with the offer opens the popup');
+
+    moved.windowId = OTHER;
+    moved.index = 2;
+    listeners.tabDetached(moved.id, { oldWindowId: W, oldPosition: 5 });
+    listeners.tabAttached(moved.id, { newWindowId: OTHER, newPosition: 2 });
+    assert.ok(await waitFor(() => tabs.every(tab => perTab.get(tab.id) === '')), 'the moved tab and both windows have the direct click');
+    assert.equal(await PlanOfferStore.get(W), null, 'the changed window drops its offer');
+  } finally {
     sync.groupingStrategy = 'site';
   }
 });

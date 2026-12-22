@@ -445,7 +445,13 @@ function offerWindowTabEvent(windowId) {
   }, OFFER_TAB_EVENT_DELAY_MS));
 }
 chrome.tabs.onActivated?.addListener(info => offerWindowTabEvent(info?.windowId));
-chrome.tabs.onAttached?.addListener((tabId, info) => offerWindowTabEvent(info?.newWindowId));
+chrome.tabs.onAttached?.addListener((tabId, info) => {
+  const windowId = info?.newWindowId;
+  // A moved tab keeps the popup and badge its old window gave it, and the check
+  // of that window no longer reaches it: its new window sets them again.
+  if (Number.isInteger(windowId) && !offerPopupWindows.has(windowId)) reconcileOfferPopups(windowId, { force: true });
+  else offerWindowTabEvent(windowId);
+});
 chrome.tabs.onDetached?.addListener((tabId, info) => offerWindowTabEvent(info?.oldWindowId));
 chrome.tabs.onMoved?.addListener((tabId, info) => offerWindowTabEvent(info?.windowId));
 
