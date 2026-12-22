@@ -711,3 +711,19 @@ test('of two matching rules the longer pattern wins, and of two equal ones the r
   assert.equal(matched(url, saved('site.example', 'Work', 3), saved('site.example/*', 'Clients', 2)), 'Work');
   assert.equal(matched(url, saved('site.example/*', 'Work', 1), saved('site.example', 'Clients', 1)), 'Clients', 'one import: the later entry');
 });
+
+test('an observed grouping does not make an older user rule the one saved last', async () => {
+  const { local } = installChromeStorageMock();
+  const manual = (pattern, category, updatedAt) => ({
+    pattern, category, color: 'blue', confidence: 1, matchCount: 1, userOverride: true, source: 'manual_rule', createdAt: updatedAt, updatedAt
+  });
+  local[CACHE_SCHEMA.learningSchemaKey] = CACHE_SCHEMA.version;
+  local[LearningCache.STORAGE_KEY] = [manual('site.example/*', 'Work', 1), manual('site.example', 'Clients', 2)];
+  const tab = { id: 1, url: 'https://site.example/' };
+  const winner = async () => (await LearningCache.classifyExplicit([tab])).matchedGroups.map(group => group.name);
+  assert.deepEqual(await winner(), ['Clients']);
+
+  await LearningCache.learnFromGroupings([{ name: 'Work', tabs: [tab] }]);
+  assert.equal(local[LearningCache.STORAGE_KEY][0].matchCount, 2, 'the observation is still counted');
+  assert.deepEqual(await winner(), ['Clients']);
+});

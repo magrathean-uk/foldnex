@@ -550,7 +550,9 @@ export class LearningCache {
             if (existing.category.toLowerCase() === group.name.toLowerCase()) {
               existing.confidence = Math.min(1.0, (existing.confidence || 0.8) + 0.1);
               existing.matchCount = (existing.matchCount || 0) + count;
-              existing.updatedAt = Date.now();
+              // matchUrl breaks ties by the rule saved last; an observation is
+              // not a save, so it leaves the date of the user's own rule alone.
+              if (!existing.userOverride) existing.updatedAt = Date.now();
             }
           } else if (count >= 1) {
             // Learn new pattern

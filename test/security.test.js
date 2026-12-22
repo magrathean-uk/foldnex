@@ -246,6 +246,19 @@ test('a title that is the address of its own tab is sent empty, with no query te
   }
 });
 
+test('a title that quotes its query is sent empty despite collapsed spaces or a stray percent sign', () => {
+  const titleOf = tab => JSON.parse(buildPlanUser([tab]).split('\n')[1]).tabs[0][1];
+  for (const tab of [
+    { title: 'Export ?note=a b&access_token=SYNTHETIC', url: 'https://api.example/v1/export?note=a%20%20b&access_token=SYNTHETIC' },
+    { title: 'Export ?note=a b&access_token=SYNTHETIC', url: 'https://api.example/v1/export?note=a%0Ab&access_token=SYNTHETIC' },
+    { title: 'Export ?off=50%&note=a b&access_token=SYNTHETIC', url: 'https://api.example/v1/export?off=50%&note=a%20b&access_token=SYNTHETIC' }
+  ]) {
+    assert.equal(titleOf(tab), '', tab.url);
+  }
+  // A query of spaces only is no quotation: a question mark in the title stays.
+  assert.equal(titleOf({ title: 'What? Release notes', url: 'https://api.example/v1/export?%20' }), 'What? Release notes');
+});
+
 test('a tab matched by a site rule has no row in the plan request when its address has a query', async () => {
   const tabs = makeTabs(903, 90300);
   Object.assign(tabs[0], { title: 'Synthetic clinic search', url: 'https://search.example/?q=clinic' });

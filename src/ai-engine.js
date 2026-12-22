@@ -750,11 +750,16 @@ function titleHoldsAddress(title, rawUrl) {
   }
   if (address.search.length < 2) return false;
   if (title.includes(address.search)) return true;
-  try {
-    return title.includes(decodeURIComponent(address.search));
-  } catch {
-    return false;
-  }
+  // Decoded run by run, so one stray '%' does not leave the rest encoded, and
+  // cleaned like the title, whose whitespace is already collapsed.
+  const decoded = cleanPromptTitle(address.search.replace(/(?:%[0-9a-f]{2})+/gi, run => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  }), Infinity);
+  return decoded.length > 1 && title.includes(decoded);
 }
 
 /** The title a row carries: empty where it would repeat the tab's own address. */
