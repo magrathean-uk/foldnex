@@ -235,3 +235,25 @@ test('the default timers run where setTimeout and clearTimeout check their recei
   assert.deepEqual(badges, ['3G', '4G']);
   toolbar.forget(1);
 });
+
+test('the default timers pass on the delay, cancel the earlier timer and return to idle on expiry', async context => {
+  const { setTimeout: realSet, clearTimeout: realClear } = globalThis;
+  context.after(() => { globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; });
+  const started = [];
+  const cleared = [];
+  globalThis.setTimeout = (callback, ms) => started.push({ callback, ms });
+  globalThis.clearTimeout = id => { cleared.push(id); };
+  const badges = [];
+  const toolbar = createToolbar({
+    action: { async setBadgeText({ text }) { badges.push(text); } },
+    queryTabs: async () => [{ id: 101 }]
+  });
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 3 });
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'partial', groupsCreated: 4 });
+  assert.deepEqual(started.map(timer => timer.ms), [2200, 3000]);
+  assert.deepEqual(cleared, [1], 'only the first timer is cancelled');
+
+  started[1].callback();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(badges, ['3G', '4!', '']);
+});
