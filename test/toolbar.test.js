@@ -215,3 +215,23 @@ test('shortcuts follow what Chrome reports on Mac and other desktop platforms', 
   assert.equal(describeCommand([], 'ungroup-tabs', suggested).unassigned, true);
   assert.equal(describeCommand(null, 'group-tabs').suggested, '');
 });
+
+test('the default timers run where setTimeout and clearTimeout check their receiver, as in Chrome', async context => {
+  const { setTimeout: realSet, clearTimeout: realClear } = globalThis;
+  const strict = real => function (...args) {
+    if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+    return real(...args);
+  };
+  globalThis.setTimeout = strict(realSet);
+  globalThis.clearTimeout = strict(realClear);
+  context.after(() => { globalThis.setTimeout = realSet; globalThis.clearTimeout = realClear; });
+  const badges = [];
+  const toolbar = createToolbar({
+    action: { async setBadgeText({ text }) { badges.push(text); } },
+    queryTabs: async () => [{ id: 101 }]
+  });
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 3 });
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 4 });
+  assert.deepEqual(badges, ['3G', '4G']);
+  toolbar.forget(1);
+});
