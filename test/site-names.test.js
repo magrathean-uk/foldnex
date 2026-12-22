@@ -17,6 +17,19 @@ test('a country registry ending is never the name of a site', () => {
   }
 });
 
+test('an ending counts only as whole labels in the last place, and keeps a label when it is the whole host', () => {
+  for (const [host, key] of [
+    ['docs.ada-example.github.io', 'ada-example'],
+    ['ada.example-github.io', 'example-github'],
+    ['github.io.example.com', 'example'],
+    ['shop.co.example', 'co'],
+    ['github.io', 'github'],
+    ['www.gov.pl', 'gov']
+  ]) {
+    assert.equal(siteKeyForUrl(`https://${host}/page`), key, host);
+  }
+});
+
 test('unrelated sites below one registry or hosting ending do not share a group', () => {
   const hosts = ['banco-prueba.com.ar', 'diario-prueba.com.ar', 'ada-example.github.io', 'bob-example.github.io'];
   const tabs = hosts.flatMap((host, index) => [1, 2].map(page => ({

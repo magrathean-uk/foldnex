@@ -357,6 +357,14 @@ test('planner, category from site and title, and title tokens', () => {
   assert.deepEqual(tokens({ url: 'https://ko.wikipedia.org/', title: '한글 - 위키백과' }), ['위키백과', '한글']);
 });
 
+test('planner, tokens: a site below a registry or hosting ending leaves its own name out', () => {
+  const hasName = host => titleTokens({ url: `https://${host}/item`, title: 'Zephyrbook laptop 1' }).has('zephyrbook');
+  for (const host of ['zephyrbook.com.ar', 'www.zephyrbook.co.il', 'zephyrbook.github.io', 'zephyrbook.pages.dev']) {
+    assert.equal(hasName(host), false, host);
+  }
+  for (const host of ['shop-1.com.ar', 'shop-1.github.io']) assert.equal(hasName(host), true, host);
+});
+
 test('planner, tokens: numbers and version strings are never title tokens', () => {
   const tokens = title => [...titleTokens({ url: 'https://blog.example/', title })].sort();
   assert.deepEqual(tokens('iOS 18.1 hands-on'), ['hand', 'ios']);
