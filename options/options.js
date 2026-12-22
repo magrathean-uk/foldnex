@@ -1025,8 +1025,9 @@ async function selectEngine(provider) {
     pendingCloudProvider = 'openai';
     pendingDirectOpenai = true;
   }
-  if (pendingCloudProvider && isCloudProvider(provider)) {
+  if (pendingCloudProvider && isCloudProvider(provider) && provider !== savedProvider) {
     // Cloud setup is still waiting for a key: show this engine without switching to it.
+    // The engine already in use is no draft; choosing it ends the setup below.
     pendingCloudProvider = provider;
     updateProviderPanels(provider);
     renderPendingNote();
@@ -1398,6 +1399,11 @@ btnSaveGemini.addEventListener('click', async () => {
       showToast('Gemini settings saved successfully!');
       setOutcome(geminiSaveStatus, 'Saved.');
     }
+    // An edit made while saving is not part of what was stored.
+    if (geminiApiKey.value.trim() !== key
+      || (geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel) !== model) {
+      setOutcome(geminiSaveStatus, 'Settings changed. Save again.');
+    }
   } catch {
     setOutcome(geminiSaveStatus, 'Could not save. Try again.', true);
     showToast('Could not save Gemini settings. Try again.', 'error');
@@ -1547,6 +1553,13 @@ btnSaveCompatible.addEventListener('click', async () => {
   } else {
     showToast(granted ? `${config.name} settings saved.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
     saveOutcome = granted ? ['Saved.', false] : [`Saved, but ${HOST_ACCESS_DENIED}`, true];
+  }
+  // An edit made while saving is not part of what was stored.
+  if (selectedCompatibleProvider === provider && compatibleLoaded
+    && (compatibleApiKey.value.trim() !== secrets[apiKeyName]
+      || (compatibleModel.value.trim() || config.defaultModel) !== model
+      || (provider === 'openai' && openaiOAuthToken.value.trim() !== secrets.openaiOAuthToken))) {
+    saveOutcome = ['Settings changed. Save again.', false];
   }
   if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, ...saveOutcome);
   } catch (error) {
@@ -2286,9 +2299,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadSettings();
   } catch (error) {
     console.warn('[Foldnex] Settings could not be loaded; keeping the engine chooser available.', error);
-    const firstRadio = getProviderRadios()[0];
-    if (firstRadio) firstRadio.checked = true;
-    showSelectedEngine(firstRadio?.value || DEFAULT_PROVIDER);
+    // No engine is marked as chosen here: the saved one may be unknown, and a
+    // radio that is already checked fires no change, so its row could not be chosen.
     return;
   }
   await openEngineSection().catch(error => console.warn('[Foldnex] Could not open the engine section.', error));

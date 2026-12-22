@@ -606,6 +606,28 @@ test('Test and Save results name the tested model and go when the settings they 
   }
 });
 
+test('a key edited while Save still stores the previous one is not reported as saved', async () => {
+  for (const [provider, field, button, status, stored] of [
+    ['openai', 'compatibleApiKey', 'btnSaveCompatible', 'compatibleSaveStatus', 'openaiApiKey'],
+    ['gemini_api', 'geminiApiKey', 'btnSaveGemini', 'geminiSaveStatus', 'geminiApiKey']
+  ]) {
+    const save = deferred();
+    const options = await openOptions({ sync: { provider }, saveSecretsResponse: () => save.promise });
+    options.byId(field).value = 'synthetic-key-one';
+    const saving = options.byId(button).fire('click');
+    await flush();
+    options.byId(field).value = 'synthetic-key-two';
+    await options.byId(field).fire('input');
+    save.resolve();
+    await saving;
+    assert.equal(options.local[stored], 'synthetic-key-one', provider);
+    assert.equal(options.byId(status).textContent, 'Settings changed. Save again.', provider);
+    await options.byId(button).fire('click');
+    assert.equal(options.local[stored], 'synthetic-key-two', provider);
+    assert.equal(options.byId(status).textContent, 'Saved.', provider);
+  }
+});
+
 test('provider fields are unavailable during a pending saved-settings load', async () => {
   const saved = deferred();
   const options = await openOptions({ savedSettingsResponse: async (number, values) => number === 2 ? saved.promise : values });
@@ -1441,6 +1463,17 @@ test('an unsaved draft is labelled and the active engine stays identified', asyn
   assert.deepEqual(Object.keys(tags).sort(), ['Active', 'Draft']);
 });
 
+test('going back from the OpenAI link to the active cloud engine does not call that engine a draft', async () => {
+  const options = await openOptions({
+    sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' }, initialHash: '#openai'
+  });
+  assert.match(options.byId('pendingEngineNote').textContent, /Draft, not saved: OpenAI/);
+  await options.selectProvider('groq');
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+  assert.equal(options.byId('providerSelectorName').textContent, ai.PROVIDER_CATALOG.groq.name);
+  assert.equal(options.sync.provider, 'groq');
+});
+
 test('a failed engine save restores the saved choice and explains it', async () => {
   let fail = false;
   const options = await openOptions({ sync: { provider: 'offline' }, syncSetHook: () => { if (fail) throw new Error('quota'); } });
@@ -1534,6 +1567,20 @@ test('a failed first read keeps the Gemini form closed until Try again fills it'
   assert.equal(options.byId('geminiApiKey').value, 'synthetic-gemini-key');
   assert.equal(options.byId('geminiModel').value, 'saved-gemini');
   assert.equal(options.byId('btnSaveGemini').disabled, false);
+});
+
+test('a failed first read shows no engine as chosen, so Offline smart mode can still be chosen', async () => {
+  const options = await openOptions({
+    sync: { provider: 'openai' }, bootFails: true,
+    savedSettingsResponse: async (number, values) => { if (number === 1) throw new Error('read failed'); return values; }
+  });
+  // A browser fires change only for a radio that was not checked before the click.
+  const checked = options.root.querySelectorAll('input[name="providerSelect"]').filter(radio => radio.checked);
+  assert.deepEqual(checked.map(radio => radio.value), []);
+  assert.equal(options.byId('figEngine').textContent, 'Unavailable', 'the default engine is not presented as the saved one');
+  await options.selectProvider('offline');
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
 });
 
 test('a preference Chrome refuses to save returns to the stored value and says so', async () => {
