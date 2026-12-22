@@ -261,11 +261,20 @@ async function waitFor(check, timeoutMs = 3000) {
   return false;
 }
 
-test('duplicate identity preserves routes and schemes but removes document anchors', () => {
+test('duplicate identity preserves the whole fragment, the query and the scheme', () => {
   assert.equal(
     getDuplicateTabKey({ url: 'https://example.com/page#section-two' }),
-    'https://example.com/page'
+    'https://example.com/page#section-two'
   );
+  assert.equal(getDuplicateTabKey({ url: 'https://example.com/page#' }), 'https://example.com/page');
+  for (const [a, b] of [
+    ['https://mail.example/u/0/#inbox', 'https://mail.example/u/0/#drafts'],
+    ['https://console.example/ec2?region=x#Instances:', 'https://console.example/ec2?region=x#Volumes:'],
+    ['https://draw.example/#Hteam%2Fone.drawio', 'https://draw.example/#Hteam%2Ftwo.drawio'],
+    ['https://example.com/list?page=1', 'https://example.com/list?page=2']
+  ]) {
+    assert.notEqual(getDuplicateTabKey({ url: a }), getDuplicateTabKey({ url: b }), `${a} and ${b}`);
+  }
   assert.equal(
     getDuplicateTabKey({ url: 'https://example.com/#/settings' }),
     'https://example.com/#/settings'

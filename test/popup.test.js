@@ -867,8 +867,8 @@ test('the facts line counts only duplicates a cleanup would close, and a private
   ];
   const popup = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' }, windowTabs, incognito: true });
   // As the cleanup decides: the pinned and the playing copies are kept, an active copy is never closed,
-  // and an ordinary anchor is the same page. Tabs 2 and 4 would close.
-  assert.equal(popup.byId('statDuplicates').textContent, '2 duplicates');
+  // and #section is another page. Only tab 4 would close.
+  assert.equal(popup.byId('statDuplicates').textContent, '1 duplicate');
   assert.equal(popup.byId('windowKicker').textContent, 'Private window');
   assert.equal(popup.byId('engineBadge').textContent, 'Local');
   assert.equal(popup.byId('engineNote').classList.contains('hidden'), false);
@@ -1016,9 +1016,9 @@ test('a delayed scan waits, then offers Retry; a failed scan says so and Retry r
   }
 });
 
-test('estimates cover protected copies, duplicate-only cleanup, too few tabs and ordinary anchors', async () => {
+test('estimates cover protected copies, duplicate-only cleanup, too few tabs and anchors', async () => {
   const line = async windowTabs => (await openPopup({ windowTabs })).byId('decisionWindow').textContent;
-  // Protected copies stay; an ordinary anchor is the same page; a route-like fragment is not.
+  // Protected copies stay; an address with another fragment is another page.
   const protectedWindow = [
     syntheticTab(1, 'https://example.test/a', { active: true }),
     syntheticTab(2, 'https://example.test/a#section'),
@@ -1030,20 +1030,20 @@ test('estimates cover protected copies, duplicate-only cleanup, too few tabs and
     syntheticTab(8, 'https://example.test/c')
   ];
   const text = await line(protectedWindow);
-  assert.match(text, /will close 2 duplicate tabs, then group 5\./);
+  assert.match(text, /will close 1 duplicate tab, then group 6\./);
   assert.match(text, /1 extra protected copy stays open \(pinned, playing or active\)/);
   // Duplicate-only: closing leaves one groupable tab.
   assert.match(await line([syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a')]),
     /will close 1 duplicate tab, leaving 1 groupable tab, so nothing is grouped/);
   // Duplicates that leave none (pinned original), and zero or one tab.
-  assert.match(await line([syntheticTab(1, 'https://example.test/a', { pinned: true }), syntheticTab(2, 'https://example.test/a#top')]),
+  assert.match(await line([syntheticTab(1, 'https://example.test/a', { pinned: true }), syntheticTab(2, 'https://example.test/a')]),
     /will close 1 duplicate tab, leaving no groupable tab/);
   assert.match(await line([]), /nothing to close or group/);
   assert.match(await line([syntheticTab(1, 'https://example.test/a')]), /1 groupable tab is too few to group/);
   assert.match(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b')]), /no duplicates to close; will group 2 tabs/);
   assert.match(await line([syntheticTab(1, 'chrome://settings/'), syntheticTab(2, 'chrome://settings/')]), /nothing to close or group/);
   const popup = await openPopup({ windowTabs: protectedWindow });
-  assert.match(popup.byId('actionNote').textContent, /exact page matches.*#section link is the same page/);
+  assert.match(popup.byId('actionNote').textContent, /same address and title close/);
 });
 
 test('confirmed closures are reported apart from the estimate', async () => {
@@ -1501,13 +1501,13 @@ test('a duplicate-heavy window keeps exact counts and protected survivors withou
   const started = performance.now();
   const popup = await openPopup({ windowTabs: copies });
   const text = popup.byId('decisionWindow').textContent;
-  // 1002 same-page tabs: one pinned survivor, the active and audible copies stay (2 kept), 999 close; 'other' closes 1.
-  assert.match(text, /will close 1000 duplicate tabs/);
+  // 1002 same-page tabs: one pinned survivor, the active and audible copies stay (2 kept), 999 close; other#section is another page.
+  assert.match(text, /will close 999 duplicate tabs/);
   assert.match(text, /2 extra protected copies stay open/);
   assert.ok(performance.now() - started < 5000);
   // Source check: buckets are appended to, never rebuilt with spread.
-  const source = await readFile(new URL('../popup.js', import.meta.url), 'utf8');
-  const bucketCode = source.slice(source.indexOf('function closableDuplicates'), source.indexOf('const tabsPhrase'));
+  const source = await readFile(new URL('../src/grouper.js', import.meta.url), 'utf8');
+  const bucketCode = source.slice(source.indexOf('export function findDuplicateTabs'), source.indexOf('function modelForSettings'));
   assert.match(bucketCode, /copies\.push\(tab\)/);
   assert.doesNotMatch(bucketCode, /\[\.\.\.copies,/);
 });

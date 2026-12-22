@@ -13,7 +13,7 @@ A new install starts on Offline smart mode with **By task**. The setup card stay
 
 ![The popup before and after a cleanup](../store-assets/screenshots/01-popup.png)
 
-Duplicate cleanup keeps pinned and audible tabs, prefers the active copy where possible and checks for a matching live copy before each removal. It preserves query differences and routes in URL fragments, while ignoring ordinary document anchors. A small allowlist of stateless Chrome pages can also be deduplicated. Pinned and browser-internal tabs stay outside grouping.
+Duplicate cleanup closes a tab only when another tab in the window has the same address and the same title. The whole address counts, including the part after `#`; in the title, an unread count at the start such as `(3)` is ignored. It keeps pinned and audible tabs, then prefers the active copy, a loaded copy and the one you used last, and checks for a matching live copy before each removal. Foldnex cannot see what you typed into a page. If a page asks whether to leave, or Chrome does not close a tab, the tab stays open and the popup says so. A small allowlist of stateless Chrome pages can also be deduplicated. Pinned and browser-internal tabs stay outside grouping.
 
 ## Gemini Nano has moved to Offline smart mode
 
@@ -40,7 +40,7 @@ Private (Incognito) windows send nothing, whatever engine is selected: By task u
 
 - No request is sent when the window has fewer than two eligible tabs or no free group slot.
 - After a plan has been applied, a second click on a window that has not changed sends nothing and gives the same groups. A failed or discarded request can be sent again on the next click.
-- If at most 10% of the window's eligible tabs are new or changed since the model's last plan, Foldnex keeps the groups and adds the new tabs on this computer, with no request. Tabs it cannot match wait in Review Later, and some may stay ungrouped. Past 10%, the next cleanup asks for a new plan.
+- If at most 10% of the window's eligible tabs are new or changed since the model's last plan, Foldnex keeps the groups and adds the new tabs on this computer, with no request. Tabs it cannot match wait in Review Later, and some may stay ungrouped. If you added, changed or deleted a rule since then, only the tabs of that rule move. Past 10%, the next cleanup asks for a new plan.
 - Foldnex waits about 5.4 seconds for the answer. If it is later, the local grouping is applied straight away, and an answer that arrives within 30 seconds and still matches the window is offered in the popup. It is applied only when you select **Apply**. Cancelling or ignoring it does not retract what the provider already received.
 - If the request fails, the local grouping is applied and the popup says why. The request has still been sent.
 

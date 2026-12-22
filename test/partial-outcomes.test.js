@@ -108,6 +108,7 @@ test('a vanished tab is skipped, not failed', async () => {
 test('a later failure keeps the confirmed duplicate closures on the error', async () => {
   const tabs = makeTabs(705, 70500, { count: 4 });
   tabs[1].url = tabs[2].url;
+  tabs[1].title = tabs[2].title;
   installBrowser(tabs);
   chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
   const query = chrome.tabs.query;
@@ -119,6 +120,7 @@ test('a later failure keeps the confirmed duplicate closures on the error', asyn
 test('duplicate-only cleanup reports a complete outcome with its closures', async () => {
   const tabs = makeTabs(706, 70600, { count: 2 });
   tabs[1].url = tabs[0].url;
+  tabs[1].title = tabs[0].title;
   tabs[0].active = false;
   tabs[1].active = true;
   installBrowser(tabs);
@@ -126,6 +128,47 @@ test('duplicate-only cleanup reports a complete outcome with its closures', asyn
   const result = await quiet(() => executeTabGrouping(706, OFFLINE));
   assert.equal(result.duplicateTabsClosed, 1);
   assert.equal(result.outcome, 'complete');
+});
+
+test('a click after Chrome refused part of a model plan places the whole plan, with no request', async () => {
+  const tabs = makeTabs(713, 71300, { count: 20 });
+  const browser = installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  const group = chrome.tabs.group;
+  try {
+    refuseTabs(new Set([tabs[0].id]));
+    const first = await quiet(() => executeTabGrouping(713, OPENAI));
+    assert.equal(first.outcome, 'partial');
+    assert.equal(liveGroupIds(tabs).size, 1);
+    chrome.tabs.group = group;
+    const retry = await quiet(() => executeTabGrouping(713, OPENAI));
+    assert.equal(provider.requests.length, 1, 'the retry sends nothing');
+    assert.equal(retry.outcome, 'complete');
+    assert.equal(retry.groupsCreated, 2);
+    assert.deepEqual([...liveGroupIds(tabs)].map(id => browser.groups.get(id).title).sort(), ['Japan Holiday', 'Side Project']);
+    assert.ok(tabs.every(tab => tab.groupId !== -1));
+    assert.ok((await WindowPlanStore.get(713)).applied, 'the whole plan is now the applied plan');
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a By site category cleanup ends the stored model plan', async () => {
+  const tabs = makeTabs(714, 71400, { count: 20 });
+  installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  try {
+    await quiet(() => executeTabGrouping(714, OPENAI));
+    assert.ok((await WindowPlanStore.get(714)).base);
+    await quiet(() => executeTabGrouping(714, { ...OPENAI, groupingStrategy: 'site' }));
+    assert.equal(await WindowPlanStore.get(714), null);
+    tabs[3].title = 'Kyoto ryokan with onsen';
+    const again = await quiet(() => executeTabGrouping(714, OPENAI));
+    assert.equal(again.source, 'cloud-plan', 'the site groups are not kept as if they were the plan');
+    assert.equal(provider.requests.length, 2);
+  } finally {
+    provider.restore();
+  }
 });
 
 test('a partly applied late grouping reports what exists and is not recorded as applied', async () => {
