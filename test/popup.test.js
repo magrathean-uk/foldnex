@@ -1466,7 +1466,8 @@ test('core actions come before setup, the group register and engine explanations
 test('popup CSS keeps the first view compact, wraps long text and scrolls long registers in their own box', () => {
   assert.match(POPUP_CSS, /\.tab-count \{[^}]*line-height: 40px/);
   assert.match(POPUP_CSS, /\.tab-count-number \{[^}]*font-size: 34px/);
-  assert.match(POPUP_CSS, /body \{[^}]*width: min\(var\(--popup-width\), 100vw\)/);
+  assert.match(POPUP_CSS, /body \{ width: var\(--popup-width\);/, 'Chrome sizes the popup from this width');
+  assert.doesNotMatch(POPUP_CSS, /body \{[^}]*\dvw/, 'a viewport unit follows the popup and collapses it');
   assert.match(POPUP_CSS, /\.register-list \{[^}]*max-height: 176px[^}]*overflow-y: auto/);
   assert.match(POPUP_CSS, /\.register-name \{[^}]*overflow-wrap: anywhere/);
   assert.match(POPUP_CSS, /\.register-count \{[^}]*tabular-nums[^}]*nowrap/);
