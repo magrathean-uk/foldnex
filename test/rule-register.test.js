@@ -77,12 +77,12 @@ test('overlap notes follow the matcher: the longer pattern wins', async () => {
   assert.equal(await groupOf(records, 3), 'Guide');
   assert.equal(await groupOf(records, 4), 'Docs');
 
-  // The matcher ranks by pattern text length, so this wider-looking pattern wins and the note says so.
+  // guide and guide/* mean the same page tree, so the rule for the tree wins over the wider guide*.
   const records2 = [rule('docs.example/guide*', 'Wide'), rule('docs.example/guide/*', 'Deep')];
   const [wide, deep] = LearningCache.describeRules(records2);
   assert.equal(wide.shadowedBy, null);
-  assert.equal(deep.shadowedBy, 'docs.example/guide*');
-  assert.equal(await groupOf(records2, 3), 'Wide');
+  assert.equal(deep.shadowedBy, null);
+  assert.equal(await groupOf(records2, 3), 'Deep');
 });
 
 test('observed and invalid records are inactive, and unreachable paths are named', () => {

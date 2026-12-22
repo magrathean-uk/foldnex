@@ -664,3 +664,50 @@ test('a failed write does not block later writes', async () => {
   await PlanMemory.clear();
   assert.deepEqual((await PlanMemory.read()).names, []);
 });
+
+const matched = (url, ...patterns) => LearningCache.matchUrl(url, LearningCache.buildDomainIndex(
+  patterns.map(pattern => (typeof pattern === 'string' ? { pattern, category: pattern } : pattern))
+))?.category ?? null;
+
+test('a site or path rule matches whatever the query, and a rule that names a query value still works', () => {
+  for (const query of ['q=clinic', 'id=4', 'p=123', 'ref=4']) {
+    for (const pattern of ['search.example', 'search.example/*']) {
+      assert.equal(matched(`https://search.example/?${query}`, pattern), pattern, `${pattern} ${query}`);
+    }
+    assert.equal(matched(`https://search.example/projects?${query}`, 'search.example/projects/*'), 'search.example/projects/*', query);
+    assert.equal(matched(`https://search.example/projects-other?${query}`, 'search.example/projects/*'), null, query);
+  }
+  assert.equal(matched('https://search.example/find?q=clinic', 'search.example/find?q=clinic'), 'search.example/find?q=clinic');
+  assert.equal(matched('https://search.example/find?q=other', 'search.example/find?q=clinic'), null);
+});
+
+test('a rule sees the whole path, beyond the 80 characters a prompt hint keeps', () => {
+  const folder = 'quarterly-financial-results/regional-breakdown/northern-europe/head-office/drafts/2026';
+  assert.ok(folder.length > 80);
+  const url = `https://docs.example/${folder}/annual-summary.pdf?id=4`;
+  for (const pattern of ['docs.example/*.pdf', 'docs.example/*/annual-*', `docs.example/${folder}/*`, `docs.example/${folder}/annual-summary.pdf`]) {
+    assert.equal(matched(url, pattern), pattern);
+    assert.equal(LearningCache.assessPattern(pattern).ok, true, pattern);
+  }
+  assert.equal(matched(url, 'docs.example/*.txt'), null);
+});
+
+test('a trailing /* covers the page itself when the path before it has a wildcard', () => {
+  const pattern = 'git.example/*/website/*';
+  for (const path of ['team/website', 'team/website/', 'team/website?tab=files', 'team/website/issues/4']) {
+    assert.equal(matched(`https://git.example/${path}`, pattern), pattern, path);
+  }
+  assert.equal(matched('https://git.example/team/website-old', pattern), null);
+  // Without the ending a wildcard rule still covers the page only.
+  assert.equal(matched('https://git.example/team/website', 'git.example/*/website'), 'git.example/*/website');
+  assert.equal(matched('https://git.example/team/website/issues', 'git.example/*/website'), null);
+});
+
+test('of two matching rules the longer pattern wins, and of two equal ones the rule saved last', () => {
+  assert.equal(matched('https://docs.example/guide/intro', 'docs.example/guide*', 'docs.example/guide/*'), 'docs.example/guide/*');
+  const saved = (pattern, category, updatedAt) => ({ pattern, category, updatedAt });
+  const url = 'https://site.example/page';
+  assert.equal(matched(url, saved('site.example', 'Work', 1), saved('site.example/*', 'Clients', 2)), 'Clients');
+  assert.equal(matched(url, saved('site.example', 'Work', 3), saved('site.example/*', 'Clients', 2)), 'Work');
+  assert.equal(matched(url, saved('site.example/*', 'Work', 1), saved('site.example', 'Clients', 1)), 'Clients', 'one import: the later entry');
+});

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  buildPlanUser,
   compactUrlHint,
   listProviderModels,
   planWindowWithCloud,
@@ -215,5 +216,50 @@ test('L4: a placement failure logs no group name', async () => {
     for (const name of names) assert.ok(!logged.some(line => line.includes(name)), `"${name}" in the log`);
   } finally {
     Object.assign(console, saved);
+  }
+});
+
+test('a title that is the address of its own tab is sent empty, with no query text in the prompt', () => {
+  const secret = 'access_token=SYNTHETIC';
+  const rowsOf = tabs => JSON.parse(buildPlanUser(tabs).split('\n')[1]).tabs;
+  // Chrome's own titles for pages without one, with and without the scheme.
+  const addressed = [
+    { title: `api.example/v1/export?${secret}`, url: `http://api.example/v1/export?${secret}` },
+    { title: `https://www.api.example/v1/export?${secret}`, url: `https://www.api.example/v1/export?${secret}` },
+    { title: `view-source:api.example/v1/export?${secret}`, url: `view-source:https://api.example/v1/export?${secret}` },
+    { title: `api.example:8080/v1/export?${secret}`, url: `http://api.example:8080/v1/export?${secret}` },
+    { title: `bücher.example/v1/export?${secret}`, url: `https://xn--bcher-kva.example/v1/export?${secret}` },
+    { title: `Export ?${secret}`, url: `https://api.example/v1/export?${secret}` },
+    { title: `api.example/v1/export?${secret}`, url: 'https://old.example/', pendingUrl: `https://api.example/v1/export?${secret}` }
+  ];
+  for (const tab of addressed) {
+    assert.ok(!buildPlanUser([tab]).includes('SYNTHETIC'), tab.title);
+    assert.equal(rowsOf([tab])[0][1], '', tab.title);
+  }
+  assert.equal(rowsOf([addressed[2]])[0][2], 'api.example/v1/export', 'the hint of a source view is the page it shows');
+  for (const url of ['data:text/plain,SYNTHETIC', 'blob:https://api.example/SYNTHETIC']) {
+    assert.ok(!buildPlanUser([{ title: url, url }]).includes('SYNTHETIC'), url);
+  }
+  // Ordinary titles stay, a site name that looks like a host included.
+  for (const title of ['React hooks reference', 'api.example - Release notes', 'other.example/page']) {
+    assert.equal(rowsOf([{ title, url: 'https://api.example/v1/export?id=4' }])[0][1], title);
+  }
+});
+
+test('a tab matched by a site rule has no row in the plan request when its address has a query', async () => {
+  const tabs = makeTabs(903, 90300);
+  Object.assign(tabs[0], { title: 'Synthetic clinic search', url: 'https://search.example/?q=clinic' });
+  Object.assign(tabs[1], { title: 'Synthetic clinic source', url: 'view-source:https://search.example/?q=clinic' });
+  const { local } = installBrowser(tabs);
+  local.foldnex_learning_schema_version = 2;
+  local.foldnex_learned_rules = [{ pattern: 'search.example/*', category: 'Searches', color: 'blue', confidence: 1, source: 'manual_rule' }];
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(903, OPENAI);
+    assert.equal(provider.requests.length, 1);
+    assert.equal(provider.requests[0].rows.length, tabs.length - 2);
+    assert.doesNotMatch(provider.requests[0].user, /clinic|search\.example/);
+  } finally {
+    provider.restore();
   }
 });

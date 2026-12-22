@@ -247,16 +247,18 @@ const ANTHROPIC_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max'
  * turns thinking off, or null where it cannot be turned off. Opus 5.5 and the
  * Fable and Mythos models think at every effort; Sonnet 5.5's off setting is
  * between_tools; Haiku 5.5, Sonnet 5, Opus 5 and the 4.x models take disabled.
- * An unknown model gets no controls, so it never receives a foreign field.
+ * Opus 5.6 and Sonnet 5.6 answer disabled with a 400 and think by default. An
+ * entry matches its exact name or that name with a date, so a later version is
+ * unknown: it gets no controls and never receives a foreign field.
  */
 const ANTHROPIC_MODEL_PROFILES = [
   [/^claude-(?:fable|mythos)-/, { efforts: ANTHROPIC_EFFORTS, off: null }],
-  [/^claude-opus-5-5(?:-|$)/, { efforts: ANTHROPIC_EFFORTS, off: null }],
-  [/^claude-sonnet-5-5(?:-|$)/, { efforts: ANTHROPIC_EFFORTS, off: 'between_tools' }],
-  [/^claude-(?:haiku-5-5|opus-5|sonnet-5|opus-4-[78])(?:-|$)/, { efforts: ANTHROPIC_EFFORTS, off: 'disabled' }],
-  [/^claude-(?:opus|sonnet)-4-6(?:-|$)/, { efforts: Object.freeze(['low', 'medium', 'high', 'max']), off: 'disabled' }],
-  [/^claude-opus-4-5(?:-|$)/, { efforts: STANDARD_REASONING_EFFORTS, off: 'disabled' }],
-  [/^claude-(?:haiku-4-5|sonnet-4-5)(?:-|$)/, { efforts: Object.freeze([]), off: 'disabled' }]
+  [/^claude-(?:opus-5-[56]|sonnet-5-6)(?:-\d{8})?$/, { efforts: ANTHROPIC_EFFORTS, off: null }],
+  [/^claude-sonnet-5-5(?:-\d{8})?$/, { efforts: ANTHROPIC_EFFORTS, off: 'between_tools' }],
+  [/^claude-(?:haiku-5-5|opus-5|sonnet-5|opus-4-[78])(?:-\d{8})?$/, { efforts: ANTHROPIC_EFFORTS, off: 'disabled' }],
+  [/^claude-(?:opus|sonnet)-4-6(?:-\d{8})?$/, { efforts: Object.freeze(['low', 'medium', 'high', 'max']), off: 'disabled' }],
+  [/^claude-opus-4-5(?:-\d{8})?$/, { efforts: STANDARD_REASONING_EFFORTS, off: 'disabled' }],
+  [/^claude-(?:haiku-4-5|sonnet-4-5)(?:-\d{8})?$/, { efforts: Object.freeze([]), off: 'disabled' }]
 ];
 
 // Profiles read from the Models API capabilities. Two separate sources: the
@@ -718,12 +720,57 @@ function cleanPromptTitle(title, limit = PROMPT_TITLE_LIMIT) {
     .trim();
 }
 
+/** The address a view-source: tab shows; any other address unchanged. */
+function shownAddress(rawUrl) {
+  return String(rawUrl || '').replace(/^view-source:/i, '');
+}
+
+/**
+ * Whether a title is, or quotes, the tab's own address. Chrome uses the whole
+ * address, query included, as the title of a page that has none (JSON, plain
+ * text, view-source:, a page still loading). The host is compared as a parsed
+ * host, because Chrome writes an international name in its own script.
+ */
+function titleHoldsAddress(title, rawUrl) {
+  let address;
+  try {
+    address = new URL(shownAddress(rawUrl));
+  } catch {
+    return false;
+  }
+  if (address.protocol === 'data:' || address.protocol === 'blob:') return true;
+  const bareHost = host => host.replace(/^www\./, '');
+  const start = shownAddress(title).replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').match(/^([^\s/?#]+)(?:[/?#]|$)/)?.[1];
+  if (start && address.hostname) {
+    try {
+      if (bareHost(new URL(`https://${start}`).hostname) === bareHost(address.hostname)) return true;
+    } catch {
+      // The title does not start with a host.
+    }
+  }
+  if (address.search.length < 2) return false;
+  if (title.includes(address.search)) return true;
+  try {
+    return title.includes(decodeURIComponent(address.search));
+  } catch {
+    return false;
+  }
+}
+
+/** The title a row carries: empty where it would repeat the tab's own address. */
+function promptTitle(tab) {
+  const title = cleanPromptTitle(tab?.title, Infinity);
+  // During a navigation the title can belong to either address.
+  if ([tab?.url, tab?.pendingUrl].some(url => titleHoldsAddress(title, url))) return '';
+  return cleanPromptTitle(title);
+}
+
 /** JSON rows [localOrdinal, title, site/path] for the plan request. */
 export function formatLabelRows(tabs) {
   return tabs.map((tab, ordinal) => [
     ordinal,
-    cleanPromptTitle(tab?.title),
-    compactUrlHint(tab?.url || tab?.pendingUrl)
+    promptTitle(tab),
+    compactUrlHint(shownAddress(tab?.url || tab?.pendingUrl))
   ]);
 }
 
@@ -1360,6 +1407,18 @@ export function planRequestBudget(tabCount, reasoningEffort, unknownModel = fals
   return Math.min(PLAN_OUTPUT_CEILING, planOutputBudget(tabCount) + (thinks ? PLAN_REASONING_HEADROOM : 0));
 }
 
+/** An answer the provider declined or cut off: a fixed message and the code the popup explains. */
+function incompleteAnswerError(name, code) {
+  const error = new Error(code === 'refusal'
+    ? `${name} declined the request (refusal)`
+    : `${name} stopped at the output limit before the answer was complete`);
+  error.code = code;
+  return error;
+}
+
+// Gemini finish reasons that mean the answer was withheld, not finished.
+const GEMINI_REFUSAL_REASONS = new Set(['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII']);
+
 function rejectsGeminiSchema(error) {
   return error?.status === 400 && /response_?schema/i.test(`${error.param || ''} ${error.message || ''}`);
 }
@@ -1409,6 +1468,11 @@ async function requestGeminiJson(request, { system, user, geminiSchema, outputBu
     }
     return response.json();
   }, reasoningEffort, signal, recordUsage ? { provider: 'gemini_api' } : null, onDispatch);
+
+  // A blocked prompt has no candidate; a blocked or cut-off answer says so in its finish reason.
+  const finishReason = data?.candidates?.[0]?.finishReason;
+  if (data?.promptFeedback?.blockReason || GEMINI_REFUSAL_REASONS.has(finishReason)) throw incompleteAnswerError('Gemini', 'refusal');
+  if (finishReason === 'MAX_TOKENS') throw incompleteAnswerError('Gemini', 'max_tokens');
 
   // Thinking models may return thought parts; only the answer parts are JSON.
   const parts = data?.candidates?.[0]?.content?.parts || [];
@@ -1506,8 +1570,12 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
     data = await send({ ...payload, response_format: { type: 'json_object' } });
   }
 
+  const choice = data?.choices?.[0];
+  if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) throw incompleteAnswerError(config.name, 'refusal');
+  if (choice?.finish_reason === 'length') throw incompleteAnswerError(config.name, 'max_tokens');
+
   return {
-    json: extractJson(data?.choices?.[0]?.message?.content),
+    json: extractJson(choice?.message?.content),
     usage: normalizeUsage(data?.usage),
     // The configured model, never the response's own field: a provider can put
     // anything there, and this value reaches run diagnostics.
@@ -1518,7 +1586,7 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
 }
 
 const ANTHROPIC_HTTP_LABELS = Object.freeze({
-  400: 'invalid request', 401: 'authentication failed', 403: 'not permitted', 404: 'not found',
+  400: 'invalid request', 401: 'authentication failed', 402: 'billing error', 403: 'not permitted', 404: 'not found',
   413: 'request too large', 429: 'rate limited', 500: 'server error', 502: 'bad gateway',
   503: 'unavailable', 504: 'gateway timeout', 529: 'overloaded'
 });
@@ -1581,28 +1649,25 @@ function classifyAnthropicRejection(status, param, text) {
 function withoutAnthropicControls(body) {
   const { thinking, output_config: outputConfig, ...rest } = body;
   const { effort, ...config } = outputConfig || {};
+  // The thinking field is only ever sent to turn thinking off. Without it the
+  // model may think, inside a budget that left no room for that.
+  if (thinking) rest.max_tokens = Math.min(PLAN_OUTPUT_CEILING, rest.max_tokens + PLAN_REASONING_HEADROOM);
   return { ...rest, ...(Object.keys(config).length ? { output_config: config } : {}) };
 }
 
 /**
  * The answer text of a Messages response. A refusal (the whole fallback chain
- * declined) or an answer cut off at max_tokens is an error, checked before any
- * parsing. With server-side fallback the content may hold fallback blocks and
- * text from a model that declined, so only text after the last fallback block
- * counts; thinking blocks never do.
+ * declined), an answer cut off at max_tokens or at the context window, or one
+ * that failed schema enforcement is an error, checked before any parsing. With
+ * server-side fallback the content may hold fallback blocks and text from a
+ * model that declined, so only text after the last fallback block counts;
+ * thinking blocks never do.
  */
 export function anthropicAnswerText(data) {
   const stop = data?.stop_reason;
-  if (stop === 'refusal') {
-    const error = new Error('Anthropic · Claude declined the request (refusal)');
-    error.code = 'refusal';
-    throw error;
-  }
-  if (stop === 'max_tokens') {
-    const error = new Error('Anthropic · Claude stopped at the output limit before the answer was complete');
-    error.code = 'max_tokens';
-    throw error;
-  }
+  if (stop === 'refusal') throw incompleteAnswerError('Anthropic · Claude', 'refusal');
+  if (stop === 'max_tokens' || stop === 'model_context_window_exceeded') throw incompleteAnswerError('Anthropic · Claude', 'max_tokens');
+  if (stop === 'schema_enforcement_failed') throw fixedAnthropicError('Anthropic · Claude answer did not follow the schema', 'unusable');
   const content = Array.isArray(data?.content) ? data.content : [];
   let start = 0;
   content.forEach((block, index) => { if (block?.type === 'fallback') start = index + 1; });
