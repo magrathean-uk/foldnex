@@ -1589,6 +1589,54 @@ test('arrow keys mark an engine without activating it; Use this engine switches'
   assert.equal(hidden(), true);
 });
 
+test('clicking the engine marked by arrow keys activates it once, though its checked radio fires no change', async () => {
+  const asked = [];
+  const saved = [];
+  const permissions = { request(query) { asked.push(query); return Promise.resolve(true); }, async contains() { return true; } };
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { anthropicApiKey: 'synthetic-key', groqApiKey: 'synthetic-key' }, permissions,
+    syncSetHook: values => { if (Object.hasOwn(values, 'provider')) saved.push(values.provider); }
+  });
+  const hidden = () => options.byId('engineConfirm').classList.contains('hidden');
+  const emit = (type, event = {}) => options.byId('providerList').listeners[type].forEach(listener => listener(event));
+  // As in a browser: the radio is checked before its click event, and change follows only if it was unchecked.
+  const activate = async provider => {
+    const radios = options.root.querySelectorAll('input[name="providerSelect"]');
+    const radio = radios.find(item => item.value === provider);
+    const wasChecked = radio.checked;
+    radios.forEach(item => { item.checked = item === radio; });
+    await radio.fire('click');
+    if (!wasChecked) await radio.fire('change');
+  };
+  const arrowTo = async provider => {
+    emit('keydown', { key: 'ArrowDown' });
+    await activate(provider);
+    emit('keyup', { key: 'ArrowDown' });
+  };
+  const pointerClick = async provider => { emit('pointerdown'); await activate(provider); };
+
+  await arrowTo('anthropic');
+  assert.deepEqual(saved, [], 'the click a browser sends for an arrow key only marks the row');
+  assert.equal(asked.length, 0);
+  assert.equal(hidden(), false);
+
+  await pointerClick('anthropic');
+  assert.equal(options.sync.provider, 'anthropic');
+  assert.equal(options.byId('providerSelectorName').textContent, ai.PROVIDER_CATALOG.anthropic.name);
+  assert.equal(hidden(), true);
+  await pointerClick('anthropic');
+  assert.deepEqual(saved, ['anthropic'], 'clicking the active engine again does nothing');
+  assert.equal(asked.length, 1, 'one permission prompt');
+
+  // Clicking a different row than the marked one selects only that row, once.
+  await arrowTo('groq');
+  assert.equal(hidden(), false);
+  await pointerClick('xai');
+  assert.deepEqual(saved, ['anthropic', 'xai']);
+  assert.equal(options.sync.provider, 'xai');
+  assert.equal(hidden(), true);
+});
+
 test('choosing an engine moves focus and scrolls to its settings', async () => {
   const options = await openOptions({ sync: { provider: 'offline' } });
   options.scrollLog.length = 0;

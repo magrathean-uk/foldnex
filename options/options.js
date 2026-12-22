@@ -1073,9 +1073,13 @@ providerList.addEventListener('keydown', event => { choosingByArrow = String(eve
 providerList.addEventListener('keyup', () => { choosingByArrow = false; });
 providerList.addEventListener('pointerdown', () => { choosingByArrow = false; });
 
+// The row marked by arrow keys that still waits for a choice (null when none).
+let markedEngine = null;
+
 /** Offer Use this engine while the marked row is not the engine whose settings are shown. */
 function renderEngineConfirm(provider) {
   const waiting = provider !== panelProvider;
+  markedEngine = waiting ? provider : null;
   engineConfirm.classList.toggle('hidden', !waiting);
   if (!waiting) {
     engineConfirmText.textContent = '';
@@ -1091,6 +1095,11 @@ getProviderRadios().forEach(radio => {
     if (!e.target.checked) return;
     if (choosingByArrow) renderEngineConfirm(e.target.value);
     else await selectEngine(e.target.value);
+  });
+  // A marked row's radio is already checked, so clicking it fires no change event.
+  // Any other row is left to change, which follows its click.
+  radio.addEventListener('click', async (e) => {
+    if (!choosingByArrow && e.target.value === markedEngine) await selectEngine(e.target.value);
   });
 });
 btnUseEngine.addEventListener('click', async () => {
