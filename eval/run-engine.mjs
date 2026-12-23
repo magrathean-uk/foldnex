@@ -1,7 +1,8 @@
 // Measures a product engine on the grouping fixtures through the product's own request path:
 // the plan request goes through the product's planWindowWithCloud (src/ai-engine.js: prompt, schema,
-// output budget and timeout as shipped) with usage recording off. One request at a time. No retries of ours; the
-// product's own single JSON-mode retry after a rejected schema is counted in http_attempts.
+// effort, output limit and timeout as shipped). One request at a time and no retries of ours. The only second
+// attempt a plan makes is Anthropic's, without a rejected effort or thinking field; http_attempts counts it. A
+// rejected schema fails that window, and the windows after it go out in JSON mode, as in the product.
 // Writes one run file per variant in the unit format of run-provider.mjs, into results/provider/phase1
 // by default (a --stub run goes to a temporary directory), so report-phase1.mjs reads it.
 // Not product code. Run with --help for the options and the key variable of each engine.
@@ -12,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { MAX_GROUPS, PROVIDER_CATALOG, anthropicProfileKnown, buildPlanSystem, buildPlanUser, planMaxAttempts, planReasoningEffort, planRequestBudget, providerSettingKey, planWindowWithCloud } from '../src/ai-engine.js';
 import { loadWindows } from './lib.mjs';
-import { makeUnit, planOutputBudget, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
+import { makeUnit, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_OUT = path.join(HERE, 'results', 'provider', 'phase1');
@@ -37,7 +38,6 @@ const HELP = `Usage: node eval/run-engine.mjs --engine <engine> [options]
   --model <id>         default: the engine's defaultModel in PROVIDER_CATALOG
   --windows <list>     comma separated fixture windows (default: all twelve)
   --repeats <n>        default 2
-  --effort <value>     the saved reasoning effort the product would use (default: the product's own default)
   --priority on|off|both   OpenAI service tier, as the product sets it (default on; both interleaves the two)
   --base-url <url>     override the engine's base URL (a remote Ollama, for example)
   --price-in <usd>     USD per million input tokens; with --price-out, cost is reported in USD (never assumed)
@@ -57,8 +57,8 @@ ${Object.entries(KEY_ENV).map(([engine, name]) => `  ${engine.padEnd(11)} ${name
 `;
 
 function parseArgs(argv) {
-  const options = { engine: '', model: '', windows: 'all', repeats: 2, effort: '', priority: 'on', baseUrl: '', priceIn: null, priceOut: null, maxCost: null, out: '', stub: false, stubFail: false, stubUsage: '' };
-  const names = { '--engine': 'engine', '--model': 'model', '--windows': 'windows', '--repeats': 'repeats', '--effort': 'effort', '--priority': 'priority', '--base-url': 'baseUrl', '--price-in': 'priceIn', '--price-out': 'priceOut', '--max-cost': 'maxCost', '--out': 'out' };
+  const options = { engine: '', model: '', windows: 'all', repeats: 2, priority: 'on', baseUrl: '', priceIn: null, priceOut: null, maxCost: null, out: '', stub: false, stubFail: false, stubUsage: '' };
+  const names = { '--engine': 'engine', '--model': 'model', '--windows': 'windows', '--repeats': 'repeats', '--priority': 'priority', '--base-url': 'baseUrl', '--price-in': 'priceIn', '--price-out': 'priceOut', '--max-cost': 'maxCost', '--out': 'out' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--help' || argv[i] === '-h') { console.log(HELP); process.exit(0); }
     else if (argv[i] === '--stub') options.stub = true;
@@ -97,13 +97,11 @@ function settingsFor(options, apiKey, priority) {
   if (engine === 'gemini_api') {
     settings.geminiApiKey = apiKey;
     settings.geminiModel = options.model;
-    if (options.effort) settings.geminiReasoningEffort = options.effort;
     return settings;
   }
   settings[providerSettingKey(engine, 'apiKey')] = apiKey;
   settings[providerSettingKey(engine, 'model')] = options.model;
   if (options.baseUrl) settings[providerSettingKey(engine, 'baseUrl')] = options.baseUrl;
-  if (options.effort) settings[providerSettingKey(engine, 'reasoningEffort')] = options.effort;
   if (engine === 'openai') settings.openaiPriority = priority !== 'off'; // the product sends priority unless turned off
   return settings;
 }
@@ -227,17 +225,16 @@ async function main() {
   const total = names.length * options.repeats * variants.length;
   let position = 0;
   let effortSeen = null;
-  let modelSeen = null;
   let spentUsd = 0;
   const priced = options.priceIn !== null;
   // The attempts the engine's plan can make (its retry policy), not a flat two.
   const maxAttempts = planMaxAttempts(engine);
+  // The output limit the product sends for a window, worked out as planWindowWithCloud does.
+  const outputLimitOf = tabs => planRequestBudget(tabs.length, planReasoningEffort(engine, options.model), engine === 'anthropic' && !anthropicProfileKnown(options.model));
   // Estimate of one HTTP attempt for a window: input from the prompt's characters / 2 (schema and framing left out), output the limit the product sends.
   const attemptUsd = tabs => {
-    const effort = planReasoningEffort(engine, options.model);
-    const outputLimit = planRequestBudget(tabs.length, effort, engine === 'anthropic' && !anthropicProfileKnown(options.model));
     const inputBound = Math.ceil((buildPlanSystem(MAX_GROUPS).length + buildPlanUser(tabs).length) / 2);
-    return (inputBound * options.priceIn + outputLimit * options.priceOut) / 1e6;
+    return (inputBound * options.priceIn + outputLimitOf(tabs) * options.priceOut) / 1e6;
   };
 
   outer: for (let repeat = 0; repeat < options.repeats; repeat++) {
@@ -258,8 +255,9 @@ async function main() {
         let response = null;
         let error = null;
         try {
-          // The product's own plan request (prompt, schema, output budget, timeout), usage recording off.
-          const planned = await planWindowWithCloud(tabs, MAX_GROUPS, settingsFor(options, apiKey, variant), { recordUsage: false });
+          // The product's own plan request. Usage recording stays on: without Chrome there is no storage to record in,
+          // and turning it off would also make the product forget that this model rejected the schema.
+          const planned = await planWindowWithCloud(tabs, MAX_GROUPS, settingsFor(options, apiKey, variant));
           response = { json: planned.json, ...planned.meta };
         } catch (caught) {
           error = caught;
@@ -278,14 +276,13 @@ async function main() {
         // An attempt that was dispatched but left no usage (a failure, or an earlier try before a retry) is charged its reservation.
         if (options.maxCost !== null) spentUsd += reserveUsd * Math.max(0, attempts - (cost !== null ? 1 : 0));
         if (response?.reasoningEffort && !effortSeen) effortSeen = response.reasoningEffort;
-        if (response?.model && !modelSeen) modelSeen = response.model;
         const request = {
           ok: !failed, status: error?.status ?? (error ? null : 200),
           error_code: error?.code ?? null,
           error: error ? redact(error.message || error).slice(0, 600) : (failed ? 'answer is not {"folders": [...]}' : null),
           wall_ms: response?.latencyMs ?? outer, http_attempts: attempts,
           input_tokens: input, output_tokens: output, thinking_tokens: usage?.reasoningTokens ?? null, cache_read_tokens: usage?.cachedTokens ?? null,
-          sent: { note: `${engine} through planWindowWithCloud`, model: response?.model || options.model, reasoning_effort: response?.reasoningEffort ?? null, service_tier: engine === 'openai' ? (variant === 'off' ? 'default' : 'priority') : null, output_budget_requested: planOutputBudget(tabs.length) }
+          sent: { note: `${engine} through planWindowWithCloud`, model: options.model, reasoning_effort: response?.reasoningEffort ?? null, service_tier: engine === 'openai' ? (variant === 'off' ? 'default' : 'priority') : null, output_limit: outputLimitOf(tabs) }
         };
         const unit = makeUnit({
           window: name, repeat, tabs, answer, failed, wall_ms: request.wall_ms,
@@ -299,13 +296,14 @@ async function main() {
     }
   }
 
+  // `model` is the configured one: the product does not pass on the model an answer names.
   const files = [];
   for (const variant of variants) {
     const units = unitsByVariant.get(variant);
     if (!units.length) continue;
     const stem = `${engine}_${options.model.replace(/[^A-Za-z0-9.-]+/g, '-')}_plan${variant ? `_priority-${variant}` : ''}`;
     files.push(writeRun(options.out, `${stem}_${started}.json`, {
-      started, engine, provider: engine, model: options.model, model_returned: modelSeen, mode: 'plan', thinking: 'default', effort: effortSeen,
+      started, engine, provider: engine, model: options.model, mode: 'plan', thinking: 'default', effort: effortSeen,
       ...(variant ? { priority: variant } : {}), stub: options.stub, windows: names, repeats: options.repeats, matrix: false,
       plan_example_name: units[0].plan_example_name, prices_usd_per_million: priced ? { input: options.priceIn, output: options.priceOut } : null,
       cost_usd: priced ? units.reduce((sum, unit) => sum + (unit.cost_usd || 0), 0) : null,

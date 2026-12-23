@@ -1,6 +1,6 @@
 // Helpers of lib.mjs that need the per-tab label pipeline, removed from src/ in Phase 4. They moved here
 // unchanged; only historical scripts import them. The pipeline arrives through legacy-labels.mjs, which
-// stops the script with a message when it is gone (check out c669dcb to run it). Not product code.
+// stops the script with a message, because the pipeline is gone. Not product code.
 import { planGroups, inferLocalLabel, buildLocalContext, LABEL_CATEGORIES } from './legacy-labels.mjs';
 import { taskMin } from './frozen.mjs';
 import { affinity, agglomerate, embed, mulberry32, score, urlWords } from './lib.mjs';
