@@ -268,6 +268,16 @@ export async function fingerprintTab(tab) {
   return digestText(`${normalizeCompleteTitle(tab?.title)}\n${exactCacheUrlInput(tab?.url || tab?.pendingUrl || '')}`);
 }
 
+/**
+ * [address digest, title digest] of a tab, kept apart so that a tab on another
+ * page can be told from a title that changes by itself. The address is the
+ * full one without its fragment, which stays on the same document.
+ */
+export async function pageDigests(tab) {
+  const address = String(tab?.url || tab?.pendingUrl || '').replace(/#.*$/, '');
+  return Promise.all([digestText(address), digestText(normalizeCompleteTitle(tab?.title))]);
+}
+
 async function fingerprintTabs(tabs) {
   const fingerprints = await Promise.all((tabs || []).map(fingerprintTab));
   return (tabs || []).map((tab, index) => ({ tab, fingerprint: fingerprints[index] }));
@@ -1274,9 +1284,22 @@ function copyWindowPlanGroups(groups) {
 function copyPlanBase(base) {
   if (!base || typeof base.scope !== 'string' || !Array.isArray(base.tabs) || !Array.isArray(base.groups)) return null;
   const tabs = base.tabs
-    .filter(pair => Array.isArray(pair) && Number.isInteger(pair[0]) && typeof pair[1] === 'string' && /^[0-9a-z-]{1,64}$/.test(pair[1]))
+    .filter(pair => Array.isArray(pair) && Number.isInteger(pair[0]) && isDigest(pair[1]))
     .map(([tabId, digest]) => [tabId, digest]);
   return { scope: base.scope, tabs, groups: copyWindowPlanGroups(base.groups) };
+}
+
+function isDigest(value) {
+  return typeof value === 'string' && /^[0-9a-z-]{1,64}$/.test(value);
+}
+
+/**
+ * The tabs Foldnex itself put in the tab group they are in, as [tabId,
+ * groupId, address digest, title digest] of the page each was placed for.
+ */
+function copyPlacements(placements) {
+  return toList(placements).filter(entry => Array.isArray(entry) && entry.length === 4
+    && Number.isInteger(entry[0]) && Number.isInteger(entry[1]) && isDigest(entry[2]) && isDigest(entry[3]));
 }
 
 /**
@@ -1314,7 +1337,9 @@ export class WindowPlanStore {
    * upkeep counts new tabs against, with its engine scope (copyPlanBase); it
    * is kept apart from `applied`, so a later local result does not end it.
    * null clears either; leaving one out (the Auto-group refresh) keeps the
-   * one already stored for this epoch.
+   * one already stored for this epoch. `plan.reviewGroupId` is the tab group
+   * that is Review Later on the strip and `plan.placements` the tabs Foldnex
+   * placed (copyPlacements); both describe the strip as this plan left it.
    */
   static async put(windowId, plan, options) {
     const area = sessionArea();
@@ -1337,6 +1362,9 @@ export class WindowPlanStore {
     }
     const base = copyPlanBase(plan.base);
     if (base) record.base = base;
+    if (Number.isInteger(plan.reviewGroupId)) record.reviewGroupId = plan.reviewGroupId;
+    const placements = copyPlacements(plan.placements);
+    if (placements.length > 0) record.placements = placements;
     const key = this.keyFor(id);
     await serializeWrite(async () => {
       if (await readResetEpoch() !== origin) return;
@@ -1367,14 +1395,15 @@ function pendingNavigation(tab) {
 
 /**
  * Identity of a window's tab set: each tab ID with a local digest of its full
- * URL (fragment included), a pending navigation to another URL and its
- * title. Tab order does not matter. Only the digest is ever stored; no URL or
- * title is kept in clear.
+ * URL (fragment included) and a pending navigation to another URL. A late plan
+ * is bound to this, so a title that changes by itself (an unread count) does
+ * not discard it. With `titles`, each tab's title counts too. Tab order does
+ * not matter. Only the digest is ever stored; no URL or title is kept in clear.
  */
-export async function tabSetSignature(tabs) {
+export async function tabSetSignature(tabs, { titles = false } = {}) {
   const list = tabs || [];
   const digests = await Promise.all(list.map(tab =>
-    digestText(`${normalizeCompleteTitle(tab?.title)}\n${String(tab?.url || tab?.pendingUrl || '')}${pendingNavigation(tab)}`)));
+    digestText(`${titles ? normalizeCompleteTitle(tab?.title) : ''}\n${String(tab?.url || tab?.pendingUrl || '')}${pendingNavigation(tab)}`)));
   return digestText(list.map((tab, index) => `${tab?.id}:${digests[index]}`).sort().join('|'));
 }
 
