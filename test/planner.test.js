@@ -6,6 +6,7 @@ import {
   categoryFromSite,
   categoryFromTitle,
   enforceGroupCeiling,
+  enforcePlan,
   ensureUniqueNames,
   groupTokenHashes,
   mergedName,
@@ -112,6 +113,55 @@ test('planner, validateGroupName: vague and decorative model names keep the cate
   for (const plain of ['Productivity Tools', 'AI Tools', 'World News', 'Sports Highlights', 'Space Exploration', 'Food & Recipes']) {
     assert.equal(validateGroupName(plain), plain, plain);
   }
+});
+
+test('planner, validateGroupName: punctuation that names need is kept, the rest is removed', () => {
+  for (const name of ['C++ Project', 'C# Notes', 'Python 3.13', 'React/Vue', '.NET Migration', 'Node.js', '2026/27 Budget',
+    'Booking.com Stays', 'Mum’s Birthday', 're:Invent']) {
+    assert.equal(validateGroupName(name), name, name);
+  }
+  for (const address of ['example.com', '(example.com)', '<example.com>', 'www.example.co.uk', 'example.de', 'example.com/trips', 'https://example']) {
+    assert.equal(validateGroupName(address), null, address);
+  }
+  for (const refused of ['Other!', '(Misc)', 'Review Later.', 'Online Stores!']) {
+    assert.equal(validateGroupName(refused), null, refused);
+  }
+  assert.equal(validateGroupName('Shopping:'), 'Shopping');
+  // Control, direction and zero-width characters and markup never reach the tab strip.
+  assert.equal(validateGroupName('Bad\u0000\u0007\u001bName'), 'BadName');
+  assert.equal(validateGroupName('Trip\u202e \u2066Plans\u2069\u200b'), 'Trip Plans');
+  assert.equal(validateGroupName('<b>Trip</b>'), 'bTrip/b');
+});
+
+test('planner, validateGroupName: a source-file ending that is no country is not an address', () => {
+  for (const name of ['Deno.ts', 'Main.go', 'App.kt', 'Program.cs', 'Tasks.rb']) {
+    assert.equal(validateGroupName(name), name, name);
+  }
+  // Real endings still make an address, also when such a word appears elsewhere in it.
+  for (const address of ['example.rs', 'ts.example.de', 'example.ts.com', 'example.de/main.ts']) {
+    assert.equal(validateGroupName(address), null, address);
+  }
+
+  const tabs = [1, 2].map(id => ({ id, title: `Zephyrbook ${id}`, url: `https://site-${id}.example/` }));
+  const [group] = enforcePlan({ folders: [{ name: 'Deno.ts', ids: [0, 1] }] }, tabs).groups;
+  assert.equal(group.name, 'Deno.ts');
+  assert.equal(group.nameSource, 'model');
+});
+
+test('planner, enforcePlan: one tab in a folder neither names it nor overrules the model', () => {
+  const laptops = Array.from({ length: 6 }, (_, index) => ({
+    id: index + 1, title: `Zephyrbook laptop ${index}`, url: `https://shop-${index}.example/item`
+  }));
+  const video = { id: 7, title: 'Zephyrbook hands-on', url: 'https://www.youtube.com/watch?v=abc' };
+  const folder = (name, tabs) => enforcePlan({ folders: [{ name, ids: tabs.map((_, index) => index) }] }, tabs).groups[0];
+
+  const shopping = folder('Shopping', [...laptops, video]);
+  assert.equal(shopping.name, 'Shopping');
+  assert.equal(shopping.nameSource, 'model');
+  assert.equal(shopping.dominant, null);
+  assert.equal(folder('Misc', [...laptops, video]).name, 'Zephyrbook', 'a shared title word, not the category of one tab');
+  assert.equal(folder('Shopping', [laptops[0], video]).name, 'Shopping', 'one of two tabs does not overrule the model');
+  assert.equal(folder('Misc', [laptops[0], video]).name, 'Watch & Listen', 'half of the tabs may still name the folder');
 });
 
 test('planner, transferNames: a user name outranks the generic-name rules', () => {
@@ -305,6 +355,14 @@ test('planner, category from site and title, and title tokens', () => {
   assert.deepEqual(tokens({ url: 'https://github.com/rust-lang/rust', title: 'GitHub Actions for Rust' }), ['action', 'rust']);
   assert.deepEqual(tokens({ url: 'https://cookpad.com/jp', title: '寿司の作り方' }), ['作り方', '寿司']);
   assert.deepEqual(tokens({ url: 'https://ko.wikipedia.org/', title: '한글 - 위키백과' }), ['위키백과', '한글']);
+});
+
+test('planner, tokens: a site below a registry or hosting ending leaves its own name out', () => {
+  const hasName = host => titleTokens({ url: `https://${host}/item`, title: 'Zephyrbook laptop 1' }).has('zephyrbook');
+  for (const host of ['zephyrbook.com.ar', 'www.zephyrbook.co.il', 'zephyrbook.github.io', 'zephyrbook.pages.dev']) {
+    assert.equal(hasName(host), false, host);
+  }
+  for (const host of ['shop-1.com.ar', 'shop-1.github.io']) assert.equal(hasName(host), true, host);
 });
 
 test('planner, tokens: numbers and version strings are never title tokens', () => {
