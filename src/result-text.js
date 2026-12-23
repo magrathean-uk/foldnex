@@ -118,7 +118,8 @@ function shortfall(r) {
     r.source !== 'plan-upkeep' && loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped.` : ''
   ].filter(Boolean);
   let lead = '';
-  if (total > created) lead = created > 0 ? `${created} of ${total} groups placed.` : 'Chrome refused the grouping, so no groups were created.';
+  if (total > created && created === 0 && r.source === 'plan-upkeep') lead = 'The groups already here were kept.';
+  else if (total > created) lead = created > 0 ? `${created} of ${total} groups placed.` : 'Chrome refused the grouping, so no groups were created.';
   else if (r.source === 'plan-upkeep') lead = upkeepLine(r);
   else if (created > 0) lead = `${groupsPhrase(created)} placed.`;
   if (total <= created && missing.length === 0) missing.push('Chrome did not make every change.');

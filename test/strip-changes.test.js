@@ -5,6 +5,7 @@ import test from 'node:test';
 
 import { ExactResultCache, LearningCache, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, executeTabGrouping, getPlanOffer, mergeGroupsByName, ungroupAllTabs } from '../src/grouper.js';
+import { describeResult } from '../src/result-text.js';
 
 import { installBrowser, installProvider, makeTabs, OPENAI, topicFolders, waitFor } from './plan-harness.js';
 
@@ -638,7 +639,7 @@ test('new tabs that Chrome refuses are reported and tried again by the next clic
     const failed = await quiet(() => executeTabGrouping(W, OPENAI));
     assert.equal(failed.source, 'plan-upkeep');
     assert.deepEqual([failed.outcome, failed.upkeepFailed, failed.upkeepAttached], ['failed', 3, 0]);
-    assert.match(failed.message, /3 new tabs could not be added; the other groups were kept/);
+    assert.match(describeResult('cleanup', failed).text, /3 new tabs could not be added\./);
     assert.deepEqual([run().outcome, run().tabsGrouped, run().tabsUnplaced], ['failed', 40, 3]);
     allow();
 

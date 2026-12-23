@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { ExactResultCache, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, changeOutcome, executeTabGrouping, getPlanOffer, ungroupAllTabs } from '../src/grouper.js';
+import { describeResult } from '../src/result-text.js';
 
 import { installBrowser, makeTabs, OPENAI, installProvider, waitFor } from './plan-harness.js';
 
@@ -53,7 +54,7 @@ test('cleanup with one group refused is partial and counts only confirmed groups
   assert.equal(result.groups.length, total - 1, 'the register shows the live groups only');
   assert.ok(result.plannedGroups.length === total);
   assert.equal(liveGroupIds(tabs).size, total - 1);
-  assert.match(result.message, /only part/);
+  assert.match(describeResult('cleanup', result).text, new RegExp(`^${total - 1} of ${total} groups placed\\.`));
   const record = local.foldnex_last_run;
   assert.equal(record.outcome, 'partial');
   assert.equal(record.groupsCreated, total - 1);
@@ -263,7 +264,8 @@ test('a partly applied late grouping reports what exists, is not recorded as app
     assert.equal(result.reason, 'failed');
     assert.equal(result.outcome, 'partial');
     assert.equal(result.groupsCreated, offer.groups.length - 1);
-    assert.match(result.message, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups placed\\. Apply again to finish`));
+    assert.equal(result.groupsAttempted, offer.groups.length);
+    assert.match(describeResult('apply', result).text, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups placed\\. .*Apply again to finish`));
     assert.equal(result.groups.length, result.groupsCreated);
     assert.equal(result.offerKept, true);
     const waiting = await PlanOfferStore.get(707);

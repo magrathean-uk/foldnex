@@ -2056,8 +2056,8 @@ test('a duplicate-heavy window keeps exact counts and protected survivors withou
   assert.equal(popup.byId('closingList').children.length, 1, 'one row a page, however many copies');
   assert.ok(performance.now() - started < 5000);
   // Source check: buckets are appended to, never rebuilt with spread.
-  const source = await readFile(new URL('../src/grouper.js', import.meta.url), 'utf8');
-  const bucketCode = source.slice(source.indexOf('export function findDuplicateTabs'), source.indexOf('function modelForSettings'));
+  const source = await readFile(new URL('../src/duplicates.js', import.meta.url), 'utf8');
+  const bucketCode = source.slice(source.indexOf('export function findDuplicateTabs'), source.indexOf('export async function eliminateDuplicateTabs'));
   assert.match(bucketCode, /copies\.push\(tab\)/);
   assert.doesNotMatch(bucketCode, /\[\.\.\.copies,/);
 });

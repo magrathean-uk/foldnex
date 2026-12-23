@@ -122,7 +122,7 @@ export function isLockedGroup(group) {
   return group?.locked === true || group?.kind === 'rule' || group?.kind === 'social';
 }
 
-function isReviewGroup(group) {
+export function isReviewGroup(group) {
   return group?.kind === 'review' || lower(group?.name) === lower(REVIEW_GROUP_NAME);
 }
 

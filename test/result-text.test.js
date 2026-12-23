@@ -35,6 +35,8 @@ test('a grouping that Chrome took in part names what is missing instead of repea
   assert.equal(text('cleanup', { ...placed, titlesFailed: 1 }), '8 groups placed. 1 group has no name yet. Try again.');
   assert.equal(text('cleanup', { ...placed, ungroupFailed: 2, unplacedTabs: 3 }), '8 groups placed. 2 tabs could not be ungrouped. 1 tab left ungrouped. Try again.');
   assert.equal(text('cleanup', { ...placed, groupsAttempted: 9, titlesFailed: 2 }), '8 of 9 groups placed. 2 groups have no name yet. Try again.');
+  assert.equal(text('cleanup', { outcome: 'failed', source: 'plan-upkeep', groupsCreated: 0, groupsAttempted: 1, upkeepFailed: 3, unplacedTabs: 3 }),
+    'The groups already here were kept. 3 new tabs could not be added. Try again.');
   assert.equal(text('cleanup', { outcome: 'partial', source: 'plan-upkeep', groupsCreated: 0, upkeepAttached: 1, upkeepFailed: 2, unplacedTabs: 2 }),
     'Added 1 new tab to existing groups; no request sent. 2 new tabs could not be added. Try again.');
   assert.deepEqual(describeResult('cleanup', { outcome: 'failed', groupsCreated: 0, groupsAttempted: 3, duplicateTabsClosed: 1 }),

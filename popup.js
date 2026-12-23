@@ -21,7 +21,9 @@ import {
   sendsTabData,
   setupAnswerFor
 } from './src/ai-engine.js';
-import { findDuplicateTabs, getGroupableTabs, usesPlanRequest } from './src/grouper.js';
+import { findDuplicateTabs } from './src/duplicates.js';
+import { usesPlanRequest } from './src/run-scope.js';
+import { getGroupableTabs } from './src/strip.js';
 import { describeLateFailure, describeOfferOrigin, describeResult, isReusedResult, OLLAMA_ORIGINS_SETTING, plural } from './src/result-text.js';
 import {
   confirmEngineHere,

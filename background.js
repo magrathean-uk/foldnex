@@ -3,7 +3,10 @@
  * Handles toolbar clicks, keyboard shortcuts, background grouping, and continuous learning.
  */
 
-import { applyPlanOffer, cancelPlanWork, executeTabGrouping, forgetStrip, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
+import { executeTabGrouping, ungroupAllTabs } from './src/grouper.js';
+import { applyPlanOffer, cancelPlanWork, getPlanOffer } from './src/late-plan.js';
+import { scrubRunRecordNames } from './src/run-record.js';
+import { forgetStrip } from './src/window-memory.js';
 import {
   fingerprintTab, LearningCache, normalizeUserGroupName, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore
 } from './src/cache-engine.js';

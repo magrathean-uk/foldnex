@@ -10,8 +10,10 @@
 
 import { hashToken, WindowPlanStore } from './cache-engine.js';
 import { attachTabs } from './local-engine.js';
-import { buildLockedGroups, getGroupableTabs, getRunScope, inSplitView, loadGroupingSettings } from './grouper.js';
+import { buildLockedGroups } from './locked-groups.js';
 import { REVIEW_GROUP_NAME } from './planner.js';
+import { getRunScope, loadGroupingSettings } from './run-scope.js';
+import { getGroupableTabs, inSplitView } from './strip.js';
 
 export const NEW_TABS_KEY = 'foldnex_new_tabs_v1';
 const NO_GROUP = -1;
