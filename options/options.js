@@ -153,11 +153,12 @@ function usesKeyPanel(provider) {
 const HOST_ACCESS_DENIED = `Chrome did not allow access to ${ANTHROPIC_HOST}, so cleanups run locally and nothing is sent. Save or Test connection asks again.`;
 let selectedCompatibleProvider = 'openai';
 let selectedProvider = DEFAULT_PROVIDER;
-// Engine whose settings are shown; differs from the saved one only while Cloud setup waits for a key.
+// Engine whose settings are shown; differs from the saved one only while a cloud engine waits for a key.
 let panelProvider = DEFAULT_PROVIDER;
 let savedProvider = DEFAULT_PROVIDER;
 let pendingCloudProvider = null;
-let pendingDirectOpenai = false;
+// The draft began with a choice in the list, not with Cloud setup: another choice ends it.
+let pendingDirectChoice = false;
 let savedOllamaBaseUrl = '';
 const catalogRevisions = { gemini: 0, compatible: 0 };
 // The connection revision of the Test connection run in flight (null when none).
@@ -996,37 +997,56 @@ function setupChoiceForSelection(provider) {
   return 'offline';
 }
 
-/** Finish Cloud setup: the engine becomes active once a key for it is saved. */
+/** Finish a draft: the engine becomes active once a key for it is saved. */
 async function activatePendingProvider(provider) {
-  await saveEngineChoice({ provider });
+  await saveEngineChoice({ provider, setupChoice: setupChoiceForSelection(provider) });
   savedProvider = provider;
   pendingCloudProvider = null;
-  pendingDirectOpenai = false;
+  pendingDirectChoice = false;
   renderPendingNote();
   renderOnDeviceSettings();
 }
 
+/**
+ * Whether choosing this engine must wait for a key: a cloud engine that is not
+ * active and has none saved. Saved keys that cannot be read count as none, so
+ * the working engine stays.
+ */
+async function needsKeyFirst(provider) {
+  if (!isCloudProvider(provider) || provider === savedProvider) return false;
+  const keyName = apiKeyStorageKey(provider);
+  try {
+    return !(await chrome.storage.local.get(keyName))[keyName];
+  } catch {
+    return true;
+  }
+}
+
 renderProviderList();
 
-/** Make an engine the chosen one: save it (or start its Cloud draft) and open its settings. */
+/** Make an engine the chosen one: save it (or start a draft that waits for its key) and open its settings. */
 async function selectEngine(provider) {
   if (provider === 'openai' && canStartOpenaiDraft) openaiDraftRequested = true;
   // Choosing Anthropic asks for its host now, on this gesture (D48).
   const access = requestProviderHostAccess(provider);
   access.then(granted => {
-    if (!granted) showToast(HOST_ACCESS_DENIED, 'error');
+    // A draft is not the engine cleanups use, so only an active one is said to run locally.
+    if (!granted) showToast(savedProvider === provider ? HOST_ACCESS_DENIED : `Chrome did not allow access to ${ANTHROPIC_HOST}. Save or Test connection asks again.`, 'error');
     else if (providerHostPermission(provider)) refreshModelCatalog(provider);
   });
-  if (pendingDirectOpenai && provider !== 'openai') {
+  if (pendingDirectChoice && provider !== pendingCloudProvider) {
     pendingCloudProvider = null;
-    pendingDirectOpenai = false;
+    pendingDirectChoice = false;
   }
-  if (!pendingCloudProvider && provider === 'openai' && canStartOpenaiDraft) {
-    pendingCloudProvider = 'openai';
-    pendingDirectOpenai = true;
+  const startsDraft = !pendingCloudProvider && (provider === 'openai' ? canStartOpenaiDraft : await needsKeyFirst(provider));
+  // Another engine was chosen or marked while the saved key was read.
+  if (!Array.from(getProviderRadios()).some(radio => radio.checked && radio.value === provider)) return;
+  if (startsDraft) {
+    pendingCloudProvider = provider;
+    pendingDirectChoice = true;
   }
   if (pendingCloudProvider && isCloudProvider(provider) && provider !== savedProvider) {
-    // Cloud setup is still waiting for a key: show this engine without switching to it.
+    // This engine is still waiting for a key: show it without switching to it.
     // The engine already in use is no draft; choosing it ends the setup below.
     pendingCloudProvider = provider;
     updateProviderPanels(provider);
@@ -1035,6 +1055,7 @@ async function selectEngine(provider) {
     return;
   }
   pendingCloudProvider = null;
+  pendingDirectChoice = false;
   const previousProvider = savedProvider;
   savedProvider = provider;
   renderPendingNote();
@@ -2157,7 +2178,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
         canStartOpenaiDraft = false;
       }
       pendingCloudProvider = null;
-      pendingDirectOpenai = false;
+      pendingDirectChoice = false;
       renderPendingNote();
       const matchingRadio = document.querySelector(`input[name="providerSelect"][value="${newProv}"]`);
       if (matchingRadio && (!matchingRadio.checked || panelProvider !== newProv)) {
@@ -2243,14 +2264,17 @@ async function openEngineSection() {
   activateSettingsTab(document.getElementById('nav-providers'), { resetScroll: false });
   const { provider, setupChoice } = await chrome.storage.sync.get(['provider', 'setupChoice']);
   const current = resolveProvider(provider);
-  if (pendingCloudProvider === 'openai' || (openaiRequested && current !== 'openai') || (setupChoice === 'cloud' && !isCloudProvider(current))) {
-    pendingCloudProvider = 'openai';
-    if (canStartOpenaiDraft) openaiDraftRequested = true;
+  // A draft already on the page stays the one shown, unless the link asks for OpenAI.
+  const draft = openaiRequested && current !== 'openai' ? 'openai'
+    : pendingCloudProvider || (setupChoice === 'cloud' && !isCloudProvider(current) ? 'openai' : null);
+  if (draft) {
+    pendingCloudProvider = draft;
+    if (draft === 'openai' && canStartOpenaiDraft) openaiDraftRequested = true;
     const radios = getProviderRadios();
-    radios.forEach(radio => { radio.checked = radio.value === 'openai'; });
-    updateProviderPanels('openai');
+    radios.forEach(radio => { radio.checked = radio.value === draft; });
+    updateProviderPanels(draft);
     renderPendingNote();
-    showSelectedEngine('openai', { focusDetails: true });
+    showSelectedEngine(draft, { focusDetails: true });
   } else {
     showSelectedEngine(current, { focusDetails: true });
   }
