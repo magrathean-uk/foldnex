@@ -67,6 +67,10 @@ export const PLAN_CLICK_BUDGET_MS = 6000;
 export const UPKEEP_SHARE = 0.1;
 const DIGEST_CHARS = 16;
 export const APPLY_RESERVE_MS = 600;
+// A change refused while the user drags a tab is tried again this often, up to
+// this many times per operation: about two seconds in total.
+const STRIP_RETRY_MS = 80;
+const STRIP_RETRY_LIMIT = 25;
 // Owner decision pending: By site category keeps its 15-30 group contract.
 export const APPLY_CEILING_TO_SITE_MODE = false;
 
@@ -656,6 +660,41 @@ function planUpkeep(base, groupableTabs, locked, { fingerprints, memory, applied
   };
 }
 
+/** Chrome refuses changes to the tab strip while the user drags a tab. */
+function isDragRefusal(err) {
+  return /tabs cannot be (?:edited|queried) right now|user may be dragging a tab/i.test(String(err?.message || ''));
+}
+
+/** For a failed tab read: null for a closed tab; a drag refusal is thrown on, as the tab still exists. */
+function goneUnlessDragged(err) {
+  if (isDragRefusal(err)) throw err;
+  return null;
+}
+
+/**
+ * Makes one operation's tab-group changes, waiting out a tab drag. A change
+ * Chrome refuses because of a drag is tried again every STRIP_RETRY_MS; the
+ * tries are shared by the whole operation, so a long drag delays it by about
+ * two seconds in total, not per group. Any other error, and a drag that
+ * outlasts the tries, is thrown to the caller. `change` is called with true
+ * once anything has waited: the strip may differ from what the caller read, so
+ * it must read its tabs again before changing them.
+ */
+function createStripEditor() {
+  let waits = 0;
+  return async change => {
+    for (;;) {
+      try {
+        return await change(waits > 0);
+      } catch (err) {
+        if (!isDragRefusal(err) || waits >= STRIP_RETRY_LIMIT) throw err;
+        waits++;
+        await new Promise(resolve => setTimeout(resolve, STRIP_RETRY_MS));
+      }
+    }
+  };
+}
+
 /**
  * Upkeep on the strip as it is. When the stored plan's groups are on the
  * strip (matched to live groups by member overlap), only the new tabs that
@@ -666,7 +705,7 @@ function planUpkeep(base, groupableTabs, locked, { fingerprints, memory, applied
  * only when the strip has no tab group at all; the caller then applies the
  * groups as on any click. `reviewIds` are the stored plan's Review Later tabs.
  */
-async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Set(), incognito = false, collapse = false } = {}) {
+async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Set(), incognito = false, collapse = false, edit = createStripEditor() } = {}) {
   const read = async () => getGroupableTabs((await chrome.tabs.query({ windowId })).filter(tab => Boolean(tab.incognito) === incognito));
   const ungrouped = tab => !Number.isInteger(tab.groupId) || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE;
   let live = await read();
@@ -712,8 +751,8 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
   const unplaced = [];
   // Each candidate is read again just before its placement: still in this
   // window and still ungrouped, otherwise the user moved it and it stays.
-  const stillLoose = async ids => (await Promise.all(ids.map(id => chrome.tabs.get(id).catch(() => null))))
-    .filter(tab => tab && tab.windowId === windowId && ungrouped(tab)).map(tab => tab.id);
+  const stillLoose = async (ids, unread = () => null) => (await Promise.all(ids.map(id => chrome.tabs.get(id).catch(unread))))
+    .filter(tab => tab && tab.windowId === windowId && !tab.pinned && ungrouped(tab)).map(tab => tab.id);
   for (const [index, group] of groups.entries()) {
     const candidates = group.tabIds.filter(id => fresh.has(id) && liveById.has(id) && ungrouped(liveById.get(id)));
     if (candidates.length === 0) continue;
@@ -721,19 +760,29 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
     if (ids.length === 0) continue;
     const liveId = liveFor.get(index);
     if (Number.isInteger(liveId)) {
+      let joining = ids;
       try {
-        await chrome.tabs.group({ groupId: liveId, tabIds: ids });
-        if (index === reviewIndex) reviewed += ids.length;
-        else attached += ids.length;
+        await edit(async recheck => {
+          if (recheck) {
+            // The user may have placed a tab, or moved the group to another window, meanwhile.
+            joining = await stillLoose(ids, goneUnlessDragged);
+            if (joining.length === 0) return;
+            const here = await chrome.tabGroups.query({ windowId });
+            if (!here.some(item => item.id === liveId)) throw new Error('The group is no longer in this window');
+          }
+          await chrome.tabs.group({ groupId: liveId, tabIds: joining });
+        });
+        if (index === reviewIndex) reviewed += joining.length;
+        else attached += joining.length;
       } catch (error) {
         console.warn('[Foldnex] Could not add new tabs to a live group:', error?.message);
-        unplaced.push(...ids);
+        unplaced.push(...joining);
       }
     } else if (index === reviewIndex && liveGroups.filter(item => membersOf.get(item.id).size > 0).length < MAX_GROUPS) {
-      const made = await placeGroups([{ ...group, tabIds: ids }], windowId, { incognito, collapse });
+      const made = await placeGroups([{ ...group, tabIds: ids }], windowId, { incognito, collapse, edit, keep: ungrouped });
       created += made.created;
-      if (made.created > 0) reviewed += ids.length;
-      else unplaced.push(...ids);
+      if (made.created > 0) reviewed += made.confirmedTabs;
+      else if (made.failed > 0) unplaced.push(...ids);
     } else {
       // Its plan group is not on the strip, or no slot is free: left ungrouped.
       unplaced.push(...ids);
@@ -1575,11 +1624,14 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   let plannedGroups = null;
   // What Chrome confirmed: counts for the result, the run record and the badge.
   let placement = { attempted: 0, failed: 0, skipped: 0, titleFailed: 0, confirmedTabs: null, ungroupFailed: 0, placedGroups: null };
+  // One editor, so one wait for a tab drag, for everything this click changes.
+  const edit = createStripEditor();
   try {
     // Upkeep works on the strip as it is unless the strip has no group at all.
     const onStrip = upkeep ? await placeUpkeepOnStrip(finalGroups, upkeep.newIds, resolvedWindowId, {
       reviewIds: upkeep.reviewIds,
-      collapse: Boolean(effectiveSettings.collapseGroupsOnCreation)
+      collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
+      edit
     }) : null;
     if (onStrip) {
       groupsCreatedCount = onStrip.created;
@@ -1595,7 +1647,8 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     } else {
       const placed = await placeGroups(finalGroups, resolvedWindowId, {
         incognito: isIncognitoWindow,
-        collapse: Boolean(effectiveSettings.collapseGroupsOnCreation)
+        collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
+        edit
       });
       groupsCreatedCount = placed.created;
       placement = { ...placement, ...placed };
@@ -1607,7 +1660,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     }
     // Tabs reported as ungrouped (no free slot) leave any group they were in;
     // upkeep never takes a tab out of a group.
-    if (unplacedTabIds.length > 0 && !upkeep) placement.ungroupFailed = await ungroupTabs(unplacedTabIds, resolvedWindowId);
+    if (unplacedTabIds.length > 0 && !upkeep) placement.ungroupFailed = await ungroupTabs(unplacedTabIds, resolvedWindowId, edit);
     // A late plan's offer is checked against the membership the local result left.
     if (latePlan) {
       const placed = await chrome.tabs.query({ windowId: resolvedWindowId });
@@ -1778,8 +1831,10 @@ export function changeOutcome({ attempted = 0, confirmed = 0, failed = 0, issues
  * trouble the window is read again, so `created`, `confirmedTabs` and `placed`
  * describe the strip as Chrome holds it, not what was requested.
  * `liveTabs` is a snapshot the caller has just verified; otherwise the window is read here.
+ * `edit` is the operation's createStripEditor(); `keep` is a further check a
+ * tab must pass whenever it is read again before a retry.
  */
-async function placeGroups(finalGroups, windowId, { incognito = false, collapse = false, liveTabs = null } = {}) {
+async function placeGroups(finalGroups, windowId, { incognito = false, collapse = false, liveTabs = null, edit = createStripEditor(), keep = () => true } = {}) {
   // Tab strip ordering & anti-thrashing
   // Re-verify current live tabs to prevent "No tab with id" errors during async gap
   const currentLiveTabs = liveTabs || await chrome.tabs.query({ windowId: windowId });
@@ -1834,42 +1889,47 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
       // Register in shared session state before the title event reaches the
       // background worker's rename listener.
       await markProgrammaticGroupUpdate(groupId, grp.name, { incognito: incognito });
-      await chrome.tabGroups.update(groupId, {
+      await edit(() => chrome.tabGroups.update(groupId, {
         title: grp.name,
         color: assignedColor,
         collapsed: collapse
-      });
+      }));
     };
 
     attempted++;
     let groupId = null;
     let ids = validTabIds;
+    // The new group's ID, or null when a recheck finds no tab left to group.
+    const place = async recheck => {
+      if (recheck) {
+        const survivingIds = [];
+        for (const id of validTabIds) {
+          const t = await chrome.tabs.get(id).catch(goneUnlessDragged);
+          if (t && t.windowId === windowId && !t.pinned && keep(t)) survivingIds.push(id);
+        }
+        ids = survivingIds;
+        if (ids.length === 0) return null;
+      }
+      return chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
+    };
     try {
-      groupId = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
+      groupId = await edit(place);
     } catch (err) {
       // Group names stay out of logs: they can reveal browsing context.
       console.warn('[Foldnex] Retrying a group after a tab state change:', err?.message);
-      const survivingIds = [];
-      for (const id of validTabIds) {
-        try {
-          const t = await chrome.tabs.get(id);
-          if (t && t.windowId === windowId && !t.pinned) survivingIds.push(id);
-        } catch { /* Tab was closed */ }
-      }
-      if (survivingIds.length === 0) {
-        // Every tab vanished or was pinned: nothing was refused.
-        attempted--;
-        skipped++;
-        continue;
-      }
-      ids = survivingIds;
       try {
-        groupId = await chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
+        groupId = await edit(() => place(true));
       } catch (retryErr) {
         groupsFailed++;
         console.error('[Foldnex] A group could not be placed:', retryErr?.message);
         continue;
       }
+    }
+    if (groupId === null) {
+      // Every tab vanished or was pinned: nothing was refused.
+      attempted--;
+      skipped++;
+      continue;
     }
 
     let titled = true;
@@ -1921,15 +1981,18 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
 }
 
 /** Remove these tabs from any group they are in, where they are still in the window. Returns how many are still grouped after a refusal. */
-async function ungroupTabs(tabIds, windowId) {
+async function ungroupTabs(tabIds, windowId, edit = createStripEditor()) {
   const ids = new Set(tabIds);
-  const tabs = await chrome.tabs.query({ windowId });
-  const grouped = tabs
+  const readGrouped = async () => (await chrome.tabs.query({ windowId }))
     .filter(tab => ids.has(tab.id) && Number.isInteger(tab.groupId) && tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
     .map(tab => tab.id);
+  let grouped = await readGrouped();
   if (grouped.length === 0) return 0;
   try {
-    await chrome.tabs.ungroup(grouped);
+    await edit(async recheck => {
+      if (recheck) grouped = await readGrouped();
+      if (grouped.length > 0) await chrome.tabs.ungroup(grouped);
+    });
     return 0;
   } catch (err) {
     console.warn('[Foldnex] Could not ungroup the unplaced tabs:', err);
@@ -1980,16 +2043,32 @@ export async function ungroupAllTabs(windowId) {
       outcome: changeOutcome({ attempted: groupedTabIds.length - skipped, confirmed: ungrouped, failed })
     });
 
+    const edit = createStripEditor();
+    // After a wait, a tab that left this window or its group is not touched.
+    let pending = groupedTabIds;
+    const readPending = async () => {
+      const stillGrouped = new Set((await chrome.tabs.query(queryParams))
+        .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
+        .map(t => t.id));
+      pending = groupedTabIds.filter(id => stillGrouped.has(id));
+    };
+
     // Try batch ungrouping first
     try {
-      await chrome.tabs.ungroup(groupedTabIds);
-      return done(groupedTabIds.length, 0, 0, 0);
+      await edit(async recheck => {
+        if (recheck) await readPending();
+        if (pending.length > 0) await chrome.tabs.ungroup(pending);
+      });
+      return done(pending.length, groupedTabIds.length - pending.length, 0, 0);
     } catch (batchErr) {
       console.warn('[Foldnex] Batch ungroup failed. Retrying per-tab:', batchErr);
       let skipped = 0;
-      for (const tabId of groupedTabIds) {
+      for (const tabId of pending) {
         try {
-          await chrome.tabs.ungroup(tabId);
+          await edit(async recheck => {
+            if (recheck) await readPending();
+            if (pending.includes(tabId)) await chrome.tabs.ungroup(tabId);
+          });
         } catch { /* Counted from the live strip below */ }
       }
       // The strip says what happened: a closed or pinned tab is skipped, a
