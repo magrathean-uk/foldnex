@@ -423,9 +423,9 @@ function closableDuplicates(tabs) {
 const tabsPhrase = n => plural(n, 'tab', 'tabs');
 
 /**
- * The window line: what a click would close and group, and the groups it would
- * take apart. Foldnex cannot tell its own groups from ones made by hand, so it
- * says so. An engine that asks for a plan may instead keep the groups (upkeep,
+ * The window line: what a click would close and group, and the groups it may
+ * rename or take apart. A group that already fits stays. Foldnex cannot tell
+ * its own groups from ones made by hand, so it says so. An engine that asks for a plan may instead keep the groups (upkeep,
  * or a late grouping still waiting).
  */
 function windowLine(facts) {
@@ -436,13 +436,13 @@ function windowLine(facts) {
   const mayKeep = !popupIncognito && usesPlanRequest(loadedSettings || {});
   const made = `${plural(groups, 'group', 'groups')}, ${groups === 1 ? 'even if you made it' : 'including any you made'}.`;
   const sortsAgain = which => (mayKeep
-    ? `A cleanup may sort ${which} again and replace ${made}`
-    : `A cleanup sorts ${which} again and replaces ${made}`);
+    ? `A cleanup may sort ${which} again and rename or replace ${made}`
+    : `A cleanup sorts ${which} again and may rename or replace ${made}`);
   let doing;
   if (closing > 0) {
     doing = `will close ${closing} duplicate ${closing === 1 ? 'tab' : 'tabs'}, `
       + (again
-        ? `then ${mayKeep ? 'may sort' : 'sort'} the other ${groupableAfter} tabs again${loose > 0 ? ` (${loose} not in a group)` : ''} and replace ${made}`
+        ? `then ${mayKeep ? 'may sort' : 'sort'} the other ${groupableAfter} tabs again${loose > 0 ? ` (${loose} not in a group)` : ''} and ${mayKeep ? '' : 'may '}rename or replace ${made}`
         : groupableAfter >= 2
         ? `then group ${groupableAfter}.`
         : `leaving ${groupableAfter === 0 ? 'no groupable tab' : '1 groupable tab'}, so nothing is grouped.`);

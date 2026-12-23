@@ -33,14 +33,21 @@ async function usePrivateState(groupId, options) {
   return true;
 }
 
+/** An event is Foldnex's own when it shows the title, and the colour if one was given, that Foldnex set. */
+function isExpected(expected, group) {
+  return Boolean(expected && Number(expected.expiresAt) > Date.now() && expected.title === group.title
+    && (expected.color === undefined || expected.color === group.color));
+}
+
 export async function markProgrammaticGroupUpdate(groupId, title, options) {
+  const expected = { title, ...(options?.color ? { color: options.color } : {}), expiresAt: Date.now() + EXPECTED_UPDATE_TTL_MS };
   if (await usePrivateState(groupId, options)) {
-    privateExpectedUpdates.set(groupId, { title, expiresAt: Date.now() + EXPECTED_UPDATE_TTL_MS });
+    privateExpectedUpdates.set(groupId, expected);
     privateBaselines.set(groupId, title);
     return;
   }
   await chrome.storage.session.set({
-    [expectedKey(groupId)]: { title, expiresAt: Date.now() + EXPECTED_UPDATE_TTL_MS },
+    [expectedKey(groupId)]: expected,
     [baselineKey(groupId)]: title
   });
 }
@@ -49,16 +56,13 @@ export async function consumeProgrammaticGroupUpdate(group, options) {
   if (await usePrivateState(group.id, { incognito: options?.incognito || group.incognito })) {
     const expected = privateExpectedUpdates.get(group.id);
     privateExpectedUpdates.delete(group.id);
-    return Boolean(expected && expected.expiresAt > Date.now() && expected.title === group.title);
+    return isExpected(expected, group);
   }
   const key = expectedKey(group.id);
   const data = await chrome.storage.session.get(key);
   const expected = data[key];
-  const match = Boolean(
-    expected && Number(expected.expiresAt) > Date.now() && expected.title === group.title
-  );
   if (expected) await chrome.storage.session.remove(key);
-  return match;
+  return isExpected(expected, group);
 }
 
 export async function getGroupTitleBaseline(groupId, options) {

@@ -115,9 +115,9 @@ test('a tab that did not close is reported apart from tabs that changed', async 
 test('the window line says what is grouped already and that a cleanup sorts it again', async () => {
   const grouped = (id, groupId) => page(id, `https://example.test/${id}`, { groupId });
   assert.match(line(await openPopup([grouped(1, 5), grouped(2, 5), grouped(3, 6)])),
-    /already grouped, 3 tabs in 2 groups\. A cleanup sorts them again and replaces 2 groups, including any you made\./);
+    /already grouped, 3 tabs in 2 groups\. A cleanup sorts them again and may rename or replace 2 groups, including any you made\./);
   assert.match(line(await openPopup([grouped(1, 5), grouped(2, 5), grouped(3, -1)])),
-    /1 of 3 tabs is not in a group\. A cleanup sorts all 3 again and replaces 1 group, even if you made it\./);
+    /1 of 3 tabs is not in a group\. A cleanup sorts all 3 again and may rename or replace 1 group, even if you made it\./);
   assert.match(line(await openPopup([grouped(1, -1), grouped(2, -1)])), /will group 2 tabs/);
 });
 

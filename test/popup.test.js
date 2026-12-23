@@ -1106,13 +1106,13 @@ test('the decision line says how many existing groups a cleanup would replace', 
     syntheticTab(5, 'chrome://settings/', { groupId: 9 }),
     syntheticTab(6, 'https://example.test/a', { groupId: 10 })
   ];
-  assert.match(await line(windowTabs), /then sort the other 4 tabs again \(1 not in a group\) and replace 2 groups, including any you made\./);
-  assert.match(await line(windowTabs.slice(0, 2)), /already grouped, 2 tabs in 1 group\. A cleanup sorts them again and replaces 1 group, even if you made it\./);
+  assert.match(await line(windowTabs), /then sort the other 4 tabs again \(1 not in a group\) and may rename or replace 2 groups, including any you made\./);
+  assert.match(await line(windowTabs.slice(0, 2)), /already grouped, 2 tabs in 1 group\. A cleanup sorts them again and may rename or replace 1 group, even if you made it\./);
 
   // A plan engine may keep the groups instead; By site category and a private window never do.
-  assert.match(await line(windowTabs, cloud), /then may sort the other 4 tabs again.* and replace 2 groups/);
-  assert.match(await line(windowTabs, { ...cloud, sync: { ...cloud.sync, groupingStrategy: 'site' } }), /then sort the other 4 tabs again.* and replace 2 groups/);
-  assert.match(await line(windowTabs, { ...cloud, incognito: true }), /^Private window.*then sort the other 4 tabs again.* and replace 2 groups/);
+  assert.match(await line(windowTabs, cloud), /then may sort the other 4 tabs again.* and rename or replace 2 groups/);
+  assert.match(await line(windowTabs, { ...cloud, sync: { ...cloud.sync, groupingStrategy: 'site' } }), /then sort the other 4 tabs again.* and may rename or replace 2 groups/);
+  assert.match(await line(windowTabs, { ...cloud, incognito: true }), /^Private window.*then sort the other 4 tabs again.* and may rename or replace 2 groups/);
 
   // Nothing is said when no group exists or nothing would be grouped.
   assert.doesNotMatch(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b', { groupId: -1 })]), /replace/);

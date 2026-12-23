@@ -48,7 +48,7 @@ On twelve synthetic evaluation windows (906 tabs, pairwise F1 over all tabs agai
 
 In By task mode Foldnex's own result uses at most ten groups, counting rule, Socials and Review Later groups. Rule and Socials groups are always kept, so many matching rules can exceed ten, and groups already in the window can remain. When the slots run out, some tabs stay ungrouped. By site category has no ten-group ceiling.
 
-Renaming a tab group in a regular window, including one you created yourself, teaches Foldnex your name for those tabs: it saves the name, colour and fingerprints of the tabs on this computer. Your own names are kept as typed (up to 30 characters in name memory); model names are checked locally.
+Renaming a tab group in a regular window, including one you created yourself, teaches Foldnex your name for those tabs: it saves the name, colour and fingerprints of the tabs on this computer. If you pick another colour for a group you named, Foldnex learns that too; a new colour on a name that Foldnex chose lasts until the next cleanup. Your own names are kept as typed (up to 30 characters in name memory); model names are checked locally.
 
 ## Configure a cloud provider
 
@@ -98,7 +98,7 @@ Clearing rules does not clear credentials, engine preferences, cleanup history o
 
 ## Behaviour, shortcuts and reports
 
-In **Behaviour**, **Run from toolbar** runs cleanup directly when you click Foldnex. Until the setup card is answered, the toolbar still opens the popup. **Auto-collapse new groups** asks Chrome to collapse each group Foldnex creates.
+In **Behaviour**, **Run from toolbar** runs cleanup directly when you click Foldnex. Until the setup card is answered, the toolbar still opens the popup. **Auto-collapse new groups** asks Chrome to collapse each group Foldnex creates. A group that a cleanup keeps stays collapsed or open as you left it.
 
 | Action | Windows/Linux | macOS |
 | --- | --- | --- |

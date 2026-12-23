@@ -5,6 +5,7 @@ import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, tabSetSignat
 import {
   buildLockedGroups, executeTabGrouping, getGroupableTabs, getRunScope, loadGroupingSettings, lockedPartitionKey
 } from '../src/grouper.js';
+import { markProgrammaticGroupUpdate } from '../src/group-state.js';
 import {
   attachNewTab,
   createBackgroundClassifier,
@@ -801,6 +802,11 @@ test('a colour picked after naming a group is learned and survives the next clea
   await listeners.groupUpdated({ ...named, color: 'purple' });
   await listeners.groupUpdated({ ...named, color: 'green' });
   assert.deepEqual(await learned(), [['Weeknight Dinners', 'green']]);
+
+  // Both listeners can run at once: a pick during Foldnex's own update is still the user's.
+  await markProgrammaticGroupUpdate(71, named.title, { color: 'green' });
+  await Promise.all([listeners.groupUpdated({ ...named, color: 'yellow' }), listeners.groupUpdated({ ...named, color: 'green' })]);
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'yellow']]);
 
   // A new browser session knows no colour yet: the remembered one tells a pick from a collapse.
   delete session.foldnex_group_color_baseline_71;
