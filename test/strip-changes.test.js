@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { WindowPlanStore } from '../src/cache-engine.js';
+import { ExactResultCache, LearningCache, WindowPlanStore } from '../src/cache-engine.js';
 import { executeTabGrouping, getPlanOffer, mergeGroupsByName, ungroupAllTabs } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, OPENAI, topicFolders, waitFor } from './plan-harness.js';
@@ -260,6 +260,75 @@ test('a By site category cleanup that Chrome refuses entirely keeps the stored m
     chrome.tabs.group = group;
     await executeTabGrouping(W, { ...OPENAI, groupingStrategy: 'site' });
     assert.equal(await WindowPlanStore.get(W), null);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('groups made by hand out of a plan stay as they are when the window has not changed, also with one name or none', async () => {
+  for (const [W, names] of [[811, ['Later', 'Later']], [812, ['', '']]]) {
+    const tabs = makeTabs(W, W * 100, { count: 20 });
+    const browser = installBrowser(tabs, { liveGroups: true });
+    const provider = installProvider();
+    try {
+      await executeTabGrouping(W, OPENAI);
+      // Most tabs of each plan group, so each new group holds the best match for it.
+      for (const [i, first] of [tabs[0], tabs[2]].entries()) {
+        const members = tabs.filter(tab => tab.groupId === first.groupId).slice(0, 6).map(tab => tab.id);
+        const own = await chrome.tabs.group({ tabIds: members, createProperties: { windowId: W } });
+        if (names[i]) await chrome.tabGroups.update(own, { title: names[i] });
+      }
+      addTab(tabs, W * 100 + 90, 'React hooks reference testing guide');
+      assert.equal((await executeTabGrouping(W, OPENAI)).source, 'plan-upkeep');
+      const show = () => [...browser.groups].map(([id, group]) => `${group.title}:${tabs.filter(tab => tab.groupId === id).length}`).filter(row => !row.endsWith(':0')).sort();
+      const before = show();
+      assert.equal(before.length, 4);
+      assert.equal((await executeTabGrouping(W, OPENAI)).source, 'stored-plan');
+      assert.deepEqual(show(), before);
+    } finally {
+      provider.restore();
+    }
+  }
+});
+
+test('a rule that changes its colour leaves a group the user made for its tabs alone', async () => {
+  const W = 813;
+  const tabs = makeTabs(W, 81300, { count: 20 });
+  const browser = installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  const ruled = tabs.slice(0, 2);
+  const saveRules = async color => {
+    browser.local[LearningCache.STORAGE_KEY] = ruled.map(tab => ({
+      pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category: 'Acme', color, source: 'manual_rule', confidence: 1, userOverride: true
+    }));
+    await ExactResultCache.clear();
+  };
+  try {
+    await LearningCache.ensureSchema();
+    await saveRules('blue');
+    await executeTabGrouping(W, OPENAI);
+    assert.equal(titleOf(browser, ruled[0]), 'Acme');
+    const own = await chrome.tabs.group({ tabIds: [...ruled, tabs[4]].map(tab => tab.id), createProperties: { windowId: W } });
+    await chrome.tabGroups.update(own, { title: 'Mine', color: 'blue' });
+    await saveRules('red');
+    await executeTabGrouping(W, OPENAI);
+    assert.equal(browser.groups.get(own).title, 'Mine');
+    assert.equal(browser.groups.get(own).color, 'blue');
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a social page shown as its source is kept out of the request like the page itself', async () => {
+  const W = 814;
+  const tabs = makeTabs(W, 81400, { count: 8 });
+  tabs[3].url = tabs[3].title = 'view-source:https://www.reddit.com/r/sample/';
+  installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(W, OPENAI);
+    assert.equal(provider.requests.length, 1);
+    assert.doesNotMatch(JSON.stringify(provider.requests[0].rows), /reddit/i);
   } finally {
     provider.restore();
   }

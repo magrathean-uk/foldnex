@@ -802,6 +802,9 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
   // user put in its group is theirs.
   const stored = new Map(placements.map(entry => [entry[0], entry]));
   const stillPlaced = tab => !ungrouped(tab) && stored.get(tab.id)?.[1] === tab.groupId;
+  // Groups Foldnex put a tab in. Any other is the user's, also when it holds
+  // the tabs of a plan group or a rule.
+  const ours = new Set(placements.map(entry => entry[1]));
   const navigated = new Set(live.filter(tab => {
     const [, , address, title] = stored.get(tab.id) || [];
     const page = pages.get(tab.id);
@@ -881,7 +884,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
     .filter(tab => tab && tab.windowId === windowId && !tab.pinned && inPlace(tab)).map(tab => tab.id);
   for (const [index, group] of groups.entries()) {
     const liveId = liveFor.get(index);
-    const update = Number.isInteger(liveId) && isLockedPlanGroup(group) && updates.find(({ to }) => sameName(to[0], group.name));
+    const update = ours.has(liveId) && isLockedPlanGroup(group) && updates.find(({ to }) => sameName(to[0], group.name));
     if (update) {
       // The rule's name or colour changed: its group follows, unless the user
       // has changed that name or colour on the strip.
@@ -932,6 +935,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
         for (const [id, groupId] of result.tabGroups) {
           joined.set(id, groupId);
           liveFor.set(index, groupId);
+          ours.add(groupId);
         }
         if (index === reviewIndex) reviewed += result.confirmedTabs;
       } else if (result.failed > 0) unplaced.push(...ids);
@@ -952,8 +956,10 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
     const shown = titles.get(liveId);
     const plan = planFor.get(liveId);
     const name = String(shown?.title || '').trim();
+    // A name that is not the plan's is the user's, and so is any group they made.
+    const byUser = !ours.has(liveId) || (name && !isLockedPlanGroup(plan || {}) && !sameName(name, plan?.name));
     placed.push(plan
-      ? { ...plan, name: name || plan.name, color: shown?.color || plan.color, tabIds }
+      ? { ...plan, name: name || (ours.has(liveId) ? plan.name : ''), color: shown?.color || plan.color, tabIds, ...(byUser && { nameSource: 'user' }) }
       : { name, color: shown?.color || 'grey', colorExplicit: Boolean(shown?.color), tabIds, kind: 'folder', nameSource: 'user' });
   }
   // What Foldnex placed and the user has not moved since. A navigated tab that

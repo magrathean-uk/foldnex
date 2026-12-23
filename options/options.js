@@ -1014,9 +1014,10 @@ async function activatePendingProvider(provider) {
  */
 async function needsKeyFirst(provider) {
   if (!isCloudProvider(provider) || provider === savedProvider) return false;
-  const keyName = apiKeyStorageKey(provider);
+  const keyNames = [apiKeyStorageKey(provider), ...(provider === 'openai' ? ['openaiOAuthToken'] : [])];
   try {
-    return !(await chrome.storage.local.get(keyName))[keyName];
+    const stored = await chrome.storage.local.get(keyNames);
+    return !keyNames.some(name => stored[name]);
   } catch {
     return true;
   }
@@ -1038,7 +1039,7 @@ async function selectEngine(provider) {
     pendingCloudProvider = null;
     pendingDirectChoice = false;
   }
-  const startsDraft = !pendingCloudProvider && (provider === 'openai' ? canStartOpenaiDraft : await needsKeyFirst(provider));
+  const startsDraft = !pendingCloudProvider && ((provider === 'openai' && canStartOpenaiDraft) || await needsKeyFirst(provider));
   // Another engine was chosen or marked while the saved key was read.
   if (!Array.from(getProviderRadios()).some(radio => radio.checked && radio.value === provider)) return;
   if (startsDraft) {
@@ -2171,16 +2172,20 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   if (areaName === 'sync') {
     if (changes.provider) {
       const newProv = resolveProvider(changes.provider.newValue);
+      // This page's own save coming back leaves a draft that was opened meanwhile.
+      const keepsDraft = newProv === savedProvider && pendingCloudProvider && pendingCloudProvider !== newProv;
       savedProvider = newProv;
       if (newProv === 'openai' && openaiPriorityDraft && !openaiPriorityDraft.touched) {
         prefOpenaiPriority.checked = openaiPriorityDraft.syncedPriority ?? true;
         openaiPriorityDraft = null;
         canStartOpenaiDraft = false;
       }
-      pendingCloudProvider = null;
-      pendingDirectChoice = false;
+      if (!keepsDraft) {
+        pendingCloudProvider = null;
+        pendingDirectChoice = false;
+      }
       renderPendingNote();
-      const matchingRadio = document.querySelector(`input[name="providerSelect"][value="${newProv}"]`);
+      const matchingRadio = !keepsDraft && document.querySelector(`input[name="providerSelect"][value="${newProv}"]`);
       if (matchingRadio && (!matchingRadio.checked || panelProvider !== newProv)) {
         matchingRadio.checked = true;
         updateProviderPanels(newProv);

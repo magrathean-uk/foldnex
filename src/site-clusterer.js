@@ -413,9 +413,9 @@ export function getSiteCategory(rawUrl) {
   return { name: category.name, color: category.color };
 }
 
-/** True for services that must remain in the stable Socials group. */
+/** True for services that must remain in the stable Socials group. A view-source: tab is the page it shows, as for rules. */
 export function isSocialSite(rawUrl) {
-  return resolveSite(rawUrl).name === 'Socials';
+  return resolveSite(String(rawUrl || '').replace(/^view-source:/i, '')).name === 'Socials';
 }
 
 function overflowGroupName(category, serviceName) {

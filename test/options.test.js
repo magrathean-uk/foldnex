@@ -1138,11 +1138,41 @@ test('first OpenAI selection keeps the active engine until credentials are saved
   assert.equal(reopened.sync.provider, 'openai');
 });
 
-test('selecting an already configured OpenAI profile still switches immediately', async () => {
-  const options = await openOptions({ sync: { provider: 'offline', openaiModel: 'existing-model' } });
-  await options.selectProvider('openai');
-  assert.equal(options.sync.provider, 'openai');
-  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+test('selecting an OpenAI profile with a key or token switches immediately; without one the working engine stays', async () => {
+  for (const [storedLocal, active] of [
+    [{ openaiApiKey: 'synthetic-key' }, 'openai'], [{ openaiOAuthToken: 'synthetic-token' }, 'openai'], [{}, 'offline'], [{ openaiApiKey: '' }, 'offline']
+  ]) {
+    const options = await openOptions({ sync: { provider: 'offline', openaiModel: 'existing-model' }, storedLocal });
+    await options.selectProvider('openai');
+    assert.equal(options.sync.provider, active);
+    assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), active === 'openai');
+  }
+});
+
+test('an engine without a key chosen while the previous choice is still being saved keeps its form and the typed key', async () => {
+  let release;
+  const options = await openOptions({
+    sync: { provider: 'groq', setupChoice: 'cloud' },
+    storedLocal: { groqApiKey: 'synthetic-groq-key', deepseekApiKey: 'synthetic-deepseek-key' },
+    syncSetHook: async values => { if (values.provider === 'deepseek') await new Promise(resolve => { release = resolve; }); }
+  });
+  const radios = options.root.querySelectorAll('input[name="providerSelect"]');
+  const pick = provider => {
+    radios.forEach(radio => { radio.checked = radio.value === provider; });
+    return radios.find(radio => radio.value === provider).fire('change');
+  };
+  const first = pick('deepseek');
+  await flush();
+  await flush();
+  await pick('xai');
+  options.byId('compatibleApiKey').value = 'synthetic-typed-key';
+  release();
+  await first;
+  await flush();
+  assert.equal(options.sync.provider, 'deepseek');
+  assert.equal(options.byId('compatibleApiKey').value, 'synthetic-typed-key');
+  assert.match(options.byId('compatibleProviderTitle').textContent, /xAI/);
+  assert.match(options.byId('pendingEngineNote').textContent, /keeps using DeepSeek/);
 });
 
 test('a new OpenAI draft preserves a configured working engine and switching elsewhere stays immediate', async () => {
