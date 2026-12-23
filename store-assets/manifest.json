@@ -12,68 +12,68 @@
     {
       "file": "screenshots/01-popup.png",
       "dimensions": "1280x800",
-      "source": "source-captures/01-popup.png",
+      "source": "not kept: made again by the steps in docs/development/chromewebstore.md",
       "sourceDimensions": "2560x1600",
-      "subject": "Popup before and after a cleanup: 23 groupable tabs and two duplicates, the Clean up and group button, then the real result line and the five groups with their tab counts",
-      "method": "Automated headless capture of the unpacked 2.5.0 extension from the release archive (Chrome for Testing 158.0.8127.36 on Windows 11, fresh profile, light theme, en-GB locale, DevTools Page.captureScreenshot) on 2026-12-03; two captures of popup.html opened as a 400 CSS-pixel tab at device scale 2 (a native popup is capped at 600 px), before and after a real click on Clean up and group, scaled by 0.966 to fit and placed side by side on a plain 2560x1600 canvas with scripts/compose-popup-screenshot.py, which scales a tall popup to fit, then prepared with scripts/prepare-store-screenshots.py. The window held 23 synthetic example tabs and five example rules; Offline smart mode did the work, nothing was stubbed and no provider was called.",
-      "capturedAt": "2026-12-03",
-      "version": "2.5.0"
+      "subject": "Popup before and after a cleanup: 18 tabs and two duplicates, the Clean up and group button, then the real result line and the four groups with their tab counts",
+      "method": "Automated headless capture of the unpacked 2026.12.2 source (Chrome for Testing 159.0.8154.112 on Linux, fresh profile, light theme, en-GB locale, interface font Inter, DevTools Page.captureScreenshot) on 2026-12-23; two captures of the real toolbar popup at device scale 2, before and after a real click on Clean up and group. Chrome limits the popup to 600 pixels in height, so each was taken in parts while scrolling and joined without content edits. Placed side by side with scripts/compose-popup-screenshot.py, then prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize to 1280x800, RGB, no content edits). The window held 18 made-up tabs and no rule was saved: Offline smart mode made and named the groups by itself, nothing was stubbed and no provider was called.",
+      "capturedAt": "2026-12-23",
+      "version": "2026.12.2"
     },
     {
       "file": "screenshots/02-grouping-engines.png",
       "dimensions": "1280x800",
-      "source": "source-captures/02-grouping-engines.png",
-      "sourceDimensions": "2880x1800",
-      "subject": "Engines: Offline smart mode selected, Anthropic Claude, OpenAI and Ollama listed, and what each engine sends",
-      "method": "Automated headless capture of the unpacked 2.5.0 extension from the release archive (Chrome for Testing 158.0.8127.36 on Windows 11, fresh profile, light theme, en-GB locale, DevTools Page.captureScreenshot) on 2026-12-03; options page at 1440x900 CSS pixels, device scale 2, after the cleanup; prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize from 2880x1800 to 1280x800, RGB, no content edits).",
-      "capturedAt": "2026-12-03",
-      "version": "2.5.0"
+      "source": "not kept: made again by the steps in docs/development/chromewebstore.md",
+      "sourceDimensions": "2560x1600",
+      "subject": "Engines: Offline smart mode active, Anthropic Claude, OpenAI and Ollama in the list, and what each engine sends",
+      "method": "Automated headless capture of the unpacked 2026.12.2 source (Chrome for Testing 159.0.8154.112 on Linux, fresh profile, light theme, en-GB locale, interface font Inter, DevTools Page.captureScreenshot) on 2026-12-23; options page at 1280x800 CSS pixels, device scale 2, after the cleanup, with Change engine open; prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize to 1280x800, RGB, no content edits).",
+      "capturedAt": "2026-12-23",
+      "version": "2026.12.2"
     },
     {
       "file": "screenshots/03-provider-settings.png",
       "dimensions": "1280x800",
-      "source": "source-captures/03-provider-settings.png",
+      "source": "not kept: made again by the steps in docs/development/chromewebstore.md",
       "sourceDimensions": "2560x1600",
-      "subject": "Ollama configuration: key, model list, reasoning effort, API base URL and model memory",
-      "method": "Automated headless capture of the unpacked 2.5.0 extension from the release archive (Chrome for Testing 158.0.8127.36 on Windows 11, fresh profile, light theme, en-GB locale, DevTools Page.captureScreenshot) on 2026-12-03; options page at 1280x800 CSS pixels, device scale 2, Ollama selected and scrolled to its configuration; prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize to 1280x800, RGB, no content edits). A loopback stand-in on port 11434 answered the model-list request with three example model names (llama3.2:3b selected); no model ran.",
-      "capturedAt": "2026-12-03",
-      "version": "2.5.0"
+      "subject": "OpenAI form before a key is entered: key, model, Priority processing and bearer token, with Offline smart mode still active",
+      "method": "Automated headless capture of the unpacked 2026.12.2 source (Chrome for Testing 159.0.8154.112 on Linux, fresh profile, light theme, en-GB locale, interface font Inter, DevTools Page.captureScreenshot) on 2026-12-23; options page at 1280x800 CSS pixels, device scale 2, OpenAI selected and nothing saved; prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize to 1280x800, RGB, no content edits). No request was sent.",
+      "capturedAt": "2026-12-23",
+      "version": "2026.12.2"
     },
     {
       "file": "screenshots/04-rules-and-memory.png",
       "dimensions": "1280x800",
-      "source": "source-captures/04-rules-and-memory.png",
-      "sourceDimensions": "2880x1800",
-      "subject": "Rules: add a rule, five example rules, import, export and the separated Clear all rules and memory",
-      "method": "Automated headless capture of the unpacked 2.5.0 extension from the release archive (Chrome for Testing 158.0.8127.36 on Windows 11, fresh profile, light theme, en-GB locale, DevTools Page.captureScreenshot) on 2026-12-03; options page at 1440x900 CSS pixels, device scale 2; prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize from 2880x1800 to 1280x800, RGB, no content edits). The five rules were seeded in local storage as examples.",
-      "capturedAt": "2026-12-03",
-      "version": "2.5.0"
+      "source": "not kept: made again by the steps in docs/development/chromewebstore.md",
+      "sourceDimensions": "2560x1600",
+      "subject": "Rules: add a rule for one site or for everything below it, example rules, import and export",
+      "method": "Automated headless capture of the unpacked 2026.12.2 source (Chrome for Testing 159.0.8154.112 on Linux, fresh profile, light theme, en-GB locale, interface font Inter, DevTools Page.captureScreenshot) on 2026-12-23; options page at 1280x800 CSS pixels, device scale 2; prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize to 1280x800, RGB, no content edits). The six rules were saved as examples after the cleanup in 01.",
+      "capturedAt": "2026-12-23",
+      "version": "2026.12.2"
     },
     {
       "file": "screenshots/05-behaviour.png",
       "dimensions": "1280x800",
-      "source": "source-captures/05-behaviour.png",
+      "source": "not kept: made again by the steps in docs/development/chromewebstore.md",
       "sourceDimensions": "2560x1600",
-      "subject": "Behaviour: grouping strategy, Auto-group, Auto-collapse, Run from toolbar, keyboard shortcuts and the last cleanup",
-      "method": "Automated headless capture of the unpacked 2.5.0 extension from the release archive (Chrome for Testing 158.0.8127.36 on Windows 11, fresh profile, light theme, en-GB locale, DevTools Page.captureScreenshot) on 2026-12-03; options page at 1280x800 CSS pixels, device scale 2, after the cleanup so Last cleanup shows the real run; prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize to 1280x800, RGB, no content edits).",
-      "capturedAt": "2026-12-03",
-      "version": "2.5.0"
+      "subject": "Behaviour: grouping strategy, Auto-group, Auto-collapse, Run from toolbar, private windows and the last cleanup",
+      "method": "Automated headless capture of the unpacked 2026.12.2 source (Chrome for Testing 159.0.8154.112 on Linux, fresh profile, light theme, en-GB locale, interface font Inter, DevTools Page.captureScreenshot) on 2026-12-23; options page at 1280x800 CSS pixels, device scale 2, after the cleanup so Last cleanup shows the real run; prepared with scripts/prepare-store-screenshots.py (proportional Lanczos resize to 1280x800, RGB, no content edits).",
+      "capturedAt": "2026-12-23",
+      "version": "2026.12.2"
     },
     {
       "file": "small-promo-440x280.png",
       "dimensions": "440x280",
       "source": "promo-src/small.html, promo-src/tiles.css and icon-concepts/foldnex-icon-concept-4-tab-tray.png",
-      "method": "HTML template in the 2.3.0 tokens (dark page, accent blue panel, icon, name and one line), rendered headless with scripts/render-promo-tiles.sh (Chrome for Testing 158, device scale 1) and saved as 24-bit RGB without alpha; the script reproduces the file byte for byte on the same machine.",
-      "capturedAt": "2026-11-29"
+      "method": "scripts/render-promo-tiles.sh renders the HTML template headless (Chrome for Testing 159 on Linux, device scale 1, font Inter) and saves 24-bit RGB without alpha.",
+      "capturedAt": "2026-12-23"
     },
     {
       "file": "marquee-promo-1400x560.png",
       "dimensions": "1400x560",
-      "source": "promo-src/marquee.html, promo-src/tiles.css, icon-concepts/foldnex-icon-concept-4-tab-tray.png and promo-src/popup-2.3.png",
-      "method": "promo-src/popup-2.3.png is the right-hand popup of the real 2.3.0 capture (after-cleanup state, stubbed result line), cropped without content edits; that capture is source-captures/01-popup.png as of commit 4c251a5 and has since been replaced, so the crop is now a source file of its own. scripts/render-promo-tiles.sh renders the HTML template headless (Chrome for Testing 158, device scale 1) with the popup scaled to 524 CSS pixels on an accent blue panel beside the icon, name, headline and one supporting line, and saves 24-bit RGB without alpha.",
-      "capturedAt": "2026-11-29"
+      "source": "promo-src/marquee.html, promo-src/tiles.css, icon-concepts/foldnex-icon-concept-4-tab-tray.png and promo-src/popup.png",
+      "method": "promo-src/popup.png is the popup before the cleanup from screenshot 01, without content edits. scripts/render-promo-tiles.sh renders the HTML template headless (Chrome for Testing 159 on Linux, device scale 1, font Inter) with the popup scaled to 524 CSS pixels on an accent blue panel beside the icon, name, headline and one supporting line, and saves 24-bit RGB without alpha.",
+      "capturedAt": "2026-12-23"
     }
   ],
-  "notes": "The five screenshots show the 2.5.0 Magra design, captured headless from the unpacked 2.5.0 release archive on 3 December 2026 in the light theme. 01 composes two real popup captures before and after a real cleanup, with nothing stubbed. 03 uses a loopback model-list stand-in with no inference; 04 shows seeded example rules. Source captures are retained in source-captures; upload only the derived 1280x800 screenshots. The two promotional tiles were regenerated in the 2.3.0 look on 29 November 2026 from the HTML templates in promo-src with scripts/render-promo-tiles.sh; the marquee still shows the 2.3.0 popup. The store icon retains its original provenance. No provider credentials appear in the captures. For later sets: commit store pictures once per store submission, after the pictures were reviewed, and only the finished 1280x800 files. Keep new source captures outside Git, attached to the GitHub release, and record their name and SHA-256 in this file. The captures already in source-captures stay until a copy exists elsewhere.",
-  "screenshotsUpdatedAt": "2026-12-03"
+  "notes": "The five screenshots and both promotional tiles show 2026.12.2, captured headless from the unpacked source on 23 December 2026 in the light theme, with made-up tabs. 01 shows a real cleanup in Offline smart mode without any saved rule. The rules in 04 are examples. The store icon retains its original provenance. No provider credentials appear in the pictures. Upload only the derived 1280x800 screenshots. For later sets: commit store pictures once per store submission, after the pictures were reviewed, and only the finished 1280x800 files. Keep new source captures outside Git. The source captures of 2.5.0 left the tree with these pictures; commit a954978 holds them.",
+  "screenshotsUpdatedAt": "2026-12-23"
 }

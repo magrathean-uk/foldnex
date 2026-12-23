@@ -81,7 +81,8 @@ p { margin: 0; }
 .register-toggle:disabled .chev { visibility: hidden; }
 .register-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .register-toggle .row-k span { font-variant-numeric: tabular-nums; }
-.register-list { margin: 0; padding: 0; list-style: none; max-height: 176px; overflow-y: auto; overscroll-behavior: contain; border-top: .5px solid var(--hairline); }
+/* Four rows with the lines around them; a fifth scrolls. */
+.register-list { margin: 0; padding: 0; list-style: none; max-height: 178px; overflow-y: auto; overscroll-behavior: contain; border-top: .5px solid var(--hairline); }
 .register-row { display: flex; align-items: center; gap: var(--space-3); min-height: var(--target); padding: var(--space-2) var(--space-4); }
 .register-row + .register-row { border-top: .5px solid var(--hairline); }
 .gmark { width: 8px; height: 8px; flex: none; background: var(--group-grey); }

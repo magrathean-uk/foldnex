@@ -1,6 +1,6 @@
 # Chrome Web Store submission
 
-This file contains proposed store metadata, privacy answers, permission justifications, reviewer instructions, and packaging steps. Check them against the package being submitted. The existing [Chrome Web Store item](https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB) shows the published version; read it there, because no file in this repository records it. The text below describes source version 2026.12.1 with the changes under "Unreleased" in the [changelog](../../CHANGELOG.md), and belongs to the version that will hold them. Versions follow the calendar scheme (`YYYY.MM.N`) from 2026.12.0 onward. Use the existing item ID.
+This file contains proposed store metadata, privacy answers, permission justifications, reviewer instructions, and packaging steps. Check them against the package being submitted. The existing [Chrome Web Store item](https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB) shows the published version; read it there, because no file in this repository records it. The text below describes source version 2026.12.2, which has not been submitted. Versions follow the calendar scheme (`YYYY.MM.N`) from 2026.12.0 onward. Use the existing item ID.
 
 The Foldnex owner submits the verified archive from the existing item's dashboard, or through the API procedure below when that is authorised. Listing copy and artwork stay as published unless the candidate needs a factual correction.
 
@@ -52,13 +52,13 @@ The popup and settings page include a user-initiated Donate link to `https://mag
 
 1. `01-popup.png`: the popup before and after a cleanup
 2. `02-grouping-engines.png`: the engine chooser and what each engine sends
-3. `03-provider-settings.png`: the Ollama form with its model list
-4. `04-rules-and-memory.png`: Rules with five example rules
-5. `05-behaviour.png`: Behaviour, the shortcuts and the last cleanup
+3. `03-provider-settings.png`: the OpenAI form before a key is entered
+4. `04-rules-and-memory.png`: Rules with example rules
+5. `05-behaviour.png`: Behaviour, private windows and the last cleanup
 
-They show version 2.5.0, captured on 3 December 2026 in the light theme. The cleanup in them is real; the model list in 03 comes from a stand-in on the same computer and the rules in 04 are examples. `store-assets/manifest.json` records the version, date and origin of every picture. The pages have changed since, so take new pictures before the next submission.
+They show version 2026.12.2, captured on 23 December 2026 in the light theme with made-up tabs. The groups in 01 come from Offline smart mode alone, with no rule saved; the rules in 04 are examples. `store-assets/manifest.json` records the version, date and origin of every picture. Take new pictures when a page changes before the submission.
 
-The icon is `store-assets/store-icon-128.png`. The two promotional tiles, `small-promo-440x280.png` and `marquee-promo-1400x560.png`, are optional and date from 29 November 2026; the marquee still shows the popup of 2.3.0. See [Google's store-image guidance](https://developer.chrome.com/docs/webstore/images) for current requirements.
+The icon is `store-assets/store-icon-128.png`. The two promotional tiles, `small-promo-440x280.png` and `marquee-promo-1400x560.png`, are optional and date from the same day; the marquee shows the popup before a cleanup. See [Google's store-image guidance](https://developer.chrome.com/docs/webstore/images) for current requirements.
 
 To make new pictures, capture the unpacked version that will be submitted, in a fresh profile with invented tabs. Keep the captures outside the repository and run the helpers, which need Pillow:
 
@@ -67,9 +67,9 @@ python3 scripts/compose-popup-screenshot.py POPUP_READY.png POPUP_RESULT.png CAP
 python3 scripts/prepare-store-screenshots.py CAPTURES/*.png
 ```
 
-The five numbered captures sort into the recorded order. The first script scales a tall popup down to fit the canvas. `scripts/render-promo-tiles.sh` renders both tiles from `store-assets/promo-src/`; the popup in the marquee is `popup-2.3.png`, a source file of its own.
+The five numbered captures sort into the recorded order. The first script scales a tall popup down to fit the canvas. `scripts/render-promo-tiles.sh` renders both tiles from `store-assets/promo-src/`; the popup in the marquee is `popup.png`, a source file of its own.
 
-Commit store pictures once per store submission, after they were reviewed, and only the finished 1280 × 800 files. Attach new source captures to the GitHub release and put their name and SHA-256 into `store-assets/manifest.json`. Apply screenshot and listing changes through the Developer Dashboard.
+Commit store pictures once per store submission, after they were reviewed, and only the finished 1280 × 800 files. Keep the source captures outside Git and record in `store-assets/manifest.json` how the pictures were made. Apply screenshot and listing changes through the Developer Dashboard.
 
 ## Single purpose
 

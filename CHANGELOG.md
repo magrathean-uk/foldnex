@@ -2,9 +2,9 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
-## Unreleased
+## 2026.12.2
 
-Corrections from the December 2026 review. No permission is added. Access to the engines' addresses is no longer part of the installation: Chrome asks when you choose an engine, and access you already gave stays.
+Prepared on 23 December 2026 with the corrections from the December 2026 review. No permission is added. Access to the engines' addresses is no longer part of the installation: Chrome asks when you choose an engine, and access you already gave stays.
 
 ### Closing duplicates
 

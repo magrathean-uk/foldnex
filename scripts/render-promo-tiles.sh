@@ -5,8 +5,8 @@
 #
 # Steps: take a headless Chrome screenshot of each template at device scale 1, then
 # save both tiles as 24-bit RGB PNGs and check their sizes. Needs Python 3 with Pillow.
-# promo-src/popup-2.3.png is the source of the popup in the marquee. This script only
-# reads it: the capture it was cut from has since been replaced.
+# promo-src/popup.png is the source of the popup in the marquee. This script only
+# reads it. Replace it together with the screenshots.
 set -euo pipefail
 
 : "${CHROME:?set CHROME to a Chrome or Chrome for Testing binary}"
