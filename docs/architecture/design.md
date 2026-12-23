@@ -4,7 +4,7 @@ Foldnex uses the Magra v1 product interface with a ruled worksheet, square struc
 
 ## Tokens and platform choices
 
-`tokens.css` holds the values shared by both surfaces. It maps the Magra worksheet, frame, text, rule, hairline, accent, status and neutral focus roles from `design/magra/tokens.json`. The stylesheets consume those roles and their compatibility aliases. Both use the system font and bundled Material Symbols font. Both pages draw the brand mark and the filled action's hover and disabled states from `tokens.css`; the accent is the green worksheet accent (`#038008` light, `#5bd88a` dark). Rules display Chrome's named tab-group colours.
+`tokens.css` holds the values shared by both surfaces. It maps the Magra worksheet, frame, text, rule, hairline, accent, status and neutral focus roles. The Magra token source is kept outside this repository, so this document and `tokens.css` are the only description of the look here. The stylesheets consume those roles and their compatibility aliases. Both use the system font and bundled Material Symbols font. Both pages draw the brand mark and the filled action's hover and disabled states from `tokens.css`; the accent is the green worksheet accent (`#038008` light, `#5bd88a` dark). Rules display Chrome's named tab-group colours.
 
 Chrome's OS colour preference selects the light or dark palette on both surfaces. This is the extension-specific exception to Magra's stored light-default theme. Native selects, inputs and permission prompts retain browser behaviour. Forced-colours rules preserve switch and choice visibility; the existing page sheets reduce motion when requested.
 

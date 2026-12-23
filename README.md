@@ -59,7 +59,7 @@ More are in [store-assets/screenshots/](store-assets/screenshots/).
 
 ## Security
 
-Do not publish vulnerability details in a public issue. [SECURITY.md](.github/SECURITY.md) explains how to request private reporting instructions.
+Do not open a public issue, discussion or pull request for a suspected vulnerability. [SECURITY.md](.github/SECURITY.md) explains how to report one privately.
 
 ## Licence
 

@@ -6,7 +6,7 @@ Read [Licensing](../docs/legal/licensing.md) and the existing [Terms](../docs/le
 
 ## Development
 
-Foldnex is plain JavaScript, HTML, and CSS with a Manifest V3 service worker. There is no compilation step and no package dependency installation is needed for the current scripts. Use Node.js with the built-in test runner and npm for the commands below.
+Foldnex is plain JavaScript, HTML, and CSS with a Manifest V3 service worker. There is no compilation step and no package dependency installation is needed for the current scripts. Use Node.js 22 or newer with npm for the commands below: on an older version some tests fail because `Promise.withResolvers` is missing. `.nvmrc` names the version the automated checks use.
 
 Load the directory containing `manifest.json` through **Load unpacked** at `chrome://extensions`. After a source edit, reload the extension and reopen its popup or options page.
 
@@ -14,11 +14,11 @@ From the repository root:
 
 ```sh
 npm test
-for file in background.js popup.js options/options.js src/*.js; do
-  node --check "$file"
-done
-git diff --check
+npm run check
+git diff --check --merge-base origin/main
 ```
+
+`npm run check` is the syntax check and stops at the first file with an error. The last command finds whitespace errors and conflict markers in everything since your branch left `main`, committed or not, except new files that are not yet added to Git. A GitHub workflow runs the same three checks on every pull request and on every push to `main`.
 
 `npm test` maps to `node --test`. Tests in `test/` cover URL identity, site grouping, the one-request plan prompt and its validation, provider request controls, click timing, the local engine and embedding table, the exact cache, group-name memory, session plans and late-plan offers, local Auto-group, fallback behaviour, and incognito persistence using fixtures and mocked browser APIs. They do not establish that a live provider or Chrome feature works on a particular device.
 
@@ -36,13 +36,13 @@ Keep changes focused. Preserve unrelated work, user data, legal text, and asset 
 
 ## Packaging
 
-The release script requires Node.js, Bash, `zip`, `unzip`, and `shasum`:
+The release script requires Git, Node.js, Bash, `unzip`, and `shasum`:
 
 ```sh
 npm run package:store
 ```
 
-It writes `dist/foldnex-<manifest-version>.zip` and its `.sha256` file, replacing outputs with the same version. It packages an explicit runtime file list, including `LICENSE` and the bundled third-party licences, and tests ZIP integrity. Inspect the archive's contents and manifest version; a separate SHA check is not required for the release workflow. It does not submit the extension or prove browser acceptance. See [Chrome Web Store preparation](../docs/development/chromewebstore.md) for listing disclosures, browser checks and the service-account API v2 submission path. A pending review is separate from approval or publication.
+It packages the committed files, never the working folder, and stops when there are uncommitted changes or when the present commit is not the tag named after the manifest version. It writes `dist/foldnex-<manifest-version>.zip` and its `.sha256` file, replacing outputs with the same version. The commit stands in the `.sha256` file and in the archive's comment (`unzip -z`). To try an archive before the tag exists, run `npm run package:store -- --trial`: it takes the present commit and adds `-trial-<short commit>` to the file name. The script packages an explicit runtime file list, including `LICENSE` and the bundled third-party licences, and tests ZIP integrity. Inspect the archive's contents and manifest version; a separate SHA check is not required for the release workflow. It does not submit the extension or prove browser acceptance. See [Chrome Web Store preparation](../docs/development/chromewebstore.md) for listing disclosures, browser checks and the service-account API v2 submission path. A pending review is separate from approval or publication.
 
 ## Reports and proposals
 

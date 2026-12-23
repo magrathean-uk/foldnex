@@ -1,13 +1,47 @@
 #!/usr/bin/env bash
+# Build the Chrome Web Store archive from the commit that carries the version's tag.
+#
+#   scripts/package-store.sh           refuses uncommitted changes and an untagged commit
+#   scripts/package-store.sh --trial   takes the present commit and puts it in the file name
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${PROJECT_DIR}"
 
-VERSION="$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync('manifest.json', 'utf8')).version)")"
+usage="Usage: scripts/package-store.sh [--trial]"
+TRIAL=false
+case "$#:${1-}" in
+  0:) ;;
+  1:--trial) TRIAL=true ;;
+  *) echo "${usage}" >&2; exit 2 ;;
+esac
+
+# Everything below reads the commit, never the folder, so the archive can be traced to it.
+COMMIT="$(git rev-parse --verify 'HEAD^{commit}')"
+VERSION="$(node -p 'JSON.parse(process.argv[1]).version' "$(git show "${COMMIT}:manifest.json")")"
+NAME="foldnex-${VERSION}"
+CHANGES="$(git status --porcelain)"
+
+if [[ "${TRIAL}" == true ]]; then
+  NAME="${NAME}-trial-$(git rev-parse --short "${COMMIT}")"
+  if [[ -n "${CHANGES}" ]]; then
+    echo "Warning: changes that are not committed are not in this archive." >&2
+  fi
+else
+  if [[ -n "${CHANGES}" ]]; then
+    echo "The folder holds changes that are not committed. Commit them, or build a trial with --trial." >&2
+    exit 1
+  fi
+  TAGGED="$(git rev-parse --verify --quiet "refs/tags/${VERSION}^{commit}" || true)"
+  if [[ "${TAGGED}" != "${COMMIT}" ]]; then
+    echo "This commit is not the tag ${VERSION}. Check out the tag, or build a trial with --trial." >&2
+    exit 1
+  fi
+fi
+
 OUTPUT_DIR="dist"
-ARCHIVE="${OUTPUT_DIR}/foldnex-${VERSION}.zip"
+ARCHIVE="${OUTPUT_DIR}/${NAME}.zip"
 CHECKSUM="${ARCHIVE}.sha256"
 
 FILES=(
@@ -51,7 +85,7 @@ FILES=(
 )
 
 for file in "${FILES[@]}"; do
-  if [[ ! -f "${file}" ]]; then
+  if ! git cat-file -e "${COMMIT}:${file}" 2>/dev/null; then
     echo "Missing required package file: ${file}" >&2
     exit 1
   fi
@@ -59,9 +93,14 @@ done
 
 mkdir -p "${OUTPUT_DIR}"
 rm -f "${ARCHIVE}" "${CHECKSUM}"
-zip -X -q "${ARCHIVE}" "${FILES[@]}"
+# Git gives every file the time of the commit and stores the commit as the archive's
+# comment. A zip holds local times, so a fixed time zone keeps the bytes the same.
+TZ=UTC git archive --format=zip --output="${ARCHIVE}" "${COMMIT}" "${FILES[@]}"
 unzip -tq "${ARCHIVE}"
-shasum -a 256 "${ARCHIVE}" > "${CHECKSUM}"
+{
+  echo "# commit ${COMMIT}"
+  shasum -a 256 "${ARCHIVE}"
+} > "${CHECKSUM}"
 
-echo "Created ${ARCHIVE}"
+echo "Created ${ARCHIVE} from commit ${COMMIT}"
 echo "Created ${CHECKSUM}"

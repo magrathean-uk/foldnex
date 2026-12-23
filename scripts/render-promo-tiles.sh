@@ -3,10 +3,10 @@
 #
 #   CHROME=/path/to/chrome scripts/render-promo-tiles.sh
 #
-# Steps: crop the right-hand 2.3.0 popup from store-assets/source-captures/01-popup.png
-# into promo-src/popup-2.3.png (rounded corners made transparent), take a headless
-# Chrome screenshot of each template at device scale 1, then save both tiles as
-# 24-bit RGB PNGs and check their sizes. Needs Python 3 with Pillow.
+# Steps: take a headless Chrome screenshot of each template at device scale 1, then
+# save both tiles as 24-bit RGB PNGs and check their sizes. Needs Python 3 with Pillow.
+# promo-src/popup-2.3.png is the source of the popup in the marquee. This script only
+# reads it: the capture it was cut from has since been replaced.
 set -euo pipefail
 
 : "${CHROME:?set CHROME to a Chrome or Chrome for Testing binary}"
@@ -15,20 +15,6 @@ SRC="$ROOT/store-assets/promo-src"
 OUT="$ROOT/store-assets"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/foldnex-tiles.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
-
-python3 - "$ROOT/store-assets/source-captures/01-popup.png" "$SRC/popup-2.3.png" <<'PY'
-import sys
-from PIL import Image, ImageDraw
-# Right-hand popup inside the 2560x1600 compose canvas, including its hairline frame.
-BOX = (1360, 84, 2160, 1516)
-RADIUS = 28
-src, dst = sys.argv[1:]
-popup = Image.open(src).convert("RGB").crop(BOX)
-mask = Image.new("L", popup.size, 0)
-ImageDraw.Draw(mask).rounded_rectangle((0, 0, popup.width - 1, popup.height - 1), RADIUS, fill=255)
-popup.putalpha(mask)
-popup.save(dst, optimize=True)
-PY
 
 render() { # template width height output
   "$CHROME" --headless=new --disable-gpu --hide-scrollbars --no-first-run \

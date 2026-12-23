@@ -28,4 +28,4 @@ List the steps and a small synthetic set of tabs. Identify whether you used the 
 
 Did the problem also occur with By site category or Offline smart mode? Include a fallback class if available.
 
-Do not post API keys, tokens, private titles or URLs, private group names, exported private rules, real tab exports, or provider response bodies. Use [Security](https://github.com/magrathean-uk/foldnex/blob/main/.github/SECURITY.md) for sensitive findings.
+Do not post API keys, tokens, private titles or URLs, private group names, exported private rules, real tab exports, or provider response bodies. Never post vulnerability details here: follow the [security policy](https://github.com/magrathean-uk/foldnex/security/policy).

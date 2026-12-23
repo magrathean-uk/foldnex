@@ -27,13 +27,13 @@ The runtime is plain JavaScript modules, HTML and CSS. There is no dependency to
 
 ## Commands
 
-Run these from the repository root.
+Run these from the repository root with Node 22 or newer.
 
 ```sh
 node --test test/duplicate-safety.test.js   # one file: choose the one closest to the change
 node --test                                 # every test
-(for file in background.js popup.js options/options.js src/*.js; do node --check "$file" || exit 1; done)
-git diff --check origin/main                # whitespace and conflict markers, committed work included
+npm run check                               # syntax of every script that ships
+git diff --check --merge-base origin/main   # whitespace and conflict markers, committed work included
 ```
 
 To run the extension, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the repository root. Reload it there after an edit. Use a disposable profile with sample tabs, because a cleanup closes tabs and nothing reopens them.
@@ -88,6 +88,6 @@ Submitted, approved and published are three different states. Say which one was 
 ## Done means
 
 - The behaviour asked for works, and a test fails without the change where a test can show it.
-- The closest test file passes, then `node --test`, the syntax check and `git diff --check origin/main`.
+- The closest test file passes, then `node --test`, `npm run check` and `git diff --check --merge-base origin/main`.
 - The documents that state the changed fact are updated.
 - The hand-over says which checks ran, and what was not checked in Chrome or against a live provider.
