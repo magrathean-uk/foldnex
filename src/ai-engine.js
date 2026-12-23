@@ -126,17 +126,37 @@ export function providerSettingKey(provider, suffix) {
   return `${prefix}${suffix[0].toUpperCase()}${suffix.slice(1)}`;
 }
 
+/** Where the server that the saved Ollama token belongs to is stored, beside the token on this computer. */
+export const OLLAMA_TOKEN_SERVER_KEY = 'ollamaTokenServer';
+
+/** The server an Ollama address leads to, as an origin; an empty address is the default one. */
+export function ollamaServer(address) {
+  try {
+    return new URL(String(address || '').trim() || PROVIDER_CATALOG.ollama.baseUrl).origin;
+  } catch {
+    return '';
+  }
+}
+
+/** The server the saved Ollama token belongs to. Without a note of it, that is the server of the address beside the token. */
+export function ollamaTokenServer(settings) {
+  return settings?.[OLLAMA_TOKEN_SERVER_KEY] ?? ollamaServer(settings?.[providerSettingKey('ollama', 'baseUrl')]);
+}
+
 /**
  * What is saved for an engine, with its defaults. `apiKey` is OpenAI's bearer
  * token where no key is saved, and `baseUrl` is the saved text for Ollama:
- * resolveProviderEndpoint decides whether it may be used.
+ * resolveProviderEndpoint decides whether it may be used. The address follows
+ * Chrome Sync and the Ollama token does not, so the token is given out only
+ * for the server it was saved for.
  */
 export function engineSettings(settings, provider = resolveProvider(settings?.provider)) {
   const config = PROVIDER_CATALOG[provider];
   const saved = suffix => settings?.[providerSettingKey(provider, suffix)];
+  const elsewhere = provider === 'ollama' && ollamaTokenServer(settings) !== ollamaServer(saved('baseUrl'));
   return {
     model: saved('model') || config.defaultModel || '',
-    apiKey: saved('apiKey') || (provider === 'openai' && settings?.openaiOAuthToken) || '',
+    apiKey: (!elsewhere && saved('apiKey')) || (provider === 'openai' && settings?.openaiOAuthToken) || '',
     effort: saved('reasoningEffort'),
     baseUrl: (provider === 'ollama' && String(saved('baseUrl') || '').trim()) || config.baseUrl || ''
   };

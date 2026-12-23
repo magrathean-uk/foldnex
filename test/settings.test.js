@@ -322,3 +322,19 @@ test('an engine chosen elsewhere before the OpenAI address is retired is kept, w
   assert.equal((await loading).provider, 'groq');
   assert.deepEqual(state.sync, { provider: 'groq' });
 });
+
+test('an Ollama token saved without its server belongs to the address saved then, and stays with it', async t => {
+  const { state, writes, module } = await settingsHarness(t, {
+    sync: { provider: 'ollama', ollamaBaseUrl: 'http://127.0.0.1:8080/v1' }, local: { ollamaApiKey: 'synthetic-token' }
+  });
+  await module.loadSettings();
+  assert.equal(state.local.ollamaTokenServer, 'http://127.0.0.1:8080');
+  const before = writes.length;
+  state.sync.ollamaBaseUrl = 'http://localhost:9999/v1';
+  assert.equal((await module.loadSettings()).ollamaTokenServer, 'http://127.0.0.1:8080');
+  assert.deepEqual(writes.slice(before).map(write => write.type), ['access'], 'it is noted once');
+
+  await module.saveProviderSecrets({ ollamaApiKey: 'synthetic-new-token', ollamaTokenServer: 'http://localhost:9999' });
+  assert.deepEqual(writes.filter(write => write.type === 'set').at(-1).values,
+    { ollamaApiKey: 'synthetic-new-token', ollamaTokenServer: 'http://localhost:9999' }, 'one write holds both');
+});

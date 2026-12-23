@@ -9,6 +9,7 @@ import {
   DEFAULT_PROVIDER,
   PROVIDER_CATALOG,
   LEGACY_PROVIDERS,
+  OLLAMA_TOKEN_SERVER_KEY,
   classifyProviderFailure,
   planReasoningEffort,
   isOpenAIResponsesOnlyModel,
@@ -18,6 +19,8 @@ import {
   publishAnthropicCatalogProfiles,
   providerHost,
   hasProviderHostAccess,
+  ollamaServer,
+  ollamaTokenServer,
   requestProviderHostAccess,
   listProviderModels,
   planWindowWithCloud,
@@ -181,6 +184,7 @@ const SETTINGS_UNREAD = 'Saved settings could not be read, so this form stays cl
 let savingPriority = null;
 const MODEL_UNLOAD_VALUES = ['immediately', '2m', '5m', '15m', '60m', 'never'];
 const OLLAMA_BASE_URL_KEY = providerSettingKey('ollama', 'baseUrl');
+const OLLAMA_TOKEN_KEY = providerSettingKey('ollama', 'apiKey');
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 /**
@@ -734,29 +738,22 @@ function formEndpoint(provider) {
   return provider === 'ollama' ? ollamaBaseUrl.value.trim() || config.baseUrl : config.baseUrl;
 }
 
-/** The server an Ollama address leads to; an empty address is the default one. */
-function addressHost(address) {
-  try {
-    return new URL(address || PROVIDER_CATALOG.ollama.baseUrl).host;
-  } catch {
-    return '';
-  }
+/** Whether a token is saved, but for another server than the one the address in the form leads to. */
+function tokenIsElsewhere() {
+  return Boolean(storedFields[OLLAMA_TOKEN_KEY]) && storedFields[OLLAMA_TOKEN_SERVER_KEY] !== ollamaServer(ollamaBaseUrl.value);
 }
 
-// Set while the saved token is out of the form because the address leads to another server.
-let ollamaTokenTakenOut = false;
+/** What is saved for a field of the shown form. An Ollama token is saved for one server only. */
+function storedValue(key) {
+  return key === OLLAMA_TOKEN_KEY && tokenIsElsewhere() ? '' : storedFields[key];
+}
 
-/** A saved token belongs to the server it was saved for, so it is never sent to another one. */
+/** Show the saved token only beside an address of its own server; a token that the person typed stays. Tells whether the field changed. */
 function keepTokenWithItsServer() {
-  const token = storedFields.ollamaApiKey;
-  const moved = Boolean(token) && addressHost(ollamaBaseUrl.value.trim()) !== addressHost(storedFields[OLLAMA_BASE_URL_KEY]);
-  if (moved && compatibleApiKey.value.trim() === token) {
-    compatibleApiKey.value = '';
-    ollamaTokenTakenOut = true;
-  } else if (!moved && ollamaTokenTakenOut) {
-    if (token && !compatibleApiKey.value) compatibleApiKey.value = token;
-    ollamaTokenTakenOut = false;
-  }
+  const token = storedValue(OLLAMA_TOKEN_KEY);
+  if (fieldEdits.has(OLLAMA_TOKEN_KEY) || compatibleApiKey.value === token) return false;
+  compatibleApiKey.value = token;
+  return true;
 }
 
 /** Beside the Ollama form: an address that cannot be used, or a token that was taken out with it. */
@@ -766,8 +763,8 @@ function renderEndpointNote(provider) {
     if (!ollamaAddressAccepted(ollamaBaseUrl.value)) {
       note = fieldEdits.has(OLLAMA_BASE_URL_KEY) ? OLLAMA_ADDRESS_REFUSED
         : `The saved address is not used, so cleanup runs locally with Offline smart mode. ${OLLAMA_ADDRESS_REFUSED}`;
-    } else if (ollamaTokenTakenOut) {
-      note = `The saved token is for ${addressHost(storedFields[OLLAMA_BASE_URL_KEY])}, so it is not sent to this address. Save removes it.`;
+    } else if (tokenIsElsewhere()) {
+      note = `The saved token is for ${storedFields[OLLAMA_TOKEN_SERVER_KEY]}, so it is not sent to this address. Save removes it.`;
     }
   }
   compatibleBaseUrlNote.textContent = note;
@@ -852,7 +849,7 @@ function noteEdits(provider) {
   if (!formLoaded(provider)) return;
   for (const [key, input] of Object.entries(formFields(provider))) {
     const value = input.value.trim();
-    if (withDefault(provider, key, value) === withDefault(provider, key, storedFields[key])) fieldEdits.delete(key);
+    if (withDefault(provider, key, value) === withDefault(provider, key, storedValue(key))) fieldEdits.delete(key);
     else fieldEdits.set(key, { value, base: fieldEdits.get(key)?.base ?? storedFields[key] });
   }
 }
@@ -875,6 +872,10 @@ function fillForm(provider, settings) {
     storedFields[key] = (Object.hasOwn(reportedFields, key) ? reportedFields[key] : settings[key]) || '';
     input.value = fieldEdits.get(key)?.value ?? withDefault(provider, key, storedFields[key]);
   }
+  if (provider === 'ollama') {
+    storedFields[OLLAMA_TOKEN_SERVER_KEY] = reportedFields[OLLAMA_TOKEN_SERVER_KEY] ?? ollamaTokenServer(settings);
+    keepTokenWithItsServer();
+  }
 }
 
 /** The form's values as Save stores them, and the ones among them that storage does not hold yet. */
@@ -883,7 +884,8 @@ function formValues(provider) {
   const changed = {};
   for (const [key, input] of Object.entries(formFields(provider))) {
     values[key] = withDefault(provider, key, input.value.trim());
-    if (values[key] !== storedFields[key]) changed[key] = values[key];
+    // A saved token of another server is replaced too, also by the same text or by none.
+    if (values[key] !== storedFields[key] || values[key] !== storedValue(key)) changed[key] = values[key];
   }
   return { values, changed };
 }
@@ -909,23 +911,29 @@ function followStoredFields(changes, areaName) {
   for (const provider of Object.keys(PROVIDER_CATALOG)) {
     if (!sendsPlanRequest(provider)) continue;
     const fields = formFields(provider);
-    const reported = Object.keys(fields).filter(key => changes[key]
+    const reported = [...Object.keys(fields), ...(provider === 'ollama' ? [OLLAMA_TOKEN_SERVER_KEY] : [])].filter(key => changes[key]
       && areaName === ([providerSettingKey(provider, 'model'), OLLAMA_BASE_URL_KEY].includes(key) ? 'sync' : 'local'));
     for (const key of reported) reportedFields[key] = changes[key].newValue;
     const changed = reported.filter(key => Object.hasOwn(storedFields, key)
       && (changes[key].newValue || '') !== storedFields[key]);
     if (!changed.length) continue;
     noteEdits(provider);
+    // A token that is typed but not saved is for the address beside it, so that address stays with it.
+    if (changed.includes(OLLAMA_BASE_URL_KEY) && fieldEdits.get(OLLAMA_TOKEN_KEY)?.value && !fieldEdits.has(OLLAMA_BASE_URL_KEY)) {
+      const base = storedFields[OLLAMA_BASE_URL_KEY];
+      fieldEdits.set(OLLAMA_BASE_URL_KEY, { value: withDefault(provider, OLLAMA_BASE_URL_KEY, base), base });
+    }
     const followed = [];
     for (const key of changed) {
       storedFields[key] = changes[key].newValue || '';
       const edit = fieldEdits.get(key);
       if (edit && writingFields[key] === storedFields[key]) edit.base = storedFields[key];
       const shown = withDefault(provider, key, storedFields[key]);
-      if (edit || !formLoaded(provider) || withDefault(provider, key, fields[key].value.trim()) === shown) continue;
+      if (edit || !fields[key] || !formLoaded(provider) || withDefault(provider, key, fields[key].value.trim()) === shown) continue;
       fields[key].value = shown;
       followed.push(key);
     }
+    if (provider === 'ollama' && formLoaded(provider) && keepTokenWithItsServer()) followed.push(OLLAMA_TOKEN_KEY);
     noteEdits(provider);
     if (!formLoaded(provider)) continue;
     if (followed.includes(providerSettingKey(provider, 'model'))) {
@@ -933,7 +941,7 @@ function followStoredFields(changes, areaName) {
       renderReasoning(provider, fields[providerSettingKey(provider, 'model')].value);
     }
     if (followed.some(key => key !== providerSettingKey(provider, 'model'))) invalidateModelCatalog(provider);
-    if (followed.includes(OLLAMA_BASE_URL_KEY)) renderEndpointNote(provider);
+    if (provider === 'ollama') renderEndpointNote(provider);
     if (followed.length) setOutcome(compatibleTestStatus, '');
     // While a Save runs, its own result follows.
     if (!compatibleSaving) renderUnsaved(provider);
@@ -1143,7 +1151,8 @@ compatibleModelOptions.addEventListener('change', () => {
   renderReasoning(selectedCompatibleProvider, compatibleModel.value.trim());
 });
 
-// Before the listener below asks for the models, so a token never goes to another server.
+// Before the listeners below note the edit and ask for the models, so a token never goes to another server.
+ollamaBaseUrl.addEventListener('input', keepTokenWithItsServer);
 ollamaBaseUrl.addEventListener('change', ollamaAddressEdited);
 btnDefaultOllamaAddress.addEventListener('click', () => {
   ollamaBaseUrl.value = PROVIDER_CATALOG.ollama.baseUrl;
@@ -1731,7 +1740,12 @@ function readDraft(provider) {
     return refuse('Enter an OpenAI API key or bearer token, then save.');
   }
   const pick = secret => Object.fromEntries(Object.entries(changed).filter(([name]) => credentials.includes(name) === secret));
-  return { provider, model, values, changed, hasAuth, secrets: pick(true), preferences: pick(false) };
+  const secrets = pick(true);
+  const preferences = pick(false);
+  if (Object.hasOwn(secrets, OLLAMA_TOKEN_KEY)) {
+    changed[OLLAMA_TOKEN_SERVER_KEY] = secrets[OLLAMA_TOKEN_SERVER_KEY] = ollamaServer(values[OLLAMA_BASE_URL_KEY]);
+  }
+  return { provider, model, values, changed, hasAuth, secrets, preferences };
 }
 
 /** Store a draft. It throws when a part could not be stored, and the form then keeps its text. */
@@ -1768,10 +1782,7 @@ async function saveDraft({ provider, model, values, changed, hasAuth, secrets, p
   if (provider === 'ollama') {
     savedOllamaBaseUrl = values[baseUrlName];
     renderOnDeviceSettings();
-    if (selectedCompatibleProvider === provider) {
-      ollamaTokenTakenOut = false;
-      renderEndpointNote(provider);
-    }
+    if (selectedCompatibleProvider === provider) renderEndpointNote(provider);
   }
   if (priorityDraft && openaiPriorityDraft === priorityDraft) {
     openaiPriorityDraft = null;
@@ -1876,12 +1887,13 @@ btnTestCompatible.addEventListener('click', async () => {
       }
       return;
     }
-    const base = formEndpoint(provider);
+    // Chrome's question can stay open while the form changes; the key was read for the address before it.
+    if (!isCurrent()) return;
     await runConnectionTest({
       provider,
       [providerSettingKey(provider, 'apiKey')]: keyOrToken,
       [providerSettingKey(provider, 'model')]: selectedModel,
-      [providerSettingKey(provider, 'baseUrl')]: base,
+      [providerSettingKey(provider, 'baseUrl')]: context.baseUrl,
       ...(provider === 'openai' ? { openaiPriority: priority } : {})
     });
     if (!isCurrent()) return;
@@ -2610,7 +2622,8 @@ prefCollapseGroups.addEventListener('change', async (e) => {
 
 /**
  * The engine cleanups use here may have changed: in Sync, or with a choice on
- * this computer. `saved` marks a newly saved engine, which also ends a draft.
+ * this computer. `saved` marks a newly saved engine, which also ends a draft;
+ * a new strategy or address does not, although it can change the engine in use.
  */
 function followEngine({ saved = false } = {}) {
   const engine = settingsHere(asChosen()).provider;
@@ -2619,7 +2632,7 @@ function followEngine({ saved = false } = {}) {
     return;
   }
   // This page's own save coming back leaves a draft that was opened meanwhile.
-  const keepsDraft = engine === savedProvider && pendingCloudProvider && pendingCloudProvider !== engine;
+  const keepsDraft = (!saved || engine === savedProvider) && pendingCloudProvider && pendingCloudProvider !== engine;
   savedProvider = engine;
   engineKnown = true;
   if (engine === 'openai' && openaiPriorityDraft && !openaiPriorityDraft.touched) {

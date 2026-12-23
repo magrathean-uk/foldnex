@@ -1,4 +1,7 @@
-import { ANTHROPIC_PROFILE_KEY, DEFAULT_PROVIDER, PROVIDER_CATALOG, registerAnthropicModelProfile, resolveProvider, sendsTabData } from './ai-engine.js';
+import {
+  ANTHROPIC_PROFILE_KEY, DEFAULT_PROVIDER, OLLAMA_TOKEN_SERVER_KEY, ollamaServer, PROVIDER_CATALOG,
+  registerAnthropicModelProfile, resolveProvider, sendsTabData
+} from './ai-engine.js';
 
 /** Shared settings reads, engine-choice writes, atomic legacy credential migration and the moves off Gemini Nano, the label pipeline and an own OpenAI address. */
 export const PROVIDER_SECRET_KEYS = Object.freeze([
@@ -111,6 +114,10 @@ async function retireOpenaiAddress(preferences) {
 // without one, where the saved settings count as chosen here.
 export const ENGINE_HERE_KEY = 'foldnex_engine_here_v1';
 
+// Set for the browser session by a new installation, so that a record that could
+// not be written is still written as the one of a new installation later.
+const FRESH_INSTALL_KEY = 'foldnex_fresh_install_v1';
+
 const strategyOf = value => (value === 'site' ? 'site' : 'task');
 
 /** The saved engine when it would send tab data and was not chosen on this computer, otherwise null. */
@@ -149,10 +156,17 @@ async function afterChoice(task) {
  */
 export function startEngineRecord({ fresh = false } = {}) {
   return withSecretLock(async () => {
+    if (fresh) await chrome.storage.session?.set({ [FRESH_INSTALL_KEY]: true }).catch(() => {});
     if (Object.hasOwn(await chrome.storage.local.get(ENGINE_HERE_KEY), ENGINE_HERE_KEY)) return;
     const saved = fresh ? {} : await chrome.storage.sync.get(['provider', 'groupingStrategy']);
     await writeEngineHere(saved.provider, saved.groupingStrategy);
   });
+}
+
+/** Write the record of a new installation if that failed before. Where it exists, nothing changes. */
+export async function retryEngineRecord() {
+  const session = await chrome.storage.session?.get(FRESH_INSTALL_KEY);
+  if (session?.[FRESH_INSTALL_KEY]) await startEngineRecord({ fresh: true });
 }
 
 /** The person wants the engine chosen on another computer here too. */
@@ -179,7 +193,7 @@ export function loadSettings() {
   return withSecretLock(async () => {
     await trustLocalStorage();
     const [preferences, local] = await Promise.all([
-      chrome.storage.sync.get(), chrome.storage.local.get([...PROVIDER_SECRET_KEYS, ...RETIRED_LOCAL_KEYS, ANTHROPIC_PROFILE_KEY, ENGINE_HERE_KEY])
+      chrome.storage.sync.get(), chrome.storage.local.get([...PROVIDER_SECRET_KEYS, OLLAMA_TOKEN_SERVER_KEY, ...RETIRED_LOCAL_KEYS, ANTHROPIC_PROFILE_KEY, ENGINE_HERE_KEY])
     ]);
     const localRetired = RETIRED_LOCAL_KEYS.filter(key => Object.hasOwn(local, key));
     for (const key of localRetired) delete local[key];
@@ -192,6 +206,10 @@ export function loadSettings() {
       if (!Object.hasOwn(local, key) && typeof preferences[key] === 'string') {
         migrated[key] = preferences[key];
       }
+    }
+    // A token saved before its server was noted belongs to the address saved now.
+    if ((migrated.ollamaApiKey || local.ollamaApiKey) && !Object.hasOwn(local, OLLAMA_TOKEN_SERVER_KEY)) {
+      migrated[OLLAMA_TOKEN_SERVER_KEY] = ollamaServer(preferences.ollamaBaseUrl);
     }
     if (Object.keys(migrated).length) {
       await chrome.storage.local.set(migrated);
@@ -245,9 +263,10 @@ export function saveGroupingStrategy(groupingStrategy) {
   });
 }
 
+/** Save credentials on this computer. An Ollama token comes with its server, so one write holds both. */
 export function saveProviderSecrets(values) {
   const secrets = Object.fromEntries(Object.entries(values || {})
-    .filter(([key, value]) => secretKeys.has(key) && typeof value === 'string'));
+    .filter(([key, value]) => (secretKeys.has(key) || key === OLLAMA_TOKEN_SERVER_KEY) && typeof value === 'string'));
   return withSecretLock(async () => {
     if (!Object.keys(secrets).length) return;
     await trustLocalStorage();

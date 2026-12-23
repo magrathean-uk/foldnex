@@ -11,7 +11,7 @@ import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
 import { classifyFailure, createOperationTracker } from './src/operation-state.js';
 import { createToolbar, DEFAULT_IDLE_TITLE } from './src/toolbar.js';
 import { createBackgroundClassifier } from './src/background-classifier.js';
-import { ENGINE_HERE_KEY, loadSettings, saveEngineChoice, startEngineRecord } from './src/settings.js';
+import { ENGINE_HERE_KEY, loadSettings, retryEngineRecord, saveEngineChoice, startEngineRecord } from './src/settings.js';
 import {
   consumeProgrammaticGroupUpdate,
   getGroupTitleBaseline,
@@ -26,6 +26,11 @@ import {
 // API keys live in storage.local and should only be readable by trusted
 // extension pages and the service worker, never by a future content script.
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+
+// A new installation whose record of the engine could not be written tries again.
+retryEngineRecord().catch(err => {
+  console.warn('[Foldnex] Could not note the engine used on this computer:', err?.message);
+});
 
 // Transient runtime locks & timers
 
@@ -687,12 +692,15 @@ async function scrubRunNames() {
 // Initialize on install or startup
 chrome.runtime.onInstalled.addListener(async (details) => {
   // Under the settings lock: a choice saved meanwhile is never overwritten.
+  // The steps after it do not depend on it, so a failure must not skip them.
   await saveEngineChoice({
     provider: 'offline',
     groupingStrategy: 'task',
     oneClickIconMode: false,
     collapseGroupsOnCreation: false
-  }, { ifUnset: true });
+  }, { ifUnset: true }).catch(err => {
+    console.warn('[Foldnex] Could not save the first settings:', err?.message);
+  });
   // An update moves a saved Gemini Nano engine to Offline smart mode and
   // removes the retired label cache now, before any surface opens (both
   // live in loadSettings).
@@ -700,7 +708,9 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     console.warn('[Foldnex] Could not migrate saved settings:', err?.message);
   });
   // After those moves, so that the engine they leave is the one noted.
-  await startEngineRecord({ fresh: details?.reason === 'install' }).catch(err => {
+  // Without a record a synced engine would count as chosen here: try twice.
+  const noteEngine = () => startEngineRecord({ fresh: details?.reason === 'install' });
+  await noteEngine().catch(noteEngine).catch(err => {
     console.warn('[Foldnex] Could not note the engine used on this computer:', err?.message);
   });
   await LearningCache.ensureSchema();

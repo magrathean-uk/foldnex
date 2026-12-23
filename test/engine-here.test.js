@@ -6,7 +6,7 @@ import test from 'node:test';
 import { executeTabGrouping } from '../src/grouper.js';
 import {
   confirmEngineHere, ENGINE_HERE_KEY, engineToConfirm, loadSettings, OPENAI_ADDRESS_NOTICE_KEY,
-  saveEngineChoice, saveGroupingStrategy, settingsHere, startEngineRecord
+  saveEngineChoice, saveGroupingStrategy, saveProviderSecrets, settingsHere, startEngineRecord
 } from '../src/settings.js';
 import { installBrowser, installProvider, makeArea, makeTabs, sleep, waitFor } from './plan-harness.js';
 
@@ -106,6 +106,59 @@ test('an update keeps the saved engine in use; a new install beside synced setti
     await startEngineRecord();
     assert.equal(engineToConfirm(await loadSettings()), expected, reason);
   }
+});
+
+test('a new install whose first storage calls fail still has a synced engine confirmed', async () => {
+  const synced = { provider: 'openai', setupChoice: 'cloud', groupingStrategy: 'task' };
+  {
+    const { local } = installBrowser([]);
+    await chrome.storage.sync.set(synced);
+    const listeners = installWorkerEvents();
+    await import('../background.js?engine-here-no-read');
+    const get = chrome.storage.sync.get;
+    chrome.storage.sync.get = async () => { chrome.storage.sync.get = get; throw new Error('synthetic read failure'); };
+    await listeners.installed({ reason: 'install' });
+    assert.ok(local[ENGINE_HERE_KEY]);
+    assert.equal(engineToConfirm(await loadSettings()), 'openai');
+  }
+  {
+    const { local } = installBrowser([]);
+    await chrome.storage.sync.set(synced);
+    const listeners = installWorkerEvents();
+    await import('../background.js?engine-here-no-write');
+    const set = chrome.storage.local.set;
+    chrome.storage.local.set = async values => {
+      if (ENGINE_HERE_KEY in values) throw new Error('synthetic write failure');
+      return set(values);
+    };
+    await listeners.installed({ reason: 'install' });
+    assert.equal(local[ENGINE_HERE_KEY], undefined);
+    chrome.storage.local.set = set;
+    // Chrome starts the worker again for the next event.
+    await import('../background.js?engine-here-next-start');
+    assert.ok(await waitFor(() => local[ENGINE_HERE_KEY]));
+    assert.equal(engineToConfirm(await loadSettings()), 'openai');
+  }
+});
+
+test('an Ollama address from another computer does not get the token saved on this one', async () => {
+  installBrowser([...makeTabs(964, 96400), ...makeTabs(965, 96500)]);
+  await saveEngineChoice({ provider: 'ollama', setupChoice: 'offline', ollamaBaseUrl: 'http://localhost:11434/v1' });
+  await saveProviderSecrets({ ollamaApiKey: 'synthetic-token' });
+  const sent = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    sent.push([new URL(url).origin, options.headers.Authorization]);
+    return { ok: false, status: 500, json: async () => ({}) };
+  };
+  try {
+    await executeTabGrouping(964);
+    await chrome.storage.sync.set({ ollamaBaseUrl: 'http://localhost:9999/v1' });
+    await executeTabGrouping(965);
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.deepEqual(sent, [['http://localhost:11434', 'Bearer synthetic-token'], ['http://localhost:9999', undefined]]);
 });
 
 test('Settings clears the finished results that the worker keeps', async () => {

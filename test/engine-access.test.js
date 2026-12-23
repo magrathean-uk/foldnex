@@ -9,6 +9,7 @@ import {
   engineSettings,
   hasProviderHostAccess,
   listProviderModels,
+  OLLAMA_TOKEN_SERVER_KEY,
   planWindowWithCloud,
   PROVIDER_CATALOG,
   providerHostPermission,
@@ -54,6 +55,20 @@ test('the setting names of every engine are the names the key store protects', (
   assert.equal(engineSettings({}, 'groq').model, PROVIDER_CATALOG.groq.defaultModel);
   assert.equal(engineSettings({ openaiOAuthToken: 'synthetic-token' }, 'openai').apiKey, 'synthetic-token');
   assert.equal(engineSettings({ groqBaseUrl: 'https://other.example.com/v1' }, 'groq').baseUrl, PROVIDER_CATALOG.groq.baseUrl);
+});
+
+test('an Ollama token is given out only for the server it was saved for', () => {
+  const tokenAt = (ollamaBaseUrl, server) => engineSettings({
+    provider: 'ollama', ollamaApiKey: 'synthetic-token', ollamaBaseUrl, ...(server === undefined ? {} : { [OLLAMA_TOKEN_SERVER_KEY]: server })
+  }).apiKey;
+  const server = 'http://localhost:11434';
+  for (const address of ['', undefined, 'http://localhost:11434', 'http://localhost:11434/other/v1']) {
+    assert.equal(tokenAt(address, server), 'synthetic-token', address);
+  }
+  for (const address of ['http://localhost:9999/v1', 'https://localhost:11434/v1', 'http://127.0.0.1:11434/v1', 'not an address']) {
+    assert.equal(tokenAt(address, server), '', address);
+  }
+  assert.equal(tokenAt('http://localhost:9999/v1'), 'synthetic-token', 'without a note it belongs to the address beside it');
 });
 
 test('which engines are asked for a plan, and whose requests leave this computer', () => {

@@ -535,7 +535,7 @@ test('the Ollama address is checked and completed before Save, and a token never
 
   asked.length = 0;
   await edit('http://127.0.0.1:8080');
-  assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved token is for localhost:11434/);
+  assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved token is for http:\/\/localhost:11434,/);
   assert.equal(options.catalogRequests.at(-1).apiKey, '');
   await save();
   assert.equal(options.sync.ollamaBaseUrl, 'http://127.0.0.1:8080/v1');
@@ -552,6 +552,117 @@ test('the Ollama address is checked and completed before Save, and a token never
 
   await options.selectProvider('groq');
   assert.equal(options.byId('ollamaAddressSection').classList.contains('hidden'), true, 'no other engine has an address to edit');
+});
+
+const OLLAMA_ALLOWED = { request: () => Promise.resolve(true), async contains() { return true; } };
+/** Settings with an Ollama at port 11434 and its token, and the actions that the token tests share. */
+async function openOllama({ token = 'synthetic-token', address = 'http://localhost:11434/v1', ...rest } = {}) {
+  const options = await openOptions({
+    sync: { provider: 'ollama', ollamaBaseUrl: address }, storedLocal: { ollamaApiKey: token }, permissions: OLLAMA_ALLOWED, ...rest
+  });
+  const edit = async (id, value) => {
+    const field = options.byId(id);
+    field.value = value;
+    await field.fire('input');
+    await field.fire('change');
+  };
+  const listed = () => { const { baseUrl, apiKey } = options.catalogRequests.at(-1); return [baseUrl, apiKey]; };
+  return { options, edit, listed, save: () => options.byId('btnSaveCompatible').fire('click') };
+}
+
+test('a saved Ollama token leaves the form when Sync brings the address of another server, and returns with its own', async () => {
+  const { options, listed } = await openOllama();
+  const refresh = () => options.byId('btnRefreshCompatibleModels').fire('click');
+  await options.updateSync({ ollamaBaseUrl: 'http://localhost:9999/v1' });
+  await refresh();
+  assert.deepEqual(listed(), ['http://localhost:9999/v1', '']);
+  assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved token is for http:\/\/localhost:11434,/);
+  await options.updateSync({ ollamaBaseUrl: 'http://localhost:11434/v1' });
+  await refresh();
+  assert.deepEqual(listed(), ['http://localhost:11434/v1', 'synthetic-token']);
+  assert.equal(options.byId('compatibleBaseUrlNote').textContent, '');
+});
+
+test('the same host with another scheme is another server for the Ollama token', async () => {
+  const { options, edit, listed, save } = await openOllama({ address: 'http://localhost/v1' });
+  await edit('ollamaBaseUrl', 'https://localhost/v1');
+  assert.deepEqual(listed(), ['https://localhost/v1', '']);
+  await save();
+  assert.equal(options.local.ollamaApiKey, '');
+});
+
+test('a token typed for a new Ollama address is saved for that server, also when it is the same text', async () => {
+  const { options, edit, save } = await openOllama();
+  await edit('ollamaBaseUrl', 'http://127.0.0.1:11434/v1');
+  assert.equal(options.byId('compatibleApiKey').value, '');
+  await edit('compatibleApiKey', 'synthetic-token');
+  await save();
+  assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved.');
+  assert.deepEqual([options.sync.ollamaBaseUrl, options.local.ollamaApiKey, options.local.ollamaTokenServer],
+    ['http://127.0.0.1:11434/v1', 'synthetic-token', 'http://127.0.0.1:11434']);
+});
+
+test('a new token is not used for the old Ollama address when the new address could not be saved', async () => {
+  let refuse = false;
+  const { options, edit, save } = await openOllama({ syncSetHook: () => { if (refuse) throw new Error('synthetic refusal'); } });
+  await edit('ollamaBaseUrl', 'http://127.0.0.1:8080/v1');
+  await edit('compatibleApiKey', 'synthetic-new-token');
+  refuse = true;
+  await save();
+  assert.equal(options.byId('compatibleSaveStatus').textContent, 'Could not save. Try again.');
+  assert.equal(options.sync.ollamaBaseUrl, 'http://localhost:11434/v1');
+  assert.equal(ai.engineSettings({ ...options.sync, ...options.local }).apiKey, '');
+  refuse = false;
+  await save();
+  assert.equal(ai.engineSettings({ ...options.sync, ...options.local }).apiKey, 'synthetic-new-token');
+});
+
+test('a connection test stops when the Ollama address changes while Chrome asks for access', async () => {
+  let answer;
+  const permissions = { ...OLLAMA_ALLOWED, request: () => new Promise(resolve => { answer = resolve; }) };
+  const { options } = await openOllama({ permissions });
+  const testing = options.byId('btnTestCompatible').fire('click');
+  await flush();
+  await options.updateSync({ ollamaBaseUrl: 'http://127.0.0.1:9999/v1' });
+  answer(true);
+  await testing;
+  assert.equal(options.requests.length, 0);
+  assert.equal(options.byId('btnTestCompatible').disabled, false);
+});
+
+test('an Ollama token saved in another window does not enter a form with the address of another server', async () => {
+  const { options, edit, listed } = await openOllama({ token: '' });
+  await edit('ollamaBaseUrl', 'http://127.0.0.1:8080/v1');
+  await options.updateLocal({ ollamaApiKey: 'synthetic-token' });
+  await options.byId('btnRefreshCompatibleModels').fire('click');
+  assert.deepEqual(listed(), ['http://127.0.0.1:8080/v1', '']);
+});
+
+test('a typed Ollama token keeps the address it was typed for when Sync brings another', async () => {
+  const { options, edit, listed } = await openOllama();
+  await edit('compatibleApiKey', 'synthetic-new-token');
+  await options.updateSync({ ollamaBaseUrl: 'http://localhost:9999/v1' });
+  await options.byId('btnRefreshCompatibleModels').fire('click');
+  assert.deepEqual(listed(), ['http://localhost:11434/v1', 'synthetic-new-token']);
+  assert.match(options.byId('compatibleSaveStatus').textContent, /changed elsewhere meanwhile/);
+});
+
+test('a strategy chosen in the popup leaves an engine draft open in Settings', async () => {
+  const options = await openOptions({
+    sync: { provider: 'openai', groupingStrategy: 'site' }, permissions: OLLAMA_ALLOWED,
+    storedLocal: { openaiApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'site' } }
+  });
+  await options.selectProvider('groq');
+  options.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await options.byId('compatibleApiKey').fire('input');
+  // The setting and the record of this computer arrive one after the other.
+  await options.updateSync({ groupingStrategy: 'task' });
+  await options.updateLocal({ [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'task' } });
+  assert.match(options.byId('pendingEngineNote').textContent, /^Draft, not saved: Groq\. Foldnex keeps using OpenAI /);
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), false);
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.local.groqApiKey, 'synthetic-groq-key');
+  assert.equal(options.sync.provider, 'groq');
 });
 
 test('full catalog selects show every model independently of the configured text and keep custom models', async () => {
