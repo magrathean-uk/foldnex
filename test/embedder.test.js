@@ -122,14 +122,39 @@ test('urlWords keeps host and path words and drops noise', () => {
   assert.equal(urlWords('not a url'), '');
 });
 
+test('urlWords reads percent codes as letters and keeps only words the table can read', async () => {
+  const { urlWords: prototypeWords } = await import('../eval/lib.mjs');
+  for (const [url, expected] of [
+    ['https://www.example.org/dir/M%C3%BCnchen/Pore%C4%8D,+Kroatien', 'example dir münchen poreč kroatien'],
+    // Written as a letter and a separate accent.
+    ['https://www.example.org/Mu%CC%88nchen', 'example münchen'],
+    ['https://www.example.org/%D0%B1%D0%BE%D1%80%D1%89/recipe', 'example recipe'],
+    ['https://www.example.org/walnut%20lamp', 'example walnut lamp'],
+    // Not UTF-8: the segment stays as it is.
+    ['https://www.example.org/caf%E9/menu', 'example caf e9 menu']
+  ]) {
+    assert.equal(urlWords(url), expected, url);
+    assert.equal(prototypeWords(url), expected, `evaluation: ${url}`);
+  }
+});
+
 test('loadTable returns null when the read fails or the file is damaged, and retries later', async () => {
   resetTableCache();
-  assert.equal(await loadTable({ read: async () => { throw new Error('offline'); } }), null);
-  assert.equal(await loadTable({ read: async () => new ArrayBuffer(100) }), null);
-  assert.equal(await loadTable(), null, 'outside the extension there is no chrome.runtime to read from');
-  const loaded = await loadTable({ read: async () => arrayBuffer() });
-  assert.equal(loaded.rows, table.rows);
-  resetTableCache();
+  const warnings = [];
+  const { warn } = console;
+  console.warn = (...args) => warnings.push(args.join(' '));
+  try {
+    assert.equal(await loadTable({ read: async () => new ArrayBuffer(100) }), null);
+    assert.equal(await loadTable({ read: async () => { throw new Error('offline'); } }), null);
+    assert.equal(await loadTable(), null, 'outside the extension there is no chrome.runtime to read from');
+    const loaded = await loadTable({ read: async () => arrayBuffer() });
+    assert.equal(loaded.rows, table.rows);
+  } finally {
+    console.warn = warn;
+    resetTableCache();
+  }
+  assert.equal(warnings.length, 1, 'the failure is logged once');
+  assert.match(warnings[0], /word table: Embedding table: wrong magic/);
 });
 
 test('concurrent loadTable calls share one read, and the table is cached afterwards', async () => {

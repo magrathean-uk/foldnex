@@ -5,10 +5,11 @@ import test from 'node:test';
 import { MAX_GROUPS } from '../src/ai-engine.js';
 import { embedWindow, parseTable, TABLE_PATH, urlWords } from '../src/embedder.js';
 import { LOCAL_SETTINGS, attachTabs, clusterTabs, planLocally } from '../src/local-engine.js';
-import { REVIEW_GROUP_NAME, validateGroupName } from '../src/planner.js';
+import { REVIEW_GROUP_NAME, titleTokens, validateGroupName } from '../src/planner.js';
+import { siteKeyForUrl } from '../src/site-clusterer.js';
 import { loadWindows, sparseMatrix } from '../eval/lib.mjs';
 import { cut, dendrogram } from '../eval/local-cluster.mjs';
-import { applyGroups } from '../eval/scoring.mjs';
+import { applyGroups, pairF1 } from '../eval/scoring.mjs';
 
 const windows = await loadWindows();
 
@@ -31,16 +32,77 @@ const membership = groups => groups.map(group => [...group.tabIds].sort((a, b) =
 // clusterTabs
 // ---------------------------------------------------------------------------
 
-test('clusterTabs matches the measured prototype on every fixture window (title words only)', () => {
+/** The mean similarity of a cluster's pairs, and its title words and sites as one sorted key. */
+function standing(cluster, tabs, S) {
+  let sum = 0;
+  for (const i of cluster) for (const j of cluster) if (i < j) sum += S[i * tabs.length + j];
+  const pairs = cluster.length * (cluster.length - 1) / 2;
+  const words = cluster.flatMap(i => [...titleTokens(tabs[i]), siteKeyForUrl(tabs[i].url)]);
+  return { cohesion: Math.round(sum / pairs * 1e6), tieKey: [...new Set(words)].sort().join(' ') };
+}
+
+// Both sides take their words from titleTokens, so this pins the clustering and
+// the group limit, not the title-word rules: the scores below pin those.
+test('clusterTabs clusters every fixture window as the reference linkage does on the same title words', () => {
   assert.equal(Object.keys(windows).length, 12);
   for (const [name, tabs] of Object.entries(windows)) {
-    const clusters = cut(dendrogram(sparseMatrix(tabs), tabs.length), tabs.length, 0.02);
+    const S = sparseMatrix(tabs);
+    const clusters = cut(dendrogram(S, tabs.length), tabs.length, 0.02);
     const prototype = applyGroups(clusters.filter(cluster => cluster.length >= 2)
-      .map((cluster, index) => ({ name: `c${index}`, ids: cluster.map(i => tabs[i].id) })), tabs);
+      .map((cluster, index) => ({ name: `c${index}`, ids: cluster.map(i => tabs[i].id), ...standing(cluster, tabs, S) })), tabs);
     const result = clusterTabs(tabs);
     assert.deepEqual(result.groups.map(group => group.tabIds), prototype.groups.map(group => group.ids), name);
     assert.deepEqual([...result.unassigned].sort((a, b) => a - b), [...prototype.unassigned].sort((a, b) => a - b), name);
   }
+});
+
+/** Vectors from the packaged table, made as the product makes them. */
+function tableVectors(table, tabs) {
+  const rows = embedWindow(table, tabs.map(t => [String(t.title || ''), urlWords(t.url || '')]), { idf: true, urlWeight: 0.5 });
+  return new Map(tabs.map((t, index) => [t.id, rows[index]]));
+}
+
+// Mean pair score over all tabs of the twelve windows, as measured. A change of
+// the title words, the address words or the clustering that moves a score by
+// more than the margin has to state the new one here and in the documents that
+// quote it. null: not measured yet.
+const MEASURED = { words: null, vectors: null };
+const MEASURED_MARGIN = 0.005;
+
+test('the groups on the twelve evaluation windows score as well as measured', t => {
+  const table = parseTable(fs.readFileSync(new URL(`../${TABLE_PATH}`, import.meta.url)));
+  const names = Object.keys(windows);
+  assert.equal(names.length, 12);
+  for (const channel of ['words', 'vectors']) {
+    const scores = names.map(name => {
+      const tabs = windows[name];
+      const { groups } = clusterTabs(tabs, { vectors: channel === 'vectors' ? tableVectors(table, tabs) : null });
+      const assignment = new Map(groups.flatMap((group, index) => group.tabIds.map(id => [id, index])));
+      return pairF1(assignment, tabs, 'all').f1;
+    });
+    const mean = scores.reduce((sum, value) => sum + value, 0) / scores.length;
+    t.diagnostic(`${channel}: mean pair score ${mean.toFixed(4)}`);
+    if (MEASURED[channel] === null) continue;
+    assert.ok(mean >= MEASURED[channel] - MEASURED_MARGIN, `${channel}: ${mean.toFixed(4)}, measured ${MEASURED[channel]}`);
+  }
+});
+
+test('groups of one size that do not all fit are chosen the same way after the cleanup moved them', () => {
+  const subjects = ['Rowan', 'Maple', 'Larch', 'Juniper', 'Hazel', 'Gorse', 'Elder', 'Damson', 'Cedar', 'Birch', 'Alder', 'Willow'];
+  const tabs = [tab(1, 'Quiet harbour')];
+  for (const subject of subjects) {
+    for (const second of ['mark', 'field']) tabs.push(tab(tabs.length + 1, `${subject} ${subject}${second}`));
+  }
+  const first = clusterTabs(tabs);
+  assert.equal(first.groups.length, 9);
+  assert.equal(first.unassigned.length, 7);
+  // Review Later holds the leftmost tab, so the cleanup puts its tabs in front.
+  const byId = new Map(tabs.map(t => [t.id, t]));
+  const moved = [...first.unassigned, ...first.groups.flatMap(group => group.tabIds)].map(id => byId.get(id));
+  assert.deepEqual(membership(clusterTabs(moved).groups), membership(first.groups));
+  // An unread counter in a title does not change the choice either.
+  const counted = moved.map(t => (t.id % 5 === 0 ? { ...t, title: `(${t.id}) ${t.title}` } : t));
+  assert.deepEqual(membership(clusterTabs(counted).groups), membership(first.groups));
 });
 
 test('clusterTabs places every tab once, within the group limit, deterministically', () => {
@@ -105,6 +167,20 @@ test('clusterTabs with vectors joins tabs whose vectors agree even without share
   const vectors = new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)]]);
   assert.deepEqual(clusterTabs(tabs).groups, []);
   assert.deepEqual(membership(clusterTabs(tabs, { vectors }).groups), [[1, 2], [3, 4]]);
+});
+
+test('titles in a script the word table cannot read are joined by shared words, not by their vectors', () => {
+  const tabs = [
+    tab(1, 'Ferry timetable'), tab(2, 'Harbour crossing times'), tab(3, 'Mortgage calculator'), tab(4, 'Interest rates today'),
+    tab(5, 'Рецепт борща'), tab(6, 'Прогноз погоды'), tab(7, 'Закваска хлеба'), tab(8, 'Закваска ржаная')
+  ];
+  // The table puts all titles in one alphabet close together, whatever they say.
+  const vectors = new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)],
+    ...[5, 6, 7, 8].map(id => [id, axisVector(6, 8, 0.01 * id)])]);
+  const result = clusterTabs(tabs, { vectors });
+  assert.equal(result.channel, 'vectors', 'the English tabs keep the table');
+  assert.deepEqual(membership(result.groups), [[1, 2], [3, 4], [7, 8]]);
+  assert.deepEqual(result.unassigned, [5, 6]);
 });
 
 // ---------------------------------------------------------------------------
@@ -198,9 +274,7 @@ test('the packaged table never makes a group over half of a-household or b-expat
   const table = parseTable(fixture);
   for (const name of ['a-household', 'b-expat']) {
     const tabs = windows[name];
-    const rows = embedWindow(table, tabs.map(t => [String(t.title || ''), urlWords(t.url || '')]), { idf: true, urlWeight: 0.5 });
-    const vectors = new Map(tabs.map((t, index) => [t.id, rows[index]]));
-    const result = clusterTabs(tabs, { vectors });
+    const result = clusterTabs(tabs, { vectors: tableVectors(table, tabs) });
     const largest = Math.max(...result.groups.map(group => group.tabIds.length));
     assert.ok(largest <= tabs.length / 2, `${name}: largest ${largest} of ${tabs.length}`);
     assert.equal(result.channel, 'words', name);
@@ -425,7 +499,7 @@ test('local names are never digits only, never a brand shared with other groups,
     // A two-letter site name.
     tab(7, 'Residence card renewal', 'https://www.go.jp/x'),
     tab(8, 'Residence card office hours', 'https://www.go.jp/y'),
-    // Only a function word in common.
+    // Only a function word in common, so they do not belong together.
     tab(9, 'Meine Bestellungen', 'https://www.amazon.de/orders'),
     tab(10, 'Meine Verträge', 'https://www.allianz.de/vertraege')
   ];
@@ -436,7 +510,43 @@ test('local names are never digits only, never a brand shared with other groups,
   assert.notEqual(byMember(5), 'Google');
   assert.notEqual(byMember(3), byMember(5));
   assert.equal(byMember(7), 'Residence Card');
-  if (byMember(9) !== REVIEW_GROUP_NAME) assert.notEqual(byMember(9), 'Meine');
+  assert.equal(byMember(9), REVIEW_GROUP_NAME);
+  assert.equal(byMember(10), REVIEW_GROUP_NAME);
+});
+
+test('an everyday word in the titles does not name a group ahead of the words its tabs share', () => {
+  const nameOf = (tabs, id) => planLocally(tabs, { tabsById: new Map(tabs.map(t => [t.id, t])) })
+    .groups.find(group => group.tabIds.includes(id)).name;
+  // Other tickets of the same help desk stay outside, so its site is no name either.
+  assert.equal(nameOf([
+    tab(1, 'Ticket 4821 Halden refund', 'https://helpdesk.example.com/t/4821'),
+    tab(2, 'Ticket 4822 Halden invoice', 'https://helpdesk.example.com/t/4822'),
+    tab(3, 'Ticket 4830 Orsted parcel', 'https://helpdesk.example.com/t/4830')
+  ], 1), 'Halden');
+  // A word that does mean a category still comes after a word that every tab shares.
+  assert.equal(nameOf([
+    tab(1, 'Halden workshop notes', 'https://one.example/a'),
+    tab(2, 'Halden interview notes', 'https://two.example/b'),
+    tab(3, 'Orsted parcel', 'https://three.example/c')
+  ], 1), 'Halden');
+  // Without such a word the category names the group.
+  assert.equal(nameOf([
+    tab(1, 'Kyoto ramen recipe', 'https://one.example/a'),
+    tab(2, 'Ramen broth recipe', 'https://two.example/b'),
+    tab(3, 'Broth kettle recipe', 'https://three.example/c')
+  ], 1), 'Food & Recipes');
+});
+
+test('a group split evenly over two sites is named after both, never after one of them', () => {
+  const tabs = [
+    tab(1, 'Meine Bestellungen', 'https://www.amazon.de/orders'),
+    tab(2, 'Meine Verträge', 'https://www.allianz.de/vertraege'),
+    tab(3, 'Marrakesh riad shortlist', 'https://one.example/x'),
+    tab(4, 'Marrakesh riad pool photos', 'https://two.example/y')
+  ];
+  const vectors = new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)]]);
+  const plan = planLocally(tabs, { tabsById: new Map(tabs.map(t => [t.id, t])), vectors });
+  assert.deepEqual(plan.groups.map(group => [group.name, group.tabIds]), [['Allianz & Amazon', [1, 2]], ['Marrakesh Riad', [3, 4]]]);
 });
 
 test('planLocally keeps names unique when two groups share a category', () => {
@@ -468,7 +578,7 @@ test('planLocally names survive hostile titles', () => {
     if (group.kind === 'review') continue;
     assert.equal(validateGroupName(group.name), group.name);
     assert.ok([...group.name].length <= 30);
-    assert.doesNotMatch(group.name, /[<>‮\u0000]/);
+    assert.doesNotMatch(group.name, /[<>\p{Cc}\p{Cf}]/u);
   }
   assert.equal(plan.groups.flatMap(group => group.tabIds).length, tabs.length);
 });

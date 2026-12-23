@@ -41,6 +41,9 @@ export { GROUP_NAME_LIMIT, REVIEW_GROUP_NAME };
 const REVIEW_KEY = 'review';
 const TOKEN_HASH_LIMIT = 8;
 const USER_FINGERPRINT_OVERLAP = 0.5;
+// The shared tabs must also be at least one in this many of all tabs of both
+// sides, or the name of two tabs would jump to the large group they came from.
+const USER_FINGERPRINT_UNION = 3;
 const MODEL_KEY_JACCARD = 0.5;
 const MODEL_TOKEN_JACCARD = 0.25;
 
@@ -608,10 +611,16 @@ function isNameable(group) {
   return !isLockedGroup(group) && group?.kind !== 'review';
 }
 
+/** Whether `overlap` shared tabs are a fair part of two sides of these sizes taken together. */
+function sharesEnough(overlap, storedSize, groupSize) {
+  return overlap * USER_FINGERPRINT_UNION >= storedSize + groupSize - overlap;
+}
+
 /**
  * Pair user rename records with groups as a set (D34): a pair qualifies when
- * the overlap is more than half of the smaller side, and its strength is the
- * Jaccard of the two fingerprint sets. Each record names only its single
+ * the overlap is more than half of the smaller side and at least a third of
+ * both sides together, and its strength is the Jaccard of the two fingerprint
+ * sets. Each record names only its single
  * strongest group across all groups; a tie there names nothing. Records that
  * want the same group are settled by strength, then recency, and a record
  * that loses never falls through to a weaker group.
@@ -629,7 +638,7 @@ function matchUserRecordsAsSet(order, userRecords, fingerprintOf, apply) {
       if (smaller === 0) continue;
       let overlap = 0;
       for (const fingerprint of stored) if (prints.has(fingerprint)) overlap++;
-      if (overlap <= USER_FINGERPRINT_OVERLAP * smaller) continue;
+      if (overlap <= USER_FINGERPRINT_OVERLAP * smaller || !sharesEnough(overlap, stored.size, prints.size)) continue;
       const strength = overlap / (stored.size + prints.size - overlap);
       if (!best || strength > best.strength) { best = { group, record, recency, strength }; tied = false; }
       else if (strength === best.strength) tied = true;
@@ -646,7 +655,8 @@ function matchUserRecordsAsSet(order, userRecords, fingerprintOf, apply) {
 
 /**
  * Carry names over from PlanMemory. User renames apply first, when their tab
- * fingerprints cover at least half of the smaller side. Model names apply
+ * fingerprints cover at least half of the smaller side and a third of both
+ * sides together. Model names apply
  * when candidate keys (Jaccard ≥ 0.5) and token hashes (Jaccard ≥ 0.25) both
  * match, so a 'Japan Trip' name cannot jump to a Paris travel group. Newest
  * records win. Model names go through validateGroupName; a user's own name
@@ -654,7 +664,7 @@ function matchUserRecordsAsSet(order, userRecords, fingerprintOf, apply) {
  * not collide with another group, since generic words are the user's choice.
  * With `userMatch: 'set'` (a cached result, D34), user renames are matched to
  * all groups at once: each record names only its single strongest group, with
- * more than half of the smaller side shared; a tie, or a group a stronger record
+ * more than half of the smaller side and a third of both shared; a tie, or a group a stronger record
  * took, names nothing.
  */
 export function transferNames(groups, memory, { tabsById = null, tokensById = null, fingerprintById = null, userMatch = 'order' } = {}) {
@@ -709,7 +719,8 @@ export function transferNames(groups, memory, { tabsById = null, tokensById = nu
       if (smaller === 0) continue;
       let overlap = 0;
       for (const fingerprint of stored) if (fingerprints.has(fingerprint)) overlap++;
-      if (overlap >= USER_FINGERPRINT_OVERLAP * smaller && apply(group, record, 'memory-user')) break;
+      if (overlap >= USER_FINGERPRINT_OVERLAP * smaller && sharesEnough(overlap, stored.size, fingerprints.size)
+        && apply(group, record, 'memory-user')) break;
     }
   }
 

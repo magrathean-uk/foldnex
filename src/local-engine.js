@@ -7,8 +7,9 @@
  * setting for every window, chosen leave-one-window-out on the twelve
  * evaluation windows (eval/results/rescore.md). The applied result follows
  * eval/scoring.mjs: clusters of two or more tabs, the largest kept within
- * the group limit (Review Later counts as one when any tab is unassigned),
- * everything else unassigned.
+ * the group limit (Review Later counts as one when any tab is unassigned;
+ * equal sizes go by cohesion, then by title words and sites), everything else
+ * unassigned.
  *
  * attachTabs is the upkeep step: a new tab joins the group it is most
  * similar to on average, above a threshold.
@@ -23,6 +24,7 @@ import {
   categoryFromTitle,
   ensureUniqueNames,
   isLockedGroup,
+  mergedName,
   surfaceName,
   titleTokenDetails,
   transferNames,
@@ -50,6 +52,8 @@ export const LOCAL_SETTINGS = Object.freeze({
 const LOCAL_FALLBACK_NAME = 'Folder';
 const REVIEW_KEY = 'review';
 const NAME_LIMIT = 30;
+// How much of a title is read to tell its script, as in the embedder.
+const SCRIPT_CHARS = 200;
 const CJK_NAME = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 /** 'function' or 'short' for a one-word name too weak to stand alone, else null. */
@@ -80,6 +84,15 @@ function brandCoverage(tabs) {
 
 function tabUrl(tab) {
   return String(tab?.url || tab?.pendingUrl || '');
+}
+
+/**
+ * True when most letters of a title are in a script the English word table can
+ * only spell letter by letter: such a vector tells the alphabet, not the subject.
+ */
+function isBeyondTable(tab) {
+  const letters = String(tab?.title || '').slice(0, SCRIPT_CHARS).match(/\p{L}/gu) || [];
+  return letters.filter(letter => !/\p{Script=Latin}/u.test(letter)).length * 2 > letters.length;
 }
 
 function lookup(tabsById, id) {
@@ -120,9 +133,10 @@ function normOf(set, idf) {
 /**
  * Pairwise similarity of `tabs` (n*n, diagonal 0): idf-weighted cosine of
  * title tokens, plus the vector cosine when `vectors` is given. A tab without
- * a vector contributes word overlap only.
+ * a vector contributes word overlap only. A tab in `wordsOnly` is compared on
+ * words alone, scaled so that the vector threshold is the title-word one for it.
  */
-function similarityMatrix(tabs, vectors) {
+function similarityMatrix(tabs, vectors, wordsOnly = new Set()) {
   const n = tabs.length;
   const sets = tabs.map(tab => titleTokenDetails(tab).tokens);
   const idf = idfOver(sets);
@@ -150,9 +164,16 @@ function similarityMatrix(tabs, vectors) {
   }
   if (!vectors) return out;
   const weight = LOCAL_SETTINGS.vectors.wordWeight;
+  const wordScale = LOCAL_SETTINGS.vectors.tau / LOCAL_SETTINGS.words.tau;
   const rows = tabs.map(tab => vectors.get(tab.id) || null);
+  const apart = tabs.map(tab => wordsOnly.has(tab));
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
+      if (apart[i] || apart[j]) {
+        out[i * n + j] *= wordScale;
+        out[j * n + i] = out[i * n + j];
+        continue;
+      }
       let cosine = 0;
       const a = rows[i];
       const b = rows[j];
@@ -172,8 +193,9 @@ function similarityMatrix(tabs, vectors) {
 /**
  * Average-linkage merges on similarity S (n*n, overwritten) while the best pair is at
  * least tau, with a nearest-neighbour cache per cluster (the form measured in
- * eval/local-cluster.mjs). Returns clusters as sorted index arrays ordered by
- * first member.
+ * eval/local-cluster.mjs). Returns clusters {members, cohesion} ordered by first
+ * member: members as a sorted index array, cohesion as the mean similarity of
+ * their pairs (0 for a single tab).
  */
 function averageLinkage(S, n, tau) {
   // S is the caller's own freshly built matrix and is not read again: merge in
@@ -181,6 +203,8 @@ function averageLinkage(S, n, tau) {
   const sim = S;
   const active = new Uint8Array(n).fill(1);
   const size = new Float64Array(n).fill(1);
+  // Sum of the pair similarities inside each cluster.
+  const within = new Float64Array(n);
   const best = new Float64Array(n);
   const bestJ = new Int32Array(n);
   const parent = Int32Array.from({ length: n }, (_, index) => index);
@@ -212,6 +236,7 @@ function averageLinkage(S, n, tau) {
       sim[a * n + k] = value;
       sim[k * n + a] = value;
     }
+    within[a] += within[b] + size[a] * size[b] * best[i];
     size[a] = total;
     active[b] = 0;
     rescan(a);
@@ -235,7 +260,10 @@ function averageLinkage(S, n, tau) {
     if (!byRoot.has(root)) byRoot.set(root, []);
     byRoot.get(root).push(i);
   }
-  return [...byRoot.values()];
+  return [...byRoot].map(([root, members]) => {
+    const pairs = members.length * (members.length - 1) / 2;
+    return { members, cohesion: pairs ? within[root] / pairs : 0 };
+  });
 }
 
 /**
@@ -251,6 +279,14 @@ function averageLinkage(S, n, tau) {
 export function clusterTabs(tabs, { vectors = null, limit = MAX_GROUPS } = {}) {
   const { groups, unassigned, channel } = clusterWindow(tabs, vectors, limit);
   return { groups, unassigned, channel };
+}
+
+/**
+ * What a cluster is about, as text that neither the strip order nor a number in
+ * a title changes: its title words and sites, sorted.
+ */
+function subjectKey(tabs) {
+  return [...new Set(tabs.flatMap(tab => [...titleTokenDetails(tab).tokens, siteKeyForUrl(tabUrl(tab))]))].sort().join(' ');
 }
 
 /**
@@ -274,7 +310,10 @@ function sharesSubject(tabs) {
  * clusterTabs plus `dropped`, the clusters of two or more tabs cut by the limit.
  * An oversized vector cluster gives way to title words, except when it is one
  * subject that they scatter: a word most tabs share has almost no idf, so the
- * clearer the subject, the more of its tabs title words leave alone.
+ * clearer the subject, the more of its tabs title words leave alone. Titles the
+ * table cannot read lose their vectors, unless they are most of the window:
+ * then the oversize rule decides for all tabs. Which of several clusters of one
+ * size are cut does not depend on the strip order, because a cleanup changes it.
  */
 function clusterWindow(tabs, vectors, limit) {
   const list = Array.isArray(tabs) ? tabs : [];
@@ -283,11 +322,13 @@ function clusterWindow(tabs, vectors, limit) {
   let useVectors = vectors instanceof Map && vectors.size > 0;
   let clusters = null;
   if (useVectors && n >= 2) {
-    clusters = averageLinkage(similarityMatrix(list, vectors), n, LOCAL_SETTINGS.vectors.tau);
-    const largest = clusters.reduce((a, b) => (b.length > a.length ? b : a));
+    const beyond = list.filter(isBeyondTable);
+    const wordsOnly = new Set(beyond.length * 2 <= n ? beyond : []);
+    clusters = averageLinkage(similarityMatrix(list, vectors, wordsOnly), n, LOCAL_SETTINGS.vectors.tau);
+    const largest = clusters.map(cluster => cluster.members).reduce((a, b) => (b.length > a.length ? b : a));
     if (largest.length > n * LOCAL_SETTINGS.vectors.maxShare) {
       const words = averageLinkage(similarityMatrix(list, null), n, LOCAL_SETTINGS.words.tau);
-      const alone = new Set(words.filter(cluster => cluster.length < 2).flat());
+      const alone = new Set(words.filter(cluster => cluster.members.length < 2).flatMap(cluster => cluster.members));
       const scattered = largest.filter(index => alone.has(index)).length * 2 > largest.length;
       if (!scattered || !sharesSubject(largest.map(index => list[index]))) {
         useVectors = false;
@@ -295,16 +336,20 @@ function clusterWindow(tabs, vectors, limit) {
       }
     }
   }
-  if (!clusters) clusters = n < 2 ? [[0]] : averageLinkage(similarityMatrix(list, null), n, LOCAL_SETTINGS.words.tau);
+  if (!clusters) clusters = n < 2 ? [{ members: [0], cohesion: 0 }] : averageLinkage(similarityMatrix(list, null), n, LOCAL_SETTINGS.words.tau);
 
-  const kept = clusters.filter(cluster => cluster.length >= 2).map((cluster, order) => ({ cluster, order }));
+  const kept = clusters.filter(cluster => cluster.members.length >= 2)
+    // Rounded, because another strip order adds the same numbers in another order.
+    .map((cluster, order) => ({ members: cluster.members, cohesion: Math.round(cluster.cohesion * 1e6), order }));
   const cap = Math.max(1, Math.floor(Number(limit) || MAX_GROUPS));
-  const anyUnassigned = kept.reduce((sum, item) => sum + item.cluster.length, 0) < n;
+  const anyUnassigned = kept.reduce((sum, item) => sum + item.members.length, 0) < n;
   const room = anyUnassigned || kept.length > cap ? cap - 1 : cap;
+  if (kept.length > room) for (const item of kept) item.subject = subjectKey(item.members.map(index => list[index]));
   const survivors = new Set([...kept]
-    .sort((x, y) => y.cluster.length - x.cluster.length || x.order - y.order)
+    .sort((x, y) => y.members.length - x.members.length || y.cohesion - x.cohesion
+      || (x.subject < y.subject ? -1 : x.subject > y.subject ? 1 : 0) || x.order - y.order)
     .slice(0, Math.max(0, room)));
-  const groups = kept.filter(item => survivors.has(item)).map(item => ({ tabIds: item.cluster.map(index => list[index].id) }));
+  const groups = kept.filter(item => survivors.has(item)).map(item => ({ tabIds: item.members.map(index => list[index].id) }));
   const assigned = new Set(groups.flatMap(group => group.tabIds));
   return {
     groups,
@@ -415,14 +460,18 @@ function leader(counts, order) {
   return { key, count };
 }
 
+/** Tabs per category, and how many of them have it from their site and not from a title word. */
 function categoryCounts(tabs) {
   const counts = new Map();
+  const fromSite = new Map();
   for (const tab of tabs) {
     // The site taxonomy, then title words: what a tab says about itself.
-    const key = categoryFromSite(tabUrl(tab)) || categoryFromTitle(tab?.title);
+    const site = categoryFromSite(tabUrl(tab));
+    const key = site || categoryFromTitle(tab?.title);
     if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    if (site) fromSite.set(site, (fromSite.get(site) || 0) + 1);
   }
-  return counts;
+  return { counts, fromSite };
 }
 
 function siteCounts(tabs) {
@@ -442,8 +491,9 @@ function siteCounts(tabs) {
 /**
  * Distinctive shared title words of a group: tokens in at least two members,
  * ranked by members x window idf (ties: more members, then alphabetical).
- * Returns name candidates, two words first when the runner-up shares at
- * least half of the leader's tabs, then the leader alone.
+ * Returns name candidates {name, count}, two words first when the runner-up
+ * shares at least half of the leader's tabs, then the leader alone; count is the
+ * number of members that hold the name's words.
  */
 function wordCandidates(memberDetails, idf) {
   const counts = new Map();
@@ -465,22 +515,25 @@ function wordCandidates(memberDetails, idf) {
     // Title order of the first member holding both words.
     const order = [...both[0].tokens];
     const pair = order.indexOf(first.token) < order.indexOf(second.token) ? [first, second] : [second, first];
-    out.push(pair.map(item => word(item.token)).join(' '));
+    out.push({ name: pair.map(item => word(item.token)).join(' '), count: both.length });
     break;
   }
-  out.push(word(first.token));
+  out.push({ name: word(first.token), count: withFirst.length });
   return out;
 }
 
 /**
  * Name and colour of one local group: the category of more than half of its
  * tabs, then the site of more than half, then distinctive shared words, then
- * a category or site of at least half; every candidate through
- * validateGroupName against the names already taken.
+ * a category of exactly half, then both sites of a group split evenly over two;
+ * every candidate through validateGroupName against the names already taken. A
+ * category that rests on title words alone comes after the words every tab
+ * shares, because one everyday word says less than they do.
  */
 function nameGroup(group, memberTabs, memberDetails, idf, tabsById, taken, index, brands = new Map()) {
   const size = memberTabs.length;
-  const category = leader(categoryCounts(memberTabs), CATEGORY_KEYS);
+  const { counts, fromSite } = categoryCounts(memberTabs);
+  const category = leader(counts, CATEGORY_KEYS);
   const sites = siteCounts(memberTabs);
   const site = leader(sites.counts, sites.order);
   const plurality = category.key;
@@ -488,12 +541,23 @@ function nameGroup(group, memberTabs, memberDetails, idf, tabsById, taken, index
   const byCategory = () => ({ name: CATEGORY_BY_KEY.get(plurality).name, color: CATEGORY_BY_KEY.get(plurality).color, dominant: plurality });
   const bySite = () => ({ name: clamp(site.key), color: CATEGORY_BY_KEY.get(plurality)?.color || sites.colors.get(site.key) || fallbackColor, dominant: plurality });
 
+  const words = wordCandidates(memberDetails, idf);
+  const byWord = ({ name }) => ({ name: clamp(name), color: fallbackColor, dominant: plurality });
   const candidates = [];
-  if (category.key && category.count * 2 > size) candidates.push(byCategory());
+  if (category.key && category.count * 2 > size) {
+    const backedBySite = (fromSite.get(category.key) || 0) * 2 >= size;
+    if (!backedBySite) candidates.push(...words.filter(word => word.count === size).map(byWord));
+    candidates.push(byCategory());
+  }
   if (site.key && site.count * 2 > size) candidates.push(bySite());
-  for (const name of wordCandidates(memberDetails, idf)) candidates.push({ name: clamp(name), color: fallbackColor, dominant: plurality });
+  candidates.push(...words.map(byWord));
   if (category.key && category.count * 2 === size) candidates.push(byCategory());
-  if (site.key && site.count * 2 === size) candidates.push(bySite());
+  // One of two equal sites would hide the other.
+  const halves = sites.order.filter(name => sites.counts.get(name) * 2 === size);
+  if (halves.length === 2) {
+    const [first, second] = halves.map(name => ({ name, size: 1 }));
+    candidates.push({ name: mergedName(first, second), color: fallbackColor, dominant: plurality });
+  }
 
   // Never digits only, never a bare brand that also covers tabs outside the
   // group, never a lone function word; a short single word goes last.

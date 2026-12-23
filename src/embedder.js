@@ -188,12 +188,26 @@ function wordPieces(table, word) {
 
 const URL_NOISE = new Set(['www', 'com', 'co', 'uk', 'org', 'net', 'io', 'html', 'php', 'htm', 'en', 'gb', 'index', 'docs', 'app']);
 
+// The table is English: a path word in another script would only be spelled out
+// letter by letter and push a word it knows past the limit of eight.
+const LATIN_WORD = /^[\p{Script=Latin}\p{M}0-9]+$/u;
+
+/** A path segment with its percent codes read as letters; as it stands when they are not UTF-8. */
+function decodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 /** Host and path words of a URL as one lowercase string, without noise words; '' for a bad URL. */
 export function urlWords(url) {
   try {
     const parsed = new URL(url);
-    return `${parsed.hostname} ${parsed.pathname}`.toLowerCase().split(/[^a-z0-9]+/)
-      .filter(word => word.length > 1 && word.length < 25 && !URL_NOISE.has(word) && !/\d{3,}/.test(word))
+    const path = parsed.pathname.split('/').map(decodeSegment).join(' ');
+    return `${parsed.hostname} ${path}`.normalize('NFC').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u)
+      .filter(word => word.length > 1 && word.length < 25 && !URL_NOISE.has(word) && !/\d{3,}/.test(word) && LATIN_WORD.test(word))
       .slice(0, 8)
       .join(' ');
   } catch {
@@ -242,6 +256,7 @@ export function embedWindow(table, pairs, { idf = true, urlWeight = 0.5 } = {}) 
 // --- loading -----------------------------------------------------------------
 
 let loading = null;
+let failureLogged = false;
 
 async function readPackagedTable() {
   const response = await fetch(chrome.runtime.getURL(TABLE_PATH));
@@ -252,8 +267,9 @@ async function readPackagedTable() {
 /**
  * Fetches, parses and caches the packaged table for the life of the worker.
  * Never throws: resolves to null when the file is missing, unreadable or fails
- * its checks, and the caller works on title words alone. Concurrent calls share
- * one load. A failed load is not cached, so a later call tries again.
+ * its checks, and the caller works on title words alone. The first failure is
+ * logged, so a damaged package can be told from a small window. Concurrent calls
+ * share one load. A failed load is not cached, so a later call tries again.
  * `read` (tests only) replaces the fetch: an async function returning an ArrayBuffer.
  */
 export function loadTable({ read = readPackagedTable } = {}) {
@@ -261,7 +277,11 @@ export function loadTable({ read = readPackagedTable } = {}) {
     const attempt = (async () => {
       try {
         return parseTable(await read());
-      } catch {
+      } catch (error) {
+        if (!failureLogged) {
+          failureLogged = true;
+          console.warn('[Foldnex] Could not read the packaged word table:', error?.message);
+        }
         return null;
       }
     })();
@@ -273,7 +293,8 @@ export function loadTable({ read = readPackagedTable } = {}) {
   return loading;
 }
 
-/** Forgets the cached table (tests). */
+/** Forgets the cached table and the logged failure (tests). */
 export function resetTableCache() {
   loading = null;
+  failureLogged = false;
 }

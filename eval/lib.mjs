@@ -119,11 +119,25 @@ export function tokenIds(model, text) {
 
 export const URL_NOISE = new Set(['www', 'com', 'co', 'uk', 'org', 'net', 'io', 'html', 'php', 'htm', 'en', 'gb', 'index', 'docs', 'app']);
 
+// The same rule as urlWords in src/embedder.js: percent codes are read, and only
+// words in Latin letters are kept.
+const LATIN_WORD = /^[\p{Script=Latin}\p{M}0-9]+$/u;
+
+/** A path segment with its percent codes read as letters; as it stands when they are not UTF-8. */
+function decodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
 export function urlWords(url) {
   try {
     const parsed = new URL(url);
-    return `${parsed.hostname} ${parsed.pathname}`.toLowerCase().split(/[^a-z0-9]+/)
-      .filter(word => word.length > 1 && word.length < 25 && !URL_NOISE.has(word) && !/\d{3,}/.test(word))
+    const path = parsed.pathname.split('/').map(decodeSegment).join(' ');
+    return `${parsed.hostname} ${path}`.normalize('NFC').toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u)
+      .filter(word => word.length > 1 && word.length < 25 && !URL_NOISE.has(word) && !/\d{3,}/.test(word) && LATIN_WORD.test(word))
       .slice(0, 8)
       .join(' ');
   } catch {
