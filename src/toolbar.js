@@ -7,7 +7,7 @@
  * cannot clear what a newer operation shows. Nothing here holds a tab title,
  * address or group name; only fixed words and counts.
  *
- * Badge letters (at most four characters): G groups created, U tabs ungrouped,
+ * Badge letters (at most four characters): G groups placed, U tabs ungrouped,
  * D duplicate tabs closed, = nothing changed, ! partial (with a count),
  * ERR failed, ... working, WAIT a late grouping still being prepared,
  * PLAN a late grouping waiting to be applied.
@@ -63,9 +63,9 @@ export function describeOutcome(kind, result, { error = false, duplicatesClosed 
 
   if (kind === 'apply') {
     const n = whole(result.groupsCreated);
-    if (result.success) return { text: badgeCount(n, 'G'), colour: COLOURS.done, expires: EXPIRY_MS.done, title: `${label}: created ${plural(n, 'group')}` };
+    if (result.success) return { text: badgeCount(n, 'G'), colour: COLOURS.done, expires: EXPIRY_MS.done, title: `${label}: placed ${plural(n, 'group')}` };
     if (result.reason === 'failed') {
-      if (n > 0) return { text: badgeCount(n, '!'), colour: COLOURS.partial, expires: EXPIRY_MS.partial, title: `${label}: partial, created ${plural(n, 'group')}; run cleanup again` };
+      if (n > 0) return { text: badgeCount(n, '!'), colour: COLOURS.partial, expires: EXPIRY_MS.partial, title: `${label}: partial, placed ${plural(n, 'group')}; run cleanup again` };
       return failed('; Chrome refused the groups');
     }
     return { text: '=', colour: COLOURS.neutral, expires: EXPIRY_MS.neutral, title: `${label}: nothing changed, the offer no longer applies` };
@@ -75,7 +75,7 @@ export function describeOutcome(kind, result, { error = false, duplicatesClosed 
   const n = whole(result.groupsCreated);
   if (result.outcome === 'failed') return failed();
   if (result.outcome === 'partial') {
-    return { text: badgeCount(n, '!'), colour: COLOURS.partial, expires: EXPIRY_MS.partial, title: `${label}: partial, created ${plural(n, 'group')}${closedNote}; run cleanup again` };
+    return { text: badgeCount(n, '!'), colour: COLOURS.partial, expires: EXPIRY_MS.partial, title: `${label}: partial, placed ${plural(n, 'group')}${closedNote}; run cleanup again` };
   }
   if (result.planPending) {
     return { text: 'WAIT', colour: COLOURS.waiting, persistent: 'pending', title: `${label}: a late grouping is being prepared for this window${closedNote}` };
@@ -83,7 +83,7 @@ export function describeOutcome(kind, result, { error = false, duplicatesClosed 
   if (result.planOffer) {
     return { text: 'PLAN', colour: COLOURS.waiting, persistent: 'offer', title: `${label}: a late grouping is waiting; open Foldnex to apply it${closedNote}` };
   }
-  if (n > 0) return { text: badgeCount(n, 'G'), colour: COLOURS.done, expires: EXPIRY_MS.done, title: `${label}: created ${plural(n, 'group')}${closedNote}` };
+  if (n > 0) return { text: badgeCount(n, 'G'), colour: COLOURS.done, expires: EXPIRY_MS.done, title: `${label}: placed ${plural(n, 'group')}${closedNote}` };
   if (closed > 0) return { text: badgeCount(closed, 'D'), colour: COLOURS.done, expires: EXPIRY_MS.done, title: `${label}: closed ${plural(closed, 'duplicate tab')}; no groups changed` };
   return { text: '=', colour: COLOURS.neutral, expires: EXPIRY_MS.neutral, title: `${label}: nothing changed` };
 }

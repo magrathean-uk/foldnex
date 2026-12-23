@@ -4,7 +4,9 @@
  */
 
 import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
-import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore } from './src/cache-engine.js';
+import {
+  fingerprintTab, LearningCache, normalizeUserGroupName, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore
+} from './src/cache-engine.js';
 import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
 import { createOperationTracker } from './src/operation-state.js';
 import { createToolbar, DEFAULT_IDLE_TITLE } from './src/toolbar.js';
@@ -13,6 +15,7 @@ import { loadSettings, saveEngineChoice } from './src/settings.js';
 import {
   consumeProgrammaticGroupUpdate,
   getGroupTitleBaseline,
+  noteGroupColor,
   removeGroupState,
   seedGroupTitleBaselines,
   setGroupTitleBaseline
@@ -283,12 +286,26 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   }
 });
 
+/** The remembered rename that gave these tabs this name (at least half of the smaller side shared), or null. */
+async function rememberedRename(tabs, title) {
+  const name = normalizeUserGroupName(title);
+  const records = (await PlanMemory.read()).names.filter(record => record.s === 'user' && record.n === name);
+  if (records.length === 0) return null;
+  const fingerprints = new Set(await Promise.all(tabs.map(fingerprintTab)));
+  return records.find(record => {
+    const shared = record.f.filter(fingerprint => fingerprints.has(fingerprint)).length;
+    return shared > 0 && shared * 2 >= Math.min(record.f.length, fingerprints.size);
+  }) || null;
+}
+
 /**
- * Adaptive Learning: Detect User Renaming Tab Groups
+ * Adaptive Learning: Detect User Renaming Tab Groups, or recolouring a group
+ * they named. A new colour on a name Foldnex chose teaches nothing: learning
+ * it would turn that name into the user's.
  * Differentiates Foldnex programmatic updates from human user corrections,
  * batches storage writes, and strictly respects Incognito privacy.
  */
-chrome.tabGroups.onUpdated.addListener(async (group) => {
+async function learnGroupChange(group) {
   if (!group.title) return;
   const epoch = await readResetEpoch();
   // TabGroup does not reliably identify private windows. Resolve the member
@@ -301,9 +318,8 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
   }
   if (group.incognito || tabsInGroup.length === 0 || tabsInGroup.some(tab => tab.incognito)) return;
 
-  if (await consumeProgrammaticGroupUpdate(group)) {
-    return;
-  }
+  if (await consumeProgrammaticGroupUpdate(group)) return;
+  const recolored = await noteGroupColor(group.id, group.color);
 
   const previousTitle = await getGroupTitleBaseline(group.id);
   if (previousTitle === undefined) {
@@ -312,11 +328,16 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
     await setGroupTitleBaseline(group.id, group.title);
     return;
   }
-  if (previousTitle === group.title) return;
-  await setGroupTitleBaseline(group.id, group.title);
+  const renamed = previousTitle !== group.title;
+  if (!renamed && !recolored) return;
+  if (renamed) await setGroupTitleBaseline(group.id, group.title);
 
   try {
     const validTabs = tabsInGroup.filter(tab => tab.url && !tab.incognito);
+    if (!renamed) {
+      const known = await rememberedRename(validTabs, group.title);
+      if (!known || known.c === group.color) return;
+    }
     if (validTabs.length > 0) {
       await LearningCache.learnGroupRename(validTabs, group.title, group.color, { epoch });
       // Also remember it by tab fingerprints, so the name follows the group
@@ -328,11 +349,21 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
   } catch (err) {
     console.warn('[Foldnex] Error learning group update:', err);
   }
+}
+
+// One event at a time, in Chrome's order: the state before Foldnex's own
+// update must not be read after that update has been ticked off.
+let groupEvents = Promise.resolve();
+chrome.tabGroups.onUpdated.addListener(group => {
+  groupEvents = groupEvents.then(() => learnGroupChange(group)).catch(err => {
+    console.warn('[Foldnex] Could not read a group change:', err?.message);
+  });
+  return groupEvents;
 });
 
 // Clean up memory registry when a tab group is closed
 chrome.tabGroups.onRemoved.addListener((group) => {
-  removeGroupState(group.id).catch(err => {
+  groupEvents = groupEvents.then(() => removeGroupState(group.id)).catch(err => {
     console.warn('[Foldnex] Failed to clear removed group state:', err);
   });
 });

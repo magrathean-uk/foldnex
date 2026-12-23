@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, tabSetSignature, WindowPlanStore } from '../src/cache-engine.js';
-import { buildLockedGroups, getGroupableTabs, getRunScope, loadGroupingSettings, lockedPartitionKey } from '../src/grouper.js';
+import {
+  buildLockedGroups, executeTabGrouping, getGroupableTabs, getRunScope, loadGroupingSettings, lockedPartitionKey
+} from '../src/grouper.js';
+import { markProgrammaticGroupUpdate } from '../src/group-state.js';
 import {
   attachNewTab,
   createBackgroundClassifier,
@@ -665,6 +668,55 @@ test('Auto-group knows a Socials, rules or Review Later group by its members and
 });
 
 /* ------------------------------------------------------------------------ */
+/* Cleanup on a strip that already has groups                               */
+/* ------------------------------------------------------------------------ */
+
+test('a repeat cleanup keeps the live groups, leaves a collapsed one collapsed and moves only a new tab', async () => {
+  const W = 320;
+  const settings = { provider: 'offline', groupingStrategy: 'task' };
+  const tabs = makeTopicTabs(W, 32000, { food: 3, travel: 3 });
+  const { calls, groups } = installBrowser(tabs, { liveGroups: true });
+  await executeTabGrouping(W, settings);
+  const food = tabs[0].groupId;
+  const travel = tabs[3].groupId;
+  assert.ok(food !== -1 && travel !== -1 && food !== travel);
+  assert.deepEqual(calls.group.map(call => call.groupId), [undefined, undefined], 'an ungrouped strip gets new groups');
+  groups.find(group => group.id === food).collapsed = true;
+  groups.find(group => group.id === travel).collapsed = true;
+  calls.group.length = 0;
+  calls.update.length = 0;
+
+  const repeat = await executeTabGrouping(W, settings);
+  assert.equal(repeat.groupsCreated, 2);
+  assert.equal(repeat.outcome, 'complete');
+  assert.deepEqual(calls, { group: [], update: [] }, 'groups that are already right are not touched');
+
+  tabs.push({ ...makeTopicTabs(W, 32050, { food: 4 })[3], index: tabs.length });
+  await executeTabGrouping(W, settings);
+  assert.deepEqual(calls.group, [{ groupId: food, tabIds: [32053] }], 'only the new tab joins its live group');
+  assert.ok(calls.update.every(call => !('collapsed' in call)));
+  assert.deepEqual(groups.map(group => group.collapsed), [true, true]);
+});
+
+test('one live group is kept for one planned group only, and it takes the planned name', async () => {
+  const W = 321;
+  const tabs = makeTopicTabs(W, 32100, { food: 3, travel: 2 }).map(tab => ({ ...tab, groupId: 90 }));
+  const { calls, groups, session } = installBrowser(tabs, {
+    liveGroups: true, chromeGroups: [{ id: 90, windowId: W, title: 'Everything', color: 'grey', collapsed: true }]
+  });
+  const result = await executeTabGrouping(W, { provider: 'offline', groupingStrategy: 'task' });
+  const nameOf = id => result.groups.find(group => group.tabIds.includes(id)).name;
+  assert.ok(tabs.slice(0, 3).every(tab => tab.groupId === 90), 'the larger part keeps the live group');
+  assert.equal(groups.find(group => group.id === 90).title, nameOf(32100));
+  assert.equal(groups.find(group => group.id === 90).collapsed, true);
+  assert.equal(calls.group.length, 1);
+  assert.deepEqual([...calls.group[0].tabIds].sort(), [32103, 32104]);
+  assert.equal('groupId' in calls.group[0], false, 'the other part gets a group of its own');
+  assert.equal(groups.find(group => group.id === tabs[3].groupId).title, nameOf(32103));
+  assert.equal(session.foldnex_group_title_baseline_90, 'Everything', 'the shown title counts until Chrome reports the new one');
+});
+
+/* ------------------------------------------------------------------------ */
 /* Service worker wiring                                                    */
 /* ------------------------------------------------------------------------ */
 
@@ -722,6 +774,83 @@ test('the worker resolves private group members before reading or writing group-
   assert.deepEqual(Object.keys(session).filter(key => /^foldnex_(expected_group_update|group_title_baseline)_/.test(key)), []);
   assert.ok(!(PlanMemory.STORAGE_KEY in local));
   assert.deepEqual(local[LearningCache.STORAGE_KEY] || [], []);
+});
+
+test('a colour picked after naming a group is learned and survives the next cleanup; one on an automatic name is not', async () => {
+  const W = 322;
+  const tabs = makeTopicTabs(W, 32200, { food: 3 }).map(tab => ({ ...tab, groupId: 71 }));
+  const group = { id: 71, windowId: W, title: 'Food & Recipes', color: 'orange' };
+  const { session } = installBrowser(tabs, { chromeGroups: [group] });
+  const listeners = installWorkerEvents();
+  await import('../background.js?colour-after-name');
+  assert.ok(await waitFor(() => session.foldnex_group_title_baseline_71 === 'Food & Recipes'));
+  const learned = async () => (await PlanMemory.read()).names.map(record => [record.n, record.c]);
+
+  await listeners.groupUpdated({ ...group, color: 'cyan' });
+  await listeners.groupUpdated({ ...group, color: 'red' });
+  assert.deepEqual(await learned(), [], 'a colour does not turn an automatic name into the user\'s');
+
+  const named = { ...group, title: 'Weeknight Dinners', color: 'red' };
+  await listeners.groupUpdated(named);
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'red']]);
+  await listeners.groupUpdated({ ...named, color: 'purple' });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'purple']]);
+
+  const result = await executeTabGrouping(W, { provider: 'offline', groupingStrategy: 'task' });
+  assert.deepEqual(result.groups.map(item => [item.name, item.color]), [['Weeknight Dinners', 'purple']]);
+
+  // Foldnex's own update is not a choice, and the colour picked after it is.
+  await listeners.groupUpdated({ ...named, color: 'purple' });
+  await listeners.groupUpdated({ ...named, color: 'green' });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'green']]);
+
+  // Both listeners can run at once: a pick during Foldnex's own update is still the user's.
+  await markProgrammaticGroupUpdate(71, named.title, { color: 'blue', shownTitle: named.title });
+  await Promise.all([listeners.groupUpdated({ ...named, color: 'yellow' }), listeners.groupUpdated({ ...named, color: 'blue' })]);
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'yellow']]);
+
+  // A new browser session may not know the colour yet: a collapse then teaches nothing, a later pick does.
+  delete session.foldnex_group_color_baseline_71;
+  await listeners.groupUpdated({ ...named, color: 'pink', collapsed: true });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'yellow']]);
+  await listeners.groupUpdated({ ...named, color: 'cyan' });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'cyan']]);
+  listeners.groupRemoved({ id: 71 });
+  assert.ok(await waitFor(() => !Object.keys(session).some(key => key.endsWith('_71'))), 'a closed group leaves no state');
+});
+
+test('an event from just before Foldnex\'s own title change, or after a refused one, is not a rename', async () => {
+  const W = 323;
+  const tabs = makeTopicTabs(W, 32300, { food: 3 }).map(tab => ({ ...tab, groupId: 72 }));
+  const group = { id: 72, windowId: W, title: 'Old automatic name', color: 'orange', collapsed: true };
+  const { session } = installBrowser(tabs, { chromeGroups: [group] });
+  const listeners = installWorkerEvents();
+  await import('../background.js?event-before-own-update');
+  assert.ok(await waitFor(() => session.foldnex_group_color_baseline_72 === 'orange'));
+  const learned = async () => (await PlanMemory.read()).names.map(record => [record.n, record.c]);
+  const mark = () => markProgrammaticGroupUpdate(72, 'Recipes', { color: 'blue', shownTitle: group.title });
+
+  // The active tab joins, so Chrome opens the group before the new title is set.
+  await mark();
+  await Promise.all([
+    listeners.groupUpdated({ ...group, collapsed: false }),
+    listeners.groupUpdated({ ...group, collapsed: false, title: 'Recipes', color: 'blue' })
+  ]);
+  await listeners.groupUpdated({ ...group, title: 'Recipes', color: 'blue' });
+  assert.deepEqual(await learned(), []);
+  assert.equal(session.foldnex_expected_group_update_72, undefined);
+  // The old name typed again is the person's choice.
+  await listeners.groupUpdated({ ...group, collapsed: false });
+  assert.deepEqual(await learned(), [['Old automatic name', 'orange']]);
+
+  // Chrome refused the title: the group still shows the old one, also when the record has expired.
+  const before = await learned();
+  await mark();
+  await listeners.groupUpdated(group);
+  session.foldnex_expected_group_update_72.expiresAt = 0;
+  await listeners.groupUpdated({ ...group, collapsed: false });
+  assert.deepEqual(await learned(), before);
+  assert.equal(session.foldnex_group_title_baseline_72, group.title);
 });
 
 test('the first worker run of a browser session treats early tab events as restored tabs', async () => {
@@ -1332,8 +1461,8 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     await listeners.actionClicked({ windowId: W });
     await sleep(40); // the worker does not wait for the toolbar to paint
     for (const id of wTabs) {
-      assert.match(textOf(id), /^\d+G$/, 'groups created, not tabs');
-      assert.match(toolbar.shown.get(id).title, /^Foldnex cleanup: created \d+ groups?/);
+      assert.match(textOf(id), /^\d+G$/, 'groups, not tabs');
+      assert.match(toolbar.shown.get(id).title, /^Foldnex cleanup: placed \d+ groups?/);
     }
     for (const id of otherTabs) assert.ok(!textOf(id), 'another window shows nothing');
     assert.ok(toolbar.texts.some(([, text]) => text === '...'), 'loading was shown');
@@ -1360,7 +1489,7 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     for (const id of otherTabs) assert.match(textOf(id), /^\d+G$/);
     assert.equal(textOf(wTabs[0]), '=', 'the result for the other window is not shown here');
 
-    // Apply: a stored offer is applied and reported as groups created.
+    // Apply: a stored offer is applied and reported as groups placed.
     Object.assign(sync, { provider: 'openai', groupingStrategy: 'task' });
     await chrome.storage.local.set({ openaiApiKey: 'test-only' });
     const groupable = getGroupableTabs(await chrome.tabs.query({ windowId: W }));
@@ -1376,7 +1505,7 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     await sleep(40); // the worker does not wait for the toolbar to paint
     assert.equal(applied.result.success, true);
     assert.equal(textOf(wTabs[0]), '2G');
-    assert.match(toolbar.shown.get(wTabs[0]).title, /^Foldnex late grouping: created 2 groups/);
+    assert.match(toolbar.shown.get(wTabs[0]).title, /^Foldnex late grouping: placed 2 groups/);
     assert.match(textOf(otherTabs[0]), /^\d+G$/, 'the other window still shows its own result');
 
     // Applying an offer that no longer exists is a neutral "nothing changed", not a success.

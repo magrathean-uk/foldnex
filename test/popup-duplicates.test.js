@@ -115,9 +115,9 @@ test('a tab that did not close is reported apart from tabs that changed', async 
 test('the window line says what is grouped already and that a cleanup sorts it again', async () => {
   const grouped = (id, groupId) => page(id, `https://example.test/${id}`, { groupId });
   assert.match(line(await openPopup([grouped(1, 5), grouped(2, 5), grouped(3, 6)])),
-    /already grouped, 3 tabs in 2 groups\. A cleanup sorts them again and replaces 2 groups, including any you made\./);
+    /already grouped, 3 tabs in 2 groups\. A cleanup sorts them again and may rename or replace 2 groups, including any you made\./);
   assert.match(line(await openPopup([grouped(1, 5), grouped(2, 5), grouped(3, -1)])),
-    /1 of 3 tabs is not in a group\. A cleanup sorts all 3 again and replaces 1 group, even if you made it\./);
+    /1 of 3 tabs is not in a group\. A cleanup sorts all 3 again and may rename or replace 1 group, even if you made it\./);
   assert.match(line(await openPopup([grouped(1, -1), grouped(2, -1)])), /will group 2 tabs/);
 });
 
@@ -140,7 +140,7 @@ test('the estimate is hidden while the cleanup runs, and the result stays with n
     await sleep(30);
     assert.equal(popup.byId('decision').classList.contains('hidden'), false);
     assert.equal(popup.byId('statusBox').classList.contains('hidden'), false);
-    assert.match(popup.byId('statusMessage').textContent, /Created 1 group\./);
+    assert.match(popup.byId('statusMessage').textContent, /Sorted into 1 group\./);
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
@@ -150,5 +150,5 @@ test('a stored plan that Chrome again takes only in part is not reported as kept
   const popup = await openPopup([page(1, 'https://example.test/a'), page(2, 'https://example.test/b')],
     () => ({ success: true, outcome: 'partial', source: 'plan-upkeep', groupsCreated: 1, groupsAttempted: 3, duplicateTabsClosed: 0 }));
   await popup.byId('btnGroupTabs').click();
-  assert.match(popup.byId('statusMessage').textContent, /1 of 3 groups created\. Try again\./);
+  assert.match(popup.byId('statusMessage').textContent, /1 of 3 groups placed\. Try again\./);
 });

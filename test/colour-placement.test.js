@@ -56,6 +56,24 @@ test('an automatic colour beside a deliberate one rotates, the deliberate one st
   assert.notEqual(beta.color, alpha.color, 'the automatic neighbour rotates');
 });
 
+test('a saved rename keeps its colour beside the same one, also when it equals the automatic colour', async () => {
+  const settings = { provider: 'offline', groupingStrategy: 'site' };
+  const tabs = makeTabs(1, 300, { count: 4 });
+  tabs[0].url = 'https://alpha.example.com/a';
+  tabs[1].url = 'https://alpha.example.com/b';
+  tabs[2].url = 'https://www.sample-ledger.org/a';
+  tabs[3].url = 'https://www.sample-ledger.org/b';
+  const base = installBrowser(tabs.slice(2).map(tab => ({ ...tab })));
+  await executeTabGrouping(1, settings);
+  const automatic = base.calls.update[0].color;
+
+  const { local, calls } = installBrowser(tabs);
+  addRule(local, 'alpha.example.com', 'Alpha', automatic);
+  await LearningCache.learnGroupRename(tabs.slice(2), 'Taxes', automatic);
+  await executeTabGrouping(1, settings);
+  assert.deepEqual(colourByTitle(calls), { Alpha: automatic, Taxes: automatic });
+});
+
 test('same-name merges: the explicit colour wins, else the first colour', () => {
   const merged = mergeGroupsByName([
     { name: 'Docs', color: 'blue', tabIds: [1] },
