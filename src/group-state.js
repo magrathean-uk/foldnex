@@ -10,6 +10,7 @@
 const EXPECTED_UPDATE_PREFIX = 'foldnex_expected_group_update_';
 const GROUP_BASELINE_PREFIX = 'foldnex_group_title_baseline_';
 const GROUP_COLOR_PREFIX = 'foldnex_group_color_baseline_';
+const GROUP_UNTITLED_PREFIX = 'foldnex_group_untitled_';
 const EXPECTED_UPDATE_TTL_MS = 60_000;
 const privateGroupIds = new Set();
 const privateBaselines = new Map();
@@ -27,13 +28,19 @@ function colorKey(groupId) {
   return `${GROUP_COLOR_PREFIX}${groupId}`;
 }
 
+function untitledKey(groupId) {
+  return `${GROUP_UNTITLED_PREFIX}${groupId}`;
+}
+
+const stateKeys = groupId => [expectedKey(groupId), baselineKey(groupId), colorKey(groupId), untitledKey(groupId)];
+
 async function usePrivateState(groupId, options) {
   if (options?.incognito !== true && !privateGroupIds.has(groupId)) return false;
   if (!privateGroupIds.has(groupId)) {
     privateGroupIds.add(groupId);
     // Remove bookkeeping an older version may have stored for this private
     // group. No private title or record is sent to any storage area.
-    await chrome.storage?.session?.remove([expectedKey(groupId), baselineKey(groupId), colorKey(groupId)]);
+    await chrome.storage?.session?.remove(stateKeys(groupId));
   }
   return true;
 }
@@ -120,6 +127,26 @@ export async function noteGroupColor(groupId, color) {
   return known !== undefined;
 }
 
+/**
+ * Note when a group without a title was first seen, so that its first title can
+ * be told from one that was already there. An empty title is never stored as
+ * the starting point: that write could land after markProgrammaticGroupUpdate
+ * and turn Foldnex's own name into the person's.
+ */
+export async function noteUntitledGroup(groupId, seenAt = Date.now()) {
+  if (await usePrivateState(groupId)) return;
+  const stored = await chrome.storage.session.get([baselineKey(groupId), untitledKey(groupId)]);
+  if (baselineKey(groupId) in stored || untitledKey(groupId) in stored) return;
+  await chrome.storage.session.set({ [untitledKey(groupId)]: seenAt });
+}
+
+/** When the group was first seen without a title, or undefined. */
+export async function untitledGroupSince(groupId) {
+  if (await usePrivateState(groupId)) return undefined;
+  const key = untitledKey(groupId);
+  return (await chrome.storage.session.get(key))[key];
+}
+
 async function groupIsPrivate(group, windowLookups) {
   if (group.incognito === true) return true;
   if (typeof chrome.windows?.get === 'function' && Number.isInteger(group.windowId)) {
@@ -145,8 +172,14 @@ async function groupIsPrivate(group, windowLookups) {
   return true;
 }
 
-export async function seedGroupTitleBaselines(groups) {
-  const baselines = new Map();
+/**
+ * Give every group without a starting point one, on a worker start. A stored
+ * one is kept: the rename that woke the worker is told by the difference. So
+ * is a note that the group had no title, whose first title is still to be
+ * learned. `noteUntitled` notes the groups that have no title now.
+ */
+export async function seedGroupTitleBaselines(groups, { noteUntitled = false } = {}) {
+  const titles = new Map();
   const colors = new Map();
   const windowLookups = new Map();
   for (const group of Array.isArray(groups) ? groups : []) {
@@ -154,31 +187,29 @@ export async function seedGroupTitleBaselines(groups) {
     const incognito = await groupIsPrivate(group, windowLookups);
     if (await usePrivateState(group.id, { incognito })) {
       if (group.title) privateBaselines.set(group.id, group.title);
-    } else if (group.title) {
-      baselines.set(group.id, group.title);
-      if (group.color) colors.set(group.id, group.color);
+    } else if (group.title || noteUntitled) {
+      titles.set(group.id, group.title || '');
+      if (group.title && group.color) colors.set(group.id, group.color);
     }
   }
-  const shared = Object.fromEntries([...baselines]
-    .filter(([groupId]) => !privateGroupIds.has(groupId))
-    .map(([groupId, title]) => [baselineKey(groupId), title]));
-  if (Object.keys(shared).length > 0) await chrome.storage.session.set(shared);
-  // Only colours not known yet: the event that woke the worker may be a new pick.
-  const keys = [...colors.keys()].filter(groupId => !privateGroupIds.has(groupId)).map(colorKey);
-  if (keys.length === 0) return;
-  const known = await chrome.storage.session.get(keys);
-  const missing = [...colors].filter(([groupId]) => keys.includes(colorKey(groupId)) && known[colorKey(groupId)] === undefined);
-  if (missing.length > 0) await chrome.storage.session.set(Object.fromEntries(missing.map(([groupId, color]) => [colorKey(groupId), color])));
+  const shared = [...titles].filter(([groupId]) => !privateGroupIds.has(groupId));
+  if (shared.length === 0) return;
+  const known = await chrome.storage.session.get(shared.flatMap(([groupId]) => stateKeys(groupId)));
+  const fresh = {};
+  for (const [groupId, title] of shared) {
+    if (!(baselineKey(groupId) in known) && !(untitledKey(groupId) in known)) {
+      if (title) fresh[baselineKey(groupId)] = title;
+      else fresh[untitledKey(groupId)] = Date.now();
+    }
+    // The event that woke the worker may be a new pick, so a known colour stays.
+    if (colors.has(groupId) && !(colorKey(groupId) in known)) fresh[colorKey(groupId)] = colors.get(groupId);
+  }
+  if (Object.keys(fresh).length > 0) await chrome.storage.session.set(fresh);
 }
 
 export async function removeGroupState(groupId) {
   privateGroupIds.delete(groupId);
   privateBaselines.delete(groupId);
   privateExpectedUpdates.delete(groupId);
-  await chrome.storage.session.remove([expectedKey(groupId), baselineKey(groupId), colorKey(groupId)]);
+  await chrome.storage.session.remove(stateKeys(groupId));
 }
-
-export const GROUP_STATE_KEYS = Object.freeze({
-  EXPECTED_UPDATE_PREFIX,
-  GROUP_BASELINE_PREFIX
-});

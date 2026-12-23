@@ -89,7 +89,7 @@ test('the popup announces exactly the duplicates the cleanup closes', async () =
   ];
   const popup = await openPopup(tabs);
   // Tab 3 is a copy of tab 1; tabs 6 and 7 are copies of the pinned tab 8.
-  assert.match(line(popup), /will close 3 duplicate tabs, then group 4\./);
+  assert.match(line(popup), /^Closes 3 duplicates and sorts the other 4 tabs into groups\./);
 
   const open = tabs.map(tab => ({ ...tab }));
   chrome.tabs.get = async id => {
@@ -108,17 +108,17 @@ test('a tab that did not close is reported apart from tabs that changed', async 
   const popup = await openPopup(tabs, () => result);
   await popup.byId('btnGroupTabs').click();
   const text = popup.byId('statusMessage').textContent;
-  assert.match(text, /Removed no duplicate tabs \(1 expected; 1 tab did not close when asked and stays open\)\./);
+  assert.match(text, /Closed no duplicate tabs \(1 expected; 1 tab did not close when asked and stays open\)\./);
   assert.doesNotMatch(text, /changed or were protected/);
 });
 
 test('the window line says what is grouped already and that a cleanup sorts it again', async () => {
   const grouped = (id, groupId) => page(id, `https://example.test/${id}`, { groupId });
   assert.match(line(await openPopup([grouped(1, 5), grouped(2, 5), grouped(3, 6)])),
-    /already grouped, 3 tabs in 2 groups\. A cleanup sorts them again and may rename or replace 2 groups, including any you made\./);
+    /^These tabs are in groups already\. A cleanup sorts them again and may rename or replace the groups here, including any you made\./);
   assert.match(line(await openPopup([grouped(1, 5), grouped(2, 5), grouped(3, -1)])),
-    /1 of 3 tabs is not in a group\. A cleanup sorts all 3 again and may rename or replace 1 group, even if you made it\./);
-  assert.match(line(await openPopup([grouped(1, -1), grouped(2, -1)])), /will group 2 tabs/);
+    /^1 tab is not in a group yet\. A cleanup sorts all the tabs again and may rename or replace the group here, even if you made it\./);
+  assert.match(line(await openPopup([grouped(1, -1), grouped(2, -1)])), /^Sorts these tabs into groups\./);
 });
 
 test('the estimate is hidden while the cleanup runs, and the result stays with no timer', async () => {
@@ -140,7 +140,7 @@ test('the estimate is hidden while the cleanup runs, and the result stays with n
     await sleep(30);
     assert.equal(popup.byId('decision').classList.contains('hidden'), false);
     assert.equal(popup.byId('statusBox').classList.contains('hidden'), false);
-    assert.match(popup.byId('statusMessage').textContent, /Sorted into 1 group\./);
+    assert.match(popup.byId('statusMessage').textContent, /Sorted into 1 group on this device\./);
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }

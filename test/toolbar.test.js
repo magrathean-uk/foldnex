@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { badgeCount, BADGE_MAX, createToolbar, describeOutcome } from '../src/toolbar.js';
+import { badgeCount, BADGE_MAX, createToolbar, describeOutcome, TOOLBAR_TABS_KEY } from '../src/toolbar.js';
 import { describeCommand, formatShortcut } from '../src/shortcuts.js';
 
-/** A toolbar over synthetic windows; each tab keeps the last badge, colour and title set for it. */
-function setup(windows = { 1: [101, 102], 2: [201] }) {
+/**
+ * A toolbar over synthetic windows; each tab keeps the last badge, colour, title
+ * and popup set for it. The first tab of a window is active until `active` says
+ * otherwise. `store` is session storage, which outlasts a toolbar.
+ */
+function setup(windows = { 1: [101, 102], 2: [201] }, { store = {}, privateWindows = [] } = {}) {
+  const active = Object.fromEntries(Object.entries(windows).map(([windowId, ids]) => [windowId, ids[0]]));
   const tabs = new Map();
   const calls = [];
   const timers = [];
@@ -16,12 +21,18 @@ function setup(windows = { 1: [101, 102], 2: [201] }) {
   const action = {
     async setBadgeText({ tabId, text }) { record(tabId, 'text', text); },
     async setBadgeBackgroundColor({ tabId, color }) { record(tabId, 'colour', color); },
-    async setTitle({ tabId, title }) { record(tabId, 'title', title); }
+    async setTitle({ tabId, title }) { record(tabId, 'title', title); },
+    async setPopup({ tabId, popup }) { record(tabId, 'popup', popup); }
   };
   const toolbar = createToolbar({
     action,
-    queryTabs: async windowId => (windows[windowId] || []).map(id => ({ id, windowId })),
+    queryTabs: async windowId => (windows[windowId] || [])
+      .map(id => ({ id, windowId, active: active[windowId] === id, incognito: privateWindows.includes(windowId) })),
     idleTitle: 'Idle title',
+    session: () => ({
+      async get(key) { return key in store ? { [key]: structuredClone(store[key]) } : {}; },
+      async set(values) { Object.assign(store, structuredClone(values)); }
+    }),
     timers: {
       set(fn, ms) { const timer = { fn, ms, live: true }; timers.push(timer); return timer; },
       clear(timer) { timer.live = false; }
@@ -29,7 +40,7 @@ function setup(windows = { 1: [101, 102], 2: [201] }) {
   });
   const fire = timer => { if (timer.live) { timer.live = false; timer.fn(); } };
   const settle = () => new Promise(resolve => setImmediate(resolve));
-  return { toolbar, tabs, calls, timers, fire, settle };
+  return { toolbar, tabs, calls, timers, fire, settle, active, store };
 }
 
 test('badge counts never exceed four characters, even for very large counts', () => {
@@ -56,13 +67,17 @@ test('every outcome has its own badge and a title naming operation, outcome and 
     cleanupOffer: ['cleanup', { success: true, outcome: 'unchanged', groupsCreated: 0, planOffer: true }],
     cleanupPartial: ['cleanup', { success: true, outcome: 'partial', groupsCreated: 2 }],
     cleanupFailed: ['cleanup', { success: true, outcome: 'failed', groupsCreated: 0 }],
+    cleanupFallback: ['cleanup', { success: true, outcome: 'complete', groupsCreated: 3, fallbackUsed: true, fallbackCode: 'auth' }],
+    cleanupFallbackUnknown: ['cleanup', { success: true, outcome: 'complete', groupsCreated: 3, fallbackUsed: true, fallbackCode: 'something_new' }],
     ungrouped: ['ungroup', { ungroupedCount: 5, outcome: 'complete' }],
     ungroupNothing: ['ungroup', { ungroupedCount: 0, outcome: 'unchanged' }],
     ungroupPartial: ['ungroup', { ungroupedCount: 5, outcome: 'partial' }],
     ungroupFailed: ['ungroup', { ungroupedCount: 0, outcome: 'failed' }],
     applied: ['apply', { success: true, groupsCreated: 2 }],
     applyChanged: ['apply', { success: false, reason: 'changed' }],
+    applySettingsChanged: ['apply', { success: false, reason: 'settings-changed' }],
     applyPartial: ['apply', { success: false, reason: 'failed', groupsCreated: 1 }],
+    applyPartialKept: ['apply', { success: false, reason: 'failed', groupsCreated: 1, offerKept: true }],
     applyFailed: ['apply', { success: false, reason: 'failed', groupsCreated: 0 }]
   };
   for (const [name, [kind, result]] of Object.entries(cases)) {
@@ -93,6 +108,13 @@ test('every outcome has its own badge and a title naming operation, outcome and 
   assert.equal(shown.get('applied').text, '2G');
   assert.equal(shown.get('applyPartial').text, '1!');
   assert.equal(shown.get('applyFailed').text, 'ERR');
+  // Groups made on this device in place of the chosen engine are not shown as its success.
+  assert.equal(shown.get('cleanupFallback').text, '3L');
+  assert.notEqual(shown.get('cleanupFallback').colour, shown.get('cleanupGrouped').colour);
+  assert.match(shown.get('cleanupFallback').title, /placed 3 groups on this device; the API key is missing or was rejected/);
+  assert.match(shown.get('cleanupFallbackUnknown').title, /on this device; the engine failed/);
+  assert.match(shown.get('applySettingsChanged').title, /not applied, it was made with another engine or strategy/);
+  assert.match(shown.get('applyPartialKept').title, /open Foldnex to apply the rest/);
   // Success, partial, failed and neutral each have a different colour.
   const colours = new Set(['cleanupGrouped', 'cleanupPartial', 'cleanupFailed', 'cleanupUnchanged'].map(name => shown.get(name).colour));
   assert.equal(colours.size, 4);
@@ -104,7 +126,7 @@ test('every outcome has its own badge and a title naming operation, outcome and 
   assert.equal(describeOutcome('ungroup', { ungroupedCount: 123456, outcome: 'complete' }).text.length <= BADGE_MAX, true);
 });
 
-test('a result is shown only on the tabs of its own window and the idle title returns on expiry', async () => {
+test('a result is shown only in its own window and the idle title returns on expiry', async () => {
   const { toolbar, tabs, timers, fire, settle } = setup();
   await toolbar.loading(1, 'cleanup');
   assert.equal(tabs.get(101).text, '...');
@@ -113,7 +135,7 @@ test('a result is shown only on the tabs of its own window and the idle title re
 
   await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 3 });
   assert.equal(tabs.get(101).text, '3G');
-  assert.equal(tabs.get(102).text, '3G');
+  assert.equal(tabs.get(102), undefined, 'a tab nobody looks at is not painted');
   assert.equal(tabs.get(201), undefined);
 
   fire(timers.at(-1));
@@ -164,7 +186,7 @@ test('a waiting late grouping shows on its window only and reverts to idle when 
   const { toolbar, tabs } = setup();
   await toolbar.setOffered(1, true);
   assert.equal(tabs.get(101).text, 'PLAN');
-  assert.match(tabs.get(102).title, /late grouping is waiting/);
+  assert.match(tabs.get(101).title, /late grouping is waiting/);
   assert.equal(tabs.get(201), undefined);
 
   await toolbar.setOffered(1, false);
@@ -194,6 +216,100 @@ test('a late request in flight shows WAIT, and its settling clears it', async ()
   await toolbar.setPending(1, false);
   assert.equal(tabs.get(101).text, '');
   assert.equal(tabs.get(101).title, 'Idle title');
+});
+
+test('the tab the person switches to takes the badge while there is something to show, and every painted tab is cleared', async () => {
+  const many = Array.from({ length: 300 }, (_, index) => 1000 + index);
+  const { toolbar, tabs, calls, timers, fire, settle, active } = setup({ 1: many, 2: [201] });
+  await toolbar.showTab(1, 1001);
+  assert.deepEqual(calls, [], 'an idle window paints nothing');
+
+  await toolbar.finish(1, 'cleanup', { success: true, outcome: 'unchanged', groupsCreated: 0, planPending: true });
+  fire(timers.at(-1));
+  await settle();
+  assert.deepEqual([...tabs.keys()], [1000], 'only the active tab of 300');
+
+  // A new tab is opened and shown, or a shown tab loads another page and loses its values.
+  active[1] = 1007;
+  await toolbar.showTab(1, 1007);
+  assert.equal(tabs.get(1007).text, 'WAIT');
+  tabs.delete(1007);
+  await toolbar.showTab(1, 1007);
+  assert.equal(tabs.get(1007).text, 'WAIT');
+  await toolbar.showTab(2, 201);
+  assert.equal(tabs.get(201), undefined, 'a tab of another window takes nothing');
+
+  await toolbar.setPending(1, false);
+  assert.deepEqual([...tabs].map(([id, shown]) => [id, shown.text, shown.title]), [[1000, '', 'Idle title'], [1007, '', 'Idle title']]);
+  calls.length = 0;
+  await toolbar.setOffered(1, false);
+  assert.deepEqual(calls, [], 'an idle window with nothing painted is left alone');
+});
+
+test('in direct mode only the tab in view of a window with a waiting grouping opens the popup', async () => {
+  const { toolbar, tabs } = setup();
+  toolbar.setDirect(true);
+  await toolbar.loading(2);
+  assert.equal(tabs.get(201).popup, '');
+  await toolbar.setOffered(1, true);
+  assert.equal(tabs.get(101).popup, 'popup.html');
+  assert.equal(tabs.get(102), undefined);
+  await toolbar.showTab(1, 102);
+  assert.equal(tabs.get(102).popup, 'popup.html');
+  await toolbar.setOffered(1, false);
+  assert.deepEqual([101, 102].map(id => tabs.get(id).popup), ['', ''], 'the direct click returns');
+
+  const other = setup();
+  other.toolbar.setDirect(false);
+  await other.toolbar.setOffered(1, true);
+  assert.equal('popup' in other.tabs.get(101), false, 'popup mode sets no popup for a tab');
+});
+
+test('a restarted worker clears what an earlier one painted, and a private window is not recorded', async () => {
+  const store = {};
+  const first = setup(undefined, { store, privateWindows: [2] });
+  await first.toolbar.setOffered(1, true);
+  await first.toolbar.showTab(1, 102);
+  await first.toolbar.loading(2);
+  await first.settle();
+  assert.deepEqual(store[TOOLBAR_TABS_KEY], { 1: [101, 102] });
+
+  const second = setup(undefined, { store });
+  assert.deepEqual(await second.toolbar.remembered(), [1]);
+  assert.deepEqual(second.calls, [], 'nothing is painted by the start itself');
+  await second.toolbar.setOffered(1, false);
+  assert.deepEqual([101, 102].map(id => second.tabs.get(id).text), ['', '']);
+  await second.settle();
+  assert.deepEqual(store[TOOLBAR_TABS_KEY], {});
+});
+
+test('a painted tab that moves takes the values of its new window, and a closed one is forgotten', async () => {
+  const { toolbar, tabs, calls, settle, store } = setup();
+  await toolbar.setOffered(1, true);
+  await toolbar.moveTab(101, 2);
+  assert.equal(tabs.get(101).text, '', 'nothing waits in the new window');
+  assert.equal(tabs.get(101).title, 'Idle title');
+  calls.length = 0;
+  await toolbar.moveTab(102, 2);
+  assert.deepEqual(calls, [], 'a tab that was never painted is not touched');
+
+  await toolbar.showTab(1, 102);
+  await toolbar.forgetTab(102);
+  await settle();
+  assert.deepEqual(store[TOOLBAR_TABS_KEY], {});
+});
+
+test('a refusal because of another window shows in the window of the click only, and goes by itself', async () => {
+  const { toolbar, tabs, timers, fire, settle } = setup();
+  await toolbar.loading(1, 'cleanup');
+  await toolbar.busy(2);
+  assert.equal(tabs.get(201).text, 'BUSY');
+  assert.equal(tabs.get(201).title, 'Foldnex: busy in another window; try again in a moment');
+  assert.equal(tabs.get(101).text, '...');
+  fire(timers.at(-1));
+  await settle();
+  assert.equal(tabs.get(201).text, '');
+  assert.equal(tabs.get(101).text, '...');
 });
 
 test('shortcuts follow what Chrome reports on Mac and other desktop platforms', () => {
@@ -228,7 +344,7 @@ test('the default timers run where setTimeout and clearTimeout check their recei
   const badges = [];
   const toolbar = createToolbar({
     action: { async setBadgeText({ text }) { badges.push(text); } },
-    queryTabs: async () => [{ id: 101 }]
+    queryTabs: async () => [{ id: 101, active: true }]
   });
   await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 3 });
   await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 4 });
@@ -246,7 +362,7 @@ test('the default timers pass on the delay, cancel the earlier timer and return 
   const badges = [];
   const toolbar = createToolbar({
     action: { async setBadgeText({ text }) { badges.push(text); } },
-    queryTabs: async () => [{ id: 101 }]
+    queryTabs: async () => [{ id: 101, active: true }]
   });
   await toolbar.finish(1, 'cleanup', { success: true, outcome: 'complete', groupsCreated: 3 });
   await toolbar.finish(1, 'cleanup', { success: true, outcome: 'partial', groupsCreated: 4 });

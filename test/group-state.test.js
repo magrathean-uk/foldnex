@@ -183,3 +183,40 @@ test('removing a private group clears memory and allows an ID reused by an ordin
   assert.equal(session.foldnex_group_title_baseline_104, 'Public replacement');
   assert.equal(await state.consumeProgrammaticGroupUpdate({ id: 104, title: 'Public replacement' }), true);
 });
+
+test('a worker start keeps the known title of a group and gives a starting point only to groups without one', async () => {
+  const { session } = installStorage();
+  const state = await freshState();
+  chrome.windows = { async get(id) { return { id, incognito: false }; } };
+  session.foldnex_group_title_baseline_110 = 'Shopping';
+  await state.noteUntitledGroup(111, 5000);
+  await state.seedGroupTitleBaselines([
+    { id: 110, windowId: 1, title: 'Invoices' },
+    { id: 111, windowId: 1, title: 'Reading list' },
+    { id: 112, windowId: 1, title: 'Recipes' },
+    { id: 113, windowId: 1, title: '' }
+  ]);
+  assert.equal(await state.getGroupTitleBaseline(110), 'Shopping', 'the rename that woke the worker still shows as a difference');
+  assert.equal(await state.getGroupTitleBaseline(111), undefined, 'a first title is still to be learned');
+  assert.equal(await state.untitledGroupSince(111), 5000);
+  assert.equal(await state.getGroupTitleBaseline(112), 'Recipes');
+  assert.equal(await state.untitledGroupSince(113), undefined, 'not noted unless asked: Chrome may still be restoring groups');
+
+  await state.seedGroupTitleBaselines([{ id: 113, windowId: 1, title: '' }], { noteUntitled: true });
+  assert.ok(await state.untitledGroupSince(113) > 0);
+  assert.equal(await state.getGroupTitleBaseline(113), undefined, 'an empty title is never a starting point');
+  await state.removeGroupState(113);
+  assert.equal(await state.untitledGroupSince(113), undefined);
+});
+
+test('a group that Foldnex has titled is never noted as untitled, and a private one leaves no note in storage', async () => {
+  const { session } = installStorage();
+  const state = await freshState();
+  await state.markProgrammaticGroupUpdate(120, 'Recipes');
+  await state.noteUntitledGroup(120);
+  assert.equal(await state.untitledGroupSince(120), undefined);
+  await state.markProgrammaticGroupUpdate(121, 'Private title', { incognito: true });
+  await state.noteUntitledGroup(121);
+  assert.equal(await state.untitledGroupSince(121), undefined);
+  assert.ok(!Object.keys(session).some(key => key.endsWith('_121')));
+});

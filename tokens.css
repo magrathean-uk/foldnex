@@ -38,7 +38,6 @@
   --surface-inverse: #202b3d;
   --ink-inverse: #ffffff;
   --on-danger: #ffffff;
-  --toggle-thumb: #ffffff;
   --text-3: #667182;
   --info: #1f6f86;
   --track: rgba(89, 103, 122, .18);
@@ -52,46 +51,23 @@
   --group-purple: #9334e6; --group-cyan: #007b83; --group-orange: #e8710a;
 
   --font: system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: var(--font);
   --fs-caption: .75rem; --lh-caption: 1rem;
   --fs-body: .875rem; --lh-body: 1.25rem;
-  --fs-metric: 1.375rem; --lh-metric: 1.75rem;
   --fs-title: 1.75rem; --lh-title: 2.125rem;
   --weight-regular: 400; --weight-semibold: 600;
   --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
-  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px;
-  --space-12: 48px;
+  --space-6: 24px;
   --radius: 0px; --radius-hover: 10px;
-  --target: 44px; --control-height: var(--target); --control-height-sm: var(--target);
+  --target: 44px; --control-height: var(--target);
   --popup-width: 400px; --section-head-height: 48px;
   --focus-width: 2px; --focus-offset: 2px;
-  --duration-ack: 200ms; --duration-swap: 300ms; --duration-value: 350ms;
-  --duration-show: 600ms; --duration-reduced: 120ms;
+  --duration-ack: 200ms;
   --ease-out: cubic-bezier(0, 0, .58, 1);
-  --ease-snappy: cubic-bezier(.22, 1, .36, 1);
   --shadow-pop: 0 8px 24px rgba(0, 0, 0, .12);
 
-  /* Temporary names consumed by the existing popup and Settings sheets. */
-  --page: var(--frame); --surface-sunken: var(--worksheet);
-  --surface-hover: var(--tint-hover);
-  --ink: var(--text); --muted: var(--text-2); --quiet: var(--text-2);
-  --line: var(--hairline); --line-strong: var(--rule);
-  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--text)); --accent-ink: var(--accent);
-  --accent-soft: var(--worksheet); --focus: var(--focus-ring);
-  --success-soft: var(--worksheet); --success-line: var(--rule);
-  --warning-soft: var(--worksheet); --warning-line: var(--rule);
-  --danger-soft: var(--worksheet); --danger-line: var(--rule);
-  --toggle-off: var(--control-border);
-  --text-2xs: var(--fs-caption); --text-xs: var(--fs-caption);
-  --text-sm: var(--fs-body); --text-md: var(--fs-body);
-  --text-lg: var(--fs-body); --text-xl: var(--fs-metric);
-  --text-2xl: var(--fs-title); --text-3xl: var(--fs-metric);
-  --weight-medium: var(--weight-regular); --weight-bold: var(--weight-semibold);
-  --leading-tight: 1.25; --leading: 1.428571;
-  --radius-sm: var(--radius); --radius-lg: var(--radius);
-  --shadow-1: none; --shadow-2: var(--shadow-pop); --shadow-thumb: none;
-  --duration-fast: var(--duration-ack); --duration: var(--duration-ack);
-  --ease: var(--ease-out);
+  /* Values of their own that the shared rules below read. */
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--text));
+  --leading: 1.428571; --shadow-1: none;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -104,7 +80,7 @@
     --warning: #ffb847; --danger: #ff736b;
     --control-border: #8996a7; --control-border-hover: var(--text-2);
     --surface-inverse: #f1f4f8; --ink-inverse: #151922;
-    --on-danger: #000000; --toggle-thumb: #ffffff;
+    --on-danger: #000000;
     --text-3: #8996a7; --info: #7cc7dc; --track: rgba(181, 192, 206, .18);
     --tint-accent: rgba(91, 216, 138, .1); --tint-warning: rgba(255, 184, 71, .1);
     --tint-danger: rgba(255, 115, 107, .1);
@@ -141,9 +117,9 @@
   -webkit-font-smoothing: antialiased;
 }
 
-html, body { margin: 0; background: var(--page); }
+html, body { margin: 0; background: var(--frame); }
 body {
-  color: var(--ink);
+  color: var(--text);
   font-family: var(--font);
   line-height: var(--leading);
   -webkit-font-smoothing: antialiased;
@@ -151,15 +127,13 @@ body {
 button, select, input { font: inherit; color: inherit; }
 button, select, label { -webkit-tap-highlight-color: transparent; }
 button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 ::selection { color: var(--on-accent); background: var(--accent); }
 
-/* Brand mark, drawn by both pages from the same two classes. */
+/* Brand mark: both pages show the toolbar icon itself. */
 .brand-mark { width: 20px; height: 20px; flex: none; }
-.brand-mark-tile { fill: var(--accent); }
-.brand-mark-lines { fill: none; stroke: var(--on-accent); stroke-width: 2.6; stroke-linecap: round; }
 
 /* The one filled action: the same hover and disabled treatment on both pages. */
 .primary-btn:hover:not(:disabled), .btn.fill:hover:not(:disabled) { background: var(--accent-hover); }
@@ -175,7 +149,7 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--control-border);
   cursor: pointer;
-  transition: background-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
+  transition: background-color var(--duration-ack) var(--ease-out), box-shadow var(--duration-ack) var(--ease-out);
 }
 .slider::before {
   content: "";
@@ -184,13 +158,13 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   left: 4px;
   width: 16px;
   height: 16px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
   background: var(--control-border);
-  transition: transform var(--duration) var(--ease), background-color var(--duration) var(--ease);
+  transition: transform var(--duration-ack) var(--ease-out), background-color var(--duration-ack) var(--ease-out);
 }
 .switch input:checked + .slider { background: var(--accent); box-shadow: none; }
 .switch input:checked + .slider::before { background: var(--on-accent); transform: translateX(16px); }
-.switch input:focus-visible + .slider { outline: 2px solid var(--focus); outline-offset: 2px; }
+.switch input:focus-visible + .slider { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .switch input:disabled + .slider { cursor: not-allowed; opacity: .5; }
 
 /* Strategy: a two-way segmented control. Pages set the width, label size and
@@ -203,8 +177,8 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   padding: 3px;
   border: 0;
   border-radius: var(--radius);
-  background: var(--surface-sunken);
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: var(--worksheet);
+  box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .strategy-choice label { position: relative; min-width: 0; cursor: pointer; }
 .strategy-choice input { position: absolute; opacity: 0; pointer-events: none; }
@@ -215,16 +189,16 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   justify-content: center;
   padding: var(--space-1) var(--space-3);
   border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  color: var(--muted);
+  border-radius: var(--radius);
+  color: var(--text-2);
   line-height: 1.3;
-  transition: color var(--duration-fast) var(--ease), background-color var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease);
+  transition: color var(--duration-ack) var(--ease-out), background-color var(--duration-ack) var(--ease-out), border-color var(--duration-ack) var(--ease-out);
 }
-.strategy-choice small { color: var(--quiet); }
-.strategy-choice label:hover span { color: var(--ink); }
-.strategy-choice input:checked + span { border-color: var(--control-border); color: var(--ink); background: var(--surface); box-shadow: var(--shadow-1); }
-.strategy-choice input:checked + span small { color: var(--muted); }
-.strategy-choice input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+.strategy-choice small { color: var(--text-2); }
+.strategy-choice label:hover span { color: var(--text); }
+.strategy-choice input:checked + span { border-color: var(--control-border); color: var(--text); background: var(--surface); box-shadow: var(--shadow-1); }
+.strategy-choice input:checked + span small { color: var(--text-2); }
+.strategy-choice input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 @media (forced-colors: active) {
   .slider { border: 1px solid ButtonText; }

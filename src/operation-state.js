@@ -13,6 +13,8 @@
  * session storage, reports it as interrupted and never resumes it.
  */
 
+import { QUALITY_CODES } from './run-quality.js';
+
 export const OPERATION_STATE_KEY = 'foldnex_operation_state_v1';
 /** How long a finished operation's outcome is offered to a reopened popup. */
 export const RECENT_OUTCOME_MS = 10 * 60 * 1000;
@@ -24,6 +26,19 @@ const MAX_RECENT = 8;
 const KINDS = new Set(['cleanup', 'apply', 'ungroup']);
 const PHASES = new Set(['starting', 'duplicates', 'planning', 'requesting', 'placing', 'applying', 'ungrouping']);
 const OUTCOMES = new Set(['complete', 'partial', 'failed', 'unchanged', 'interrupted']);
+/** Why an operation could not run or finish, as told to the popup. The raw error stays in the worker's console. */
+export const FAILURE_CODES = Object.freeze(['busy', 'window-closed', 'storage', 'chrome-refused', 'setup', 'unexpected']);
+
+/** The fixed code for an error thrown during an operation. */
+export function classifyFailure(error) {
+  if (FAILURE_CODES.includes(error?.code)) return error.code;
+  const message = String(error?.message || '');
+  if (/no window with id|no current window|window (?:was |is )?closed/i.test(message)) return 'window-closed';
+  if (/tabs? cannot be|dragging a tab|no (?:tab|group) with id|cannot (?:group|move|edit)/i.test(message)) return 'chrome-refused';
+  if (/quota|storage|IO error|corruption/i.test(message)) return 'storage';
+  if (/not configured|API key|unsupported/i.test(message)) return 'setup';
+  return 'unexpected';
+}
 
 let operationCounter = 0;
 
@@ -36,16 +51,22 @@ function newOperationId() {
 /** Only fixed, content-free fields of a result survive into the outcome. */
 function summarise(result) {
   const summary = {};
-  for (const key of ['groupsCreated', 'duplicateTabsClosed', 'duplicateTabsRefused', 'ungroupedCount', 'remainingGroups', 'unplacedTabs', 'upkeepAttached', 'upkeepReview']) {
+  for (const key of ['groupsCreated', 'duplicateTabsClosed', 'duplicateTabsRefused', 'ungroupedCount', 'remainingGroups', 'unplacedTabs', 'upkeepAttached', 'upkeepReview',
+    'tabsConfirmed', 'totalTabs', 'groupsFailed', 'titlesFailed', 'upkeepFailed', 'ungroupFailed']) {
     const value = Number(result?.[key]);
     if (Number.isFinite(value) && value >= 0) summary[key] = value;
   }
-  for (const key of ['source', 'fallbackCode', 'provider']) {
+  for (const key of ['source', 'fallbackCode', 'provider', 'reason']) {
     if (typeof result?.[key] === 'string' && result[key].length <= 40) summary[key] = result[key];
   }
-  for (const key of ['fallbackUsed', 'planReviewOnly', 'planOffer']) {
+  for (const key of ['fallbackUsed', 'planReviewOnly', 'planOffer', 'planEngine', 'offerKept', 'notRemembered']) {
     if (result?.[key]) summary[key] = true;
   }
+  // The status alone, never the wording it stood in.
+  const httpStatus = Number(/\bHTTP (\d{3})\b/.exec(String(result?.fallbackReason || ''))?.[1]);
+  if (httpStatus) summary.fallbackHttpStatus = httpStatus;
+  const codes = (Array.isArray(result?.qualityCodes) ? result.qualityCodes : []).filter(code => QUALITY_CODES.includes(code));
+  if (codes.length > 0) summary.qualityCodes = codes;
   if (Number.isFinite(Number(result?.groupsAttempted))) summary.groupsAttempted = Number(result.groupsAttempted);
   return summary;
 }
@@ -61,6 +82,7 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
   let active = null;        // the operation in flight, in this worker only
   let recent = new Map();   // windowId -> outcome
   let lateWaiting = new Map(); // windowId -> {operationId, incognito:false}: a reply was promised and has not landed
+  let lateFailures = new Map(); // windowId -> {operationId, code, httpStatus, at}: a promised reply that will not come (ordinary windows only)
   let writeChain = Promise.resolve();
 
   /** Ordinary windows only are mirrored; an unknown window is treated as private. */
@@ -69,7 +91,8 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     if (!store?.set) return writeChain;
     const stored = {
       active: active && active.incognito === false ? publicActive(active) : null,
-      recent: [...recent.entries()].filter(([, outcome]) => outcome.incognito === false).map(([windowId, outcome]) => ({ windowId, ...outcome }))
+      recent: [...recent.entries()].filter(([, outcome]) => outcome.incognito === false).map(([windowId, outcome]) => ({ ...outcome, windowId })),
+      lateFailures: [...lateFailures.entries()].map(([windowId, failure]) => ({ ...failure, windowId }))
     };
     writeChain = writeChain.then(() => store.set({ [OPERATION_STATE_KEY]: stored })).catch(() => {});
     return writeChain;
@@ -101,6 +124,8 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     const cutoff = now() - RECENT_OUTCOME_MS;
     for (const [windowId, outcome] of recent) if (outcome.finishedAt < cutoff) recent.delete(windowId);
     while (recent.size > MAX_RECENT) recent.delete(recent.keys().next().value);
+    for (const [windowId, failure] of lateFailures) if (failure.at < cutoff) lateFailures.delete(windowId);
+    while (lateFailures.size > MAX_RECENT) lateFailures.delete(lateFailures.keys().next().value);
   }
 
   /** Read what an earlier worker left. Whatever was in flight is interrupted, never resumed. */
@@ -108,9 +133,16 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     let data = null;
     try { data = (await session()?.get?.(OPERATION_STATE_KEY))?.[OPERATION_STATE_KEY]; } catch { /* nothing kept */ }
     if (!data || typeof data !== 'object') return;
+    // First, while `recent` holds only this worker's own runs: a later run supersedes a failed reply.
+    for (const entry of Array.isArray(data.lateFailures) ? data.lateFailures : []) {
+      const { windowId, ...failure } = entry || {};
+      if (Number.isInteger(windowId) && Number.isFinite(failure.at) && !recent.has(windowId)
+        && !lateFailures.has(windowId) && active?.windowId !== windowId) lateFailures.set(windowId, failure);
+    }
     for (const entry of Array.isArray(data.recent) ? data.recent : []) {
       if (Number.isInteger(entry?.windowId) && OUTCOMES.has(entry.outcome) && entry.incognito === false && Number.isFinite(entry.finishedAt)) {
-        if (!recent.has(entry.windowId)) recent.set(entry.windowId, { ...entry, windowId: undefined });
+        const { windowId, ...outcome } = entry;
+        if (!recent.has(windowId)) recent.set(windowId, outcome);
       }
     }
     const lost = data.active;
@@ -142,7 +174,10 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     if (!KINDS.has(kind)) throw new Error('Unknown operation');
     if (active) return null;
     // A new run on a window supersedes any reply promised to an earlier one.
-    if (Number.isInteger(windowId)) lateWaiting.delete(windowId);
+    if (Number.isInteger(windowId)) {
+      lateWaiting.delete(windowId);
+      lateFailures.delete(windowId);
+    }
     const startedAt = now();
     const op = {
       operationId: newOperationId(),
@@ -168,6 +203,8 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
 
     const handle = {
       operationId: op.operationId,
+      /** Whether a request has gone out to the provider. */
+      dispatched: () => op.dispatched,
       /** Report progress; fixed fields only. */
       phase(update = {}) {
         if (active !== op) return;
@@ -181,8 +218,8 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
         op.updatedAt = now();
         changed();
       },
-      /** Release the lock and record the outcome for the window. */
-      finish(result, { error = false, lateReply = false } = {}) {
+      /** Release the lock and record the outcome for the window. `code` says why it failed (FAILURE_CODES). */
+      finish(result, { error = false, code = null, lateReply = false } = {}) {
         if (active !== op) return;
         active = null;
         let outcome;
@@ -202,12 +239,14 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
           summary: summarise(result)
         };
         if (op.dispatched && op.provider) record.provider = op.provider;
+        if (outcome === 'failed' && FAILURE_CODES.includes(code)) record.code = code;
         if (op.windowId !== null) {
           recent.set(op.windowId, record);
           // A reply that missed the click's deadline is still out: remember it
           // for this window (ordinary windows only; the worker never sends from a private one).
           if (lateReply && !op.lateSettled && record.incognito === false) lateWaiting.set(op.windowId, { operationId: op.operationId, since: now() });
           else lateWaiting.delete(op.windowId);
+          if (lateReply && op.lateFailure && record.incognito === false) noteLateFailure(op.windowId, op.operationId, op.lateFailure);
         }
         pruneRecent();
         changed();
@@ -216,16 +255,46 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     return handle;
   }
 
-  /** A promised late reply landed, failed or was cancelled for the window. */
-  function lateSettled(windowId) {
+  /** Keep why a promised reply will not come: a fixed fallback code and an HTTP status, or nothing known. */
+  function noteLateFailure(windowId, operationId, failure) {
+    const httpStatus = Number(failure.httpStatus);
+    lateFailures.set(windowId, {
+      operationId,
+      code: typeof failure.code === 'string' && /^[a-z_-]{1,40}$/.test(failure.code) ? failure.code : null,
+      httpStatus: Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599 ? httpStatus : null,
+      at: now()
+    });
+  }
+
+  /** A promised late reply landed or was cancelled for the window, or failed (`failure`: { code, httpStatus }). */
+  function lateSettled(windowId, failure = null) {
     // Settled before the click that promised it returned: that click must not wait for it.
-    if (active && active.windowId === windowId) active.lateSettled = true;
-    if (lateWaiting.delete(windowId)) changed();
+    if (active && active.windowId === windowId) {
+      active.lateSettled = true;
+      active.lateFailure = failure;
+    }
+    const waiting = lateWaiting.get(windowId);
+    if (!waiting) return;
+    lateWaiting.delete(windowId);
+    if (failure) noteLateFailure(windowId, waiting.operationId, failure);
+    changed();
+  }
+
+  /** A popup has shown this operation's result: later popups are not given it again. */
+  async function markShown(operationId) {
+    await restored;
+    if (typeof operationId !== 'string' || !operationId) return;
+    let known = false;
+    for (const results of [recent, lateFailures]) {
+      for (const [windowId, entry] of results) if (entry.operationId === operationId) known = results.delete(windowId) || known;
+    }
+    // Popups are not told: the one that showed the result still has it on screen.
+    if (known) await persist();
   }
 
   /** The window closed: nothing about it is kept. */
   function forgetWindow(windowId) {
-    const had = recent.delete(windowId) | lateWaiting.delete(windowId);
+    const had = [recent, lateWaiting, lateFailures].map(entries => entries.delete(windowId)).some(Boolean);
     if (had) changed();
   }
 
@@ -238,19 +307,18 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     await restored;
     pruneRecent();
     const matches = entry => entry && (incognito === null || entry.incognito === Boolean(incognito) || entry.incognito === null);
-    const out = { windowId: Number.isInteger(windowId) ? windowId : null, active: null, other: null, recent: null, lateReply: false, now: now() };
+    const out = { windowId: Number.isInteger(windowId) ? windowId : null, active: null, other: null, recent: null, lateReply: false, lateFailure: null, now: now() };
     if (active) {
       const view = publicActive(active);
       if (active.windowId === windowId && matches(active)) out.active = view;
       else out.other = { kind: active.kind, phase: active.phase, startedAt: active.startedAt };
     }
     const outcome = recent.get(windowId);
-    if (outcome && matches(outcome)) {
-      out.recent = { ...outcome };
-      delete out.recent.windowId;
-    }
+    if (outcome && matches(outcome)) out.recent = { ...outcome };
     const late = lateWaiting.get(windowId);
     out.lateReply = Boolean(late) && now() - late.since < LATE_REPLY_MS && !(incognito === true);
+    const failure = lateFailures.get(windowId);
+    if (failure && incognito !== true) out.lateFailure = { ...failure };
     return out;
   }
 
@@ -258,8 +326,11 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     begin,
     snapshot,
     lateSettled,
+    markShown,
     forgetWindow,
     isBusy: () => active !== null,
+    /** The window the running operation works on, or null. */
+    activeWindow: () => active?.windowId ?? null,
     ready: () => restored
   };
 }

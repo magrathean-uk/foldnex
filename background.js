@@ -8,7 +8,7 @@ import {
   fingerprintTab, LearningCache, normalizeUserGroupName, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore
 } from './src/cache-engine.js';
 import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
-import { createOperationTracker } from './src/operation-state.js';
+import { classifyFailure, createOperationTracker } from './src/operation-state.js';
 import { createToolbar, DEFAULT_IDLE_TITLE } from './src/toolbar.js';
 import { createBackgroundClassifier } from './src/background-classifier.js';
 import { loadSettings, saveEngineChoice } from './src/settings.js';
@@ -16,9 +16,11 @@ import {
   consumeProgrammaticGroupUpdate,
   getGroupTitleBaseline,
   noteGroupColor,
+  noteUntitledGroup,
   removeGroupState,
   seedGroupTitleBaselines,
-  setGroupTitleBaseline
+  setGroupTitleBaseline,
+  untitledGroupSince
 } from './src/group-state.js';
 
 // API keys live in storage.local and should only be readable by trusted
@@ -36,10 +38,9 @@ const operations = createOperationTracker({
   },
   onChange: () => {
     tellPopup({ type: 'OPERATION_STATE_CHANGED' });
-    reconcileOfferPopups();
+    checkToolbar();
   }
 });
-const BUSY_ERROR = 'Grouping already in progress';
 
 // Watches tab events for Auto-group's local attach. No engine labels or
 // prepares anything in the background.
@@ -85,9 +86,10 @@ async function autoGroupForTabEvents() {
 
 // Badge and title feedback, set per tab for the window that did the work (see
 // src/toolbar.js). It needs no global badge, so another window never shows it.
+// Only the active tab is read, whatever the number of tabs.
 const toolbar = createToolbar({
   action: chrome.action,
-  queryTabs: windowId => chrome.tabs.query({ windowId }),
+  queryTabs: windowId => chrome.tabs.query({ windowId, active: true }),
   idleTitle: chrome.runtime.getManifest?.()?.action?.default_title || DEFAULT_IDLE_TITLE
 });
 // Late requests that settled, so a result that arrives after them cannot show "waiting".
@@ -106,17 +108,23 @@ function announcePlanOffer(windowId) {
   lateSettledCount.set(windowId, (lateSettledCount.get(windowId) || 0) + 1);
   toolbar.setPending(windowId, false);
   operations.lateSettled(windowId);
-  reconcileOfferPopups(windowId);
+  checkToolbar(windowId);
   tellPopup({ type: 'PLAN_OFFER_READY', windowId });
 }
 
-/** Tell an open popup that a late plan will not be offered after all. */
-function announcePlanFailed(windowId) {
+/**
+ * Tell an open popup that a late plan will not be offered after all, and why
+ * (a fixed fallback code and an HTTP status, null when unknown). The reason is
+ * kept with the operation for a popup that opens later.
+ */
+function announcePlanFailed(windowId, failure) {
+  const code = typeof failure?.code === 'string' ? failure.code : null;
+  const httpStatus = Number.isInteger(failure?.httpStatus) ? failure.httpStatus : null;
   lateSettledCount.set(windowId, (lateSettledCount.get(windowId) || 0) + 1);
   toolbar.setPending(windowId, false);
-  operations.lateSettled(windowId);
-  reconcileOfferPopups(windowId);
-  tellPopup({ type: 'PLAN_OFFER_FAILED', windowId });
+  operations.lateSettled(windowId, { code, httpStatus });
+  checkToolbar(windowId);
+  tellPopup({ type: 'PLAN_OFFER_FAILED', windowId, code, httpStatus });
 }
 
 // A chrome.tabs.group call an Auto-group attach already issued cannot be
@@ -153,78 +161,98 @@ function showOutcome(windowId, kind, result, options) {
 }
 
 /**
- * Core execution trigger with badge animation and re-entrancy mutex
+ * Run a cleanup, Apply or Ungroup under the shared lock, with Auto-group paused
+ * so that an attach cannot move a tab meanwhile. `work` gets the operation to
+ * report its phases. Resolves to the answer for the popup and never throws:
+ * { success: true, operationId, dispatched, result }, or { success: false,
+ * code } with a code of FAILURE_CODES, the operationId when it ran, and the
+ * duplicate tabs that were closed before it failed.
  */
-async function triggerOneClickGrouping(windowId) {
-  if (!Number.isInteger(windowId) || windowId < 0) throw new Error('No target window');
-  const operation = operations.begin('cleanup', windowId);
-  if (!operation) {
-    console.warn('[Foldnex] Grouping already in progress. Ignoring duplicate trigger.');
-    return { success: false, error: BUSY_ERROR };
-  }
+async function runOperation(kind, windowId, work) {
+  if (!Number.isInteger(windowId) || windowId < 0) return { success: false, code: 'window-closed' };
+  const operation = operations.begin(kind, windowId);
+  if (!operation) return { success: false, code: 'busy' };
 
-  let result = null;
-  let threw = false;
+  const { operationId } = operation;
   const settledBefore = lateSettledCount.get(windowId) || 0;
+  let result = null;
+  let code = null;
+  let threw = false;
+  let closedBeforeFailure = 0;
   try {
-    // Cancel any Auto-group attach in flight so it cannot move a tab mid-cleanup.
+    await learnWaitingNames();
     await pauseAndSettleAttaches();
-    toolbar.loading(windowId, 'cleanup');
-    result = await executeTabGrouping(windowId, null, {
-      onPlanOffer: announcePlanOffer,
-      onPlanFailed: announcePlanFailed,
-      onPhase: update => operation.phase(update)
-    });
-    return result;
+    toolbar.loading(windowId, kind);
+    result = await work(operation);
+    // A cleanup that finds no tab at all: the window has closed.
+    if (kind === 'cleanup' && result?.success === false) {
+      code = 'window-closed';
+      return { success: false, code, operationId };
+    }
+    return { success: true, operationId, dispatched: operation.dispatched(), result };
   } catch (err) {
     threw = true;
-    console.error('[Foldnex] Grouping failed:', err);
-    showOutcome(windowId, 'cleanup', null, { error: true, duplicatesClosed: err.duplicateTabsClosed });
-
-    // If key/model missing, open options page for friendly user onboarding
-    if (err.message.includes('not configured') || err.message.includes('API key') || err.message.includes('unsupported')) {
-      chrome.runtime.openOptionsPage();
-    }
-    throw err;
+    code = classifyFailure(err);
+    closedBeforeFailure = Number(err?.duplicateTabsClosed) || 0;
+    console.error(`[Foldnex] ${kind} failed:`, err);
+    return {
+      success: false, code, operationId,
+      ...(closedBeforeFailure > 0 ? { duplicateTabsClosed: closedBeforeFailure } : {})
+    };
   } finally {
-    if (!threw) {
-      // A late reply that already settled is not "still waiting".
-      const settled = (lateSettledCount.get(windowId) || 0) !== settledBefore;
-      showOutcome(windowId, 'cleanup', settled && result?.planPending ? { ...result, planPending: false } : result);
-    }
+    // A late reply that already settled is not "still waiting".
+    const settled = (lateSettledCount.get(windowId) || 0) !== settledBefore;
+    showOutcome(windowId, kind, settled && result?.planPending ? { ...result, planPending: false } : result,
+      { error: threw, duplicatesClosed: closedBeforeFailure });
     // The badge now says an offer waits: the check after this run confirms or clears it.
-    if (result?.planOffer) offerPopupWindows.add(windowId);
-    operation.finish(result, { error: threw, lateReply: Boolean(result?.planPending) });
+    if (result?.planOffer) offerWindows.add(windowId);
+    operation.finish(result ?? { duplicateTabsClosed: closedBeforeFailure }, { error: threw, code, lateReply: Boolean(result?.planPending) });
     backgroundClassifier.resume();
   }
 }
 
-/**
- * Ungroup a window with the background paused, so an auto-group already
- * running cannot regroup it, and stop treating its tabs as new. It takes the
- * same lock as cleanup and Apply, so none of them interleave.
- */
-async function ungroupWindow(windowId) {
-  if (!Number.isInteger(windowId) || windowId < 0) throw new Error('No target window');
-  const operation = operations.begin('ungroup', windowId);
-  if (!operation) throw new Error(BUSY_ERROR);
-  let result = null;
-  let threw = false;
-  try {
+/** `fresh` asks for a new plan although an earlier result still fits. */
+function cleanUpWindow(windowId, { fresh = false } = {}) {
+  return runOperation('cleanup', windowId, operation => executeTabGrouping(windowId, null, {
+    fresh,
+    onPlanOffer: announcePlanOffer,
+    onPlanFailed: announcePlanFailed,
+    onPhase: update => operation.phase(update)
+  }));
+}
+
+/** Ungroup a window and stop treating its tabs as new, so that Auto-group does not regroup them. */
+function ungroupWindow(windowId) {
+  return runOperation('ungroup', windowId, async operation => {
     operation.phase({ phase: 'ungrouping' });
-    await pauseAndSettleAttaches();
-    toolbar.loading(windowId, 'ungroup');
-    result = await ungroupAllTabs(windowId);
+    const result = await ungroupAllTabs(windowId);
     await backgroundClassifier.noteWindowUngrouped(windowId);
     return result;
-  } catch (err) {
-    threw = true;
-    throw err;
-  } finally {
-    showOutcome(windowId, 'ungroup', result, { error: threw });
-    operation.finish(result, { error: threw });
-    backgroundClassifier.resume();
-  }
+  });
+}
+
+function applyOffer(windowId) {
+  return runOperation('apply', windowId, operation => {
+    operation.phase({ phase: 'applying' });
+    return applyPlanOffer(windowId);
+  });
+}
+
+// Set once Settings was opened for an engine that cannot be used.
+const ENGINE_SETTINGS_OPENED_KEY = 'foldnex_engine_settings_opened_v1';
+
+/**
+ * What only the icon and the shortcuts need after an operation, because no
+ * popup explains it: a sign that it was refused because another window is
+ * being worked on, and Settings, once per browser session, when the chosen
+ * engine cannot be used until its key or its access is put right.
+ */
+async function followDirectRun(windowId, answer) {
+  if (answer.code === 'busy' && operations.activeWindow() !== windowId) toolbar.busy(windowId);
+  if (!['auth', 'permission'].includes(answer.result?.fallbackCode)) return;
+  if ((await chrome.storage.session.get(ENGINE_SETTINGS_OPENED_KEY))[ENGINE_SETTINGS_OPENED_KEY]) return;
+  await chrome.storage.session.set({ [ENGINE_SETTINGS_OPENED_KEY]: true });
+  await chrome.runtime.openOptionsPage();
 }
 
 /**
@@ -250,10 +278,6 @@ async function planKeysForTabs(windowId, tabIds) {
   return best?.keys || [];
 }
 
-// Expose helper on global scope for debugging and testing
-globalThis.triggerOneClickGrouping = triggerOneClickGrouping;
-globalThis.ungroupAllTabs = ungroupAllTabs;
-
 /**
  * Handle Toolbar Icon Click
  * Fires when user clicks extension icon (when 1-click mode is enabled)
@@ -265,8 +289,7 @@ chrome.action.onClicked.addListener(async (tab) => {
     await chrome.action.setPopup({ tabId: tab.id, popup: 'popup.html' });
     return;
   }
-  console.log('[Foldnex] Toolbar icon clicked! Starting 1-click grouping...');
-  await triggerOneClickGrouping(tab.windowId);
+  await followDirectRun(tab.windowId, await cleanUpWindow(tab.windowId));
 });
 
 /**
@@ -274,16 +297,8 @@ chrome.action.onClicked.addListener(async (tab) => {
  */
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (!tab) return;
-  console.log('[Foldnex] Shortcut received:', command);
-  if (command === 'group-tabs') {
-    await triggerOneClickGrouping(tab?.windowId);
-  } else if (command === 'ungroup-tabs') {
-    try {
-      await ungroupWindow(tab?.windowId);
-    } catch (err) {
-      console.error('[Foldnex] Ungroup shortcut failed:', err);
-    }
-  }
+  if (command === 'group-tabs') await followDirectRun(tab.windowId, await cleanUpWindow(tab.windowId));
+  else if (command === 'ungroup-tabs') await followDirectRun(tab.windowId, await ungroupWindow(tab.windowId));
 });
 
 /** The remembered rename that gave these tabs this name (at least half of the smaller side shared), or null. */
@@ -298,74 +313,176 @@ async function rememberedRename(tabs, title) {
   }) || null;
 }
 
-/**
- * Adaptive Learning: Detect User Renaming Tab Groups, or recolouring a group
- * they named. A new colour on a name Foldnex chose teaches nothing: learning
- * it would turn that name into the user's.
- * Differentiates Foldnex programmatic updates from human user corrections,
- * batches storage writes, and strictly respects Incognito privacy.
- */
-async function learnGroupChange(group) {
-  if (!group.title) return;
-  const epoch = await readResetEpoch();
-  // TabGroup does not reliably identify private windows. Resolve the member
-  // tabs before touching shared title state or learning anything from a name.
-  let tabsInGroup;
+/** The tabs of a group in a regular window, or null: nothing is noted or learned about a private one. */
+async function ordinaryGroupTabs(group) {
+  // TabGroup does not reliably identify private windows, so the member tabs decide.
+  if (group.incognito) return null;
   try {
-    tabsInGroup = await chrome.tabs.query({ groupId: group.id });
+    const tabs = await chrome.tabs.query({ groupId: group.id });
+    return tabs.length === 0 || tabs.some(tab => tab.incognito) ? null : tabs;
   } catch {
-    return;
-  }
-  if (group.incognito || tabsInGroup.length === 0 || tabsInGroup.some(tab => tab.incognito)) return;
-
-  if (await consumeProgrammaticGroupUpdate(group)) return;
-  const recolored = await noteGroupColor(group.id, group.color);
-
-  const previousTitle = await getGroupTitleBaseline(group.id);
-  if (previousTitle === undefined) {
-    // A service-worker restart must not reinterpret an existing title as a
-    // user action. Establish the baseline and wait for a later change.
-    await setGroupTitleBaseline(group.id, group.title);
-    return;
-  }
-  const renamed = previousTitle !== group.title;
-  if (!renamed && !recolored) return;
-  if (renamed) await setGroupTitleBaseline(group.id, group.title);
-
-  try {
-    const validTabs = tabsInGroup.filter(tab => tab.url && !tab.incognito);
-    if (!renamed) {
-      const known = await rememberedRename(validTabs, group.title);
-      if (!known || known.c === group.color) return;
-    }
-    if (validTabs.length > 0) {
-      await LearningCache.learnGroupRename(validTabs, group.title, group.color, { epoch });
-      // Also remember it by tab fingerprints, so the name follows the group
-      // when tabs are added or removed.
-      const keys = await planKeysForTabs(group.windowId, validTabs.map(tab => tab.id));
-      await PlanMemory.recordUserRename({ tabs: validTabs, name: group.title, color: group.color, keys }, { epoch });
-      console.log(`[Foldnex] Learned a scoped rename for ${validTabs.length} tabs.`);
-    }
-  } catch (err) {
-    console.warn('[Foldnex] Error learning group update:', err);
+    return null;
   }
 }
 
+// Chrome's group editor sets the title on every keystroke. A new title is
+// learned once it has stood this long, so that no part of a name is learned.
+const NAME_SETTLE_MS = 2000;
+// Chrome titles a group it reopens at once; a person needs longer to name one.
+const FIRST_NAME_MS = 500;
+// The titles that wait, by group, with the group's tabs when it was last seen.
+// A worker that stops meanwhile loses at most these.
+const waitingNames = new Map();
+// Names that wait or are being saved.
+const namesInWork = new Set();
 // One event at a time, in Chrome's order: the state before Foldnex's own
-// update must not be read after that update has been ticked off.
+// update must not be read after that update has been ticked off, and an older
+// title must not replace a newer one.
 let groupEvents = Promise.resolve();
+
+/** Keep a group's new title until it stands; resolves once it is learned or dropped. */
+function waitForName(group, tabs, epoch) {
+  let waiting = waitingNames.get(group.id);
+  if (!waiting) {
+    waiting = {};
+    waiting.done = new Promise(resolve => { waiting.settle = resolve; });
+    waitingNames.set(group.id, waiting);
+    namesInWork.add(waiting.done);
+    waiting.done.then(() => namesInWork.delete(waiting.done));
+  }
+  clearTimeout(waiting.timer);
+  Object.assign(waiting, { group, tabs, epoch, timer: setTimeout(() => {
+    groupEvents = groupEvents.then(() => learnWaitingName(group.id));
+  }, NAME_SETTLE_MS) });
+  return waiting.done;
+}
+
+/** Take a group's waiting title out of the queue, or null. */
+function takeWaitingName(groupId) {
+  const waiting = waitingNames.get(groupId);
+  if (!waiting) return null;
+  waitingNames.delete(groupId);
+  clearTimeout(waiting.timer);
+  return waiting;
+}
+
+/** The title was cleared, put back or replaced by Foldnex: nothing is learned. */
+function dropWaitingName(groupId) {
+  takeWaitingName(groupId)?.settle();
+}
+
+async function learnWaitingName(groupId) {
+  const waiting = takeWaitingName(groupId);
+  if (!waiting) return;
+  const { group, tabs, epoch } = waiting;
+  try {
+    if (await getGroupTitleBaseline(groupId) === group.title) return;
+    await setGroupTitleBaseline(groupId, group.title);
+    await learnGroupLook(group, tabs, epoch);
+  } catch (err) {
+    console.warn('[Foldnex] Could not learn a group name:', err?.message);
+  } finally {
+    waiting.settle();
+  }
+}
+
+/** A cleanup, Apply or Ungroup starts: a name typed just before the click counts. */
+async function learnWaitingNames() {
+  await groupEvents;
+  for (const groupId of [...waitingNames.keys()]) learnWaitingName(groupId);
+  await Promise.all(namesInWork);
+}
+
+/** Save the name and colour that the person gave these tabs. */
+async function learnGroupLook(group, tabs, epoch) {
+  const named = tabs.filter(tab => tab.url);
+  if (named.length === 0) return;
+  await LearningCache.learnGroupRename(named, group.title, group.color, { epoch });
+  // Also remember it by tab fingerprints, so the name follows the group
+  // when tabs are added or removed.
+  const keys = await planKeysForTabs(group.windowId, named.map(tab => tab.id));
+  await PlanMemory.recordUserRename({ tabs: named, name: group.title, color: group.color, keys }, { epoch });
+}
+
+/** Note a group without a title, so that its first title is known for a person's. Restored groups are not noted. */
+async function noteUntitled(groupId, seenAt) {
+  await sessionChecked;
+  if (seenAt >= startupQuietUntil) await noteUntitledGroup(groupId, seenAt);
+}
+
+// Foldnex's own new groups are left out: they get their title at once.
+chrome.tabGroups.onCreated?.addListener(async (group) => {
+  const seenAt = Date.now();
+  if (group.title || operations.activeWindow() === group.windowId) return;
+  if (await ordinaryGroupTabs(group)) await noteUntitled(group.id, seenAt);
+});
+
+/**
+ * Learn when the person names or renames a tab group, or recolours a group
+ * they named. A new colour on a name Foldnex chose teaches nothing: learning
+ * it would turn that name into the person's. Foldnex's own updates are told
+ * apart by the record it leaves before each one.
+ */
+async function readGroupChange(group, seenAt) {
+  const epoch = await readResetEpoch();
+  const tabs = await ordinaryGroupTabs(group);
+  if (!tabs) return;
+
+  if (!group.title) {
+    // A cleared title teaches nothing, and neither does what was left of it on the way.
+    dropWaitingName(group.id);
+    await noteUntitled(group.id, seenAt);
+    return;
+  }
+
+  if (await consumeProgrammaticGroupUpdate(group)) {
+    dropWaitingName(group.id);
+    return;
+  }
+  const recolored = await noteGroupColor(group.id, group.color);
+  const knownTitle = await getGroupTitleBaseline(group.id);
+
+  if (knownTitle === undefined) {
+    const untitledSince = await untitledGroupSince(group.id);
+    if (untitledSince === undefined || seenAt - untitledSince < FIRST_NAME_MS) {
+      // This title may have been there before the worker first saw the group:
+      // take it as the starting point and wait for a later change.
+      await setGroupTitleBaseline(group.id, group.title);
+      return;
+    }
+  }
+  if (knownTitle !== group.title) return { learned: waitForName(group, tabs, epoch) };
+
+  // The title is the known one, so whatever was typed in between is gone.
+  dropWaitingName(group.id);
+  if (!recolored) return;
+  try {
+    const known = await rememberedRename(tabs, group.title);
+    if (known && known.c !== group.color) await learnGroupLook(group, tabs, epoch);
+  } catch (err) {
+    console.warn('[Foldnex] Could not learn a group colour:', err?.message);
+  }
+}
+
 chrome.tabGroups.onUpdated.addListener(group => {
-  groupEvents = groupEvents.then(() => learnGroupChange(group)).catch(err => {
+  const seenAt = Date.now();
+  const read = groupEvents.then(() => readGroupChange(group, seenAt)).catch(err => {
     console.warn('[Foldnex] Could not read a group change:', err?.message);
   });
-  return groupEvents;
+  // The next event does not wait for a name to stand.
+  groupEvents = read;
+  return read.then(change => change?.learned);
 });
 
 // Clean up memory registry when a tab group is closed
 chrome.tabGroups.onRemoved.addListener((group) => {
-  groupEvents = groupEvents.then(() => removeGroupState(group.id)).catch(err => {
-    console.warn('[Foldnex] Failed to clear removed group state:', err);
-  });
+  // A name given just before is still learned, before its starting point goes.
+  groupEvents = groupEvents
+    .then(() => learnWaitingName(group.id))
+    .then(() => removeGroupState(group.id))
+    .catch(err => {
+      console.warn('[Foldnex] Failed to clear removed group state:', err);
+    });
 });
 
 chrome.windows.onRemoved.addListener((windowId) => {
@@ -378,8 +495,8 @@ chrome.windows.onRemoved.addListener((windowId) => {
   PlanOfferStore.remove(windowId).catch(err => {
     console.warn('[Foldnex] Failed to clear a closed window plan offer:', err);
   });
-  offerPopupWindows.delete(windowId);
-  deferredOfferChecks.delete(windowId);
+  offerWindows.delete(windowId);
+  offerChecks.delete(windowId);
   lateSettledCount.delete(windowId);
   toolbar.forget(windowId);
 });
@@ -389,7 +506,7 @@ chrome.windows.onRemoved.addListener((windowId) => {
  * If user turns ON "Direct 1-Click Mode", clicking the icon triggers grouping directly.
  * If user turns OFF "Direct 1-Click Mode", clicking the icon opens popup.html.
  * While a verified late grouping waits in a window, direct mode lets that
- * window's tabs open the popup instead (see reconcileOfferPopups).
+ * window's tabs open the popup instead (see checkToolbar).
  */
 async function directModeOn(explicitMode) {
   const data = await chrome.storage.sync.get(['oneClickIconMode', 'setupChoice']);
@@ -400,97 +517,124 @@ async function directModeOn(explicitMode) {
 
 async function syncPopupBehavior(explicitMode) {
   const direct = await directModeOn(explicitMode);
+  toolbar.setDirect(direct);
   await chrome.action.setPopup({ popup: direct ? '' : 'popup.html' }); // '' enables chrome.action.onClicked
-  // A value set for a tab outlasts the global one, and a restarted worker forgot
-  // which tabs and badges it set: give every tab the value of the current mode.
-  const windows = await chrome.windows.getAll?.({ windowTypes: ['normal'] }) || [];
-  for (const window of windows) if (!window.incognito) await reconcileOfferPopups(window.id, { force: true });
+  await checkToolbar();
 }
 
-// Windows with a waiting late grouping, in either mode: their tabs show its
-// badge, and in direct toolbar mode carry the popup to reach it.
+// The toolbar mode every open tab follows: 'direct', 'popup', or 'changing'
+// while a pass over the tabs is not finished. Session storage lasts exactly as
+// long as the values Chrome keeps for a tab, over any number of worker starts.
+const TOOLBAR_MODE_KEY = 'foldnex_toolbar_mode_v1';
+
+/**
+ * A value set for a tab outlasts the global one, so when the mode changes every
+ * tab gets the value of the new mode. This is the only pass over all tabs; one
+ * that was cut short is repeated by the next check.
+ */
+async function followToolbarMode(direct) {
+  toolbar.setDirect(direct);
+  const mode = direct ? 'direct' : 'popup';
+  const followed = (await chrome.storage.session.get(TOOLBAR_MODE_KEY))[TOOLBAR_MODE_KEY];
+  if (followed === mode) return;
+  // Nothing recorded: the first worker of this browser session, and no tab has a value of its own.
+  if (followed) {
+    await chrome.storage.session.set({ [TOOLBAR_MODE_KEY]: 'changing' });
+    const popup = direct ? '' : 'popup.html';
+    const windows = await chrome.windows.getAll?.({ windowTypes: ['normal'] }) || [];
+    for (const { id: windowId } of windows.filter(window => !window.incognito)) {
+      const tabs = await chrome.tabs.query({ windowId });
+      await Promise.all(tabs.filter(tab => Number.isInteger(tab.id) && !tab.incognito)
+        .map(tab => Promise.resolve(chrome.action.setPopup({ tabId: tab.id, popup })).catch(() => {})));
+      // The tabs of a window with a waiting grouping keep the way to it.
+      await toolbar.refresh(windowId);
+    }
+  }
+  await chrome.storage.session.set({ [TOOLBAR_MODE_KEY]: mode });
+}
+
+// Windows with a waiting late grouping, in either mode: the tab they show has
+// its badge, and in direct toolbar mode the popup to reach it.
 // chrome.action.openPopup is not reliable on Chrome 120, and setPopup takes a
-// tab, not a window, so each tab of the window is set and tabs that appear or
-// navigate are set again while the offer waits.
-const offerPopupWindows = new Set();
-let offerReconcile = Promise.resolve();
-// Windows to check once the running operation ends, and whether to set every tab.
-const deferredOfferChecks = new Map();
+// tab, not a window, so the tab a window shows is set, also when it changes.
+const offerWindows = new Set();
+// Windows to look up in the next check, and whether their offer must be
+// verified although the mode does not ask for it.
+const offerChecks = new Map();
+let toolbarChecks = Promise.resolve();
 const OFFER_TAB_EVENT_DELAY_MS = 150;
 const offerTabTimers = new Map();
 
-async function setTabPopups(windowId, popup) {
-  let tabs = [];
-  try { tabs = await chrome.tabs.query({ windowId }); } catch { return; }
-  await Promise.all(tabs.filter(tab => Number.isInteger(tab.id) && !tab.incognito)
-    .map(tab => Promise.resolve(chrome.action.setPopup({ tabId: tab.id, popup })).catch(() => {})));
+/** A new worker looks again at the windows an earlier one painted or stored an offer for, and at no other. */
+async function recallToolbar() {
+  for (const windowId of await toolbar.remembered()) offerChecks.set(windowId, true);
+  const windows = await chrome.windows.getAll?.({ windowTypes: ['normal'] }) || [];
+  const offerKeys = new Map(windows.filter(window => !window.incognito).map(window => [PlanOfferStore.keyFor(window.id), window.id]));
+  const stored = await chrome.storage.session.get([...offerKeys.keys()]);
+  for (const [key, windowId] of offerKeys) if (key in stored) offerChecks.set(windowId, true);
 }
 
 /**
- * Make each window's toolbar popup match its offer: in direct mode a window
- * with a verified late grouping opens the popup (where Apply and Keep are);
- * every other window keeps the direct click, and a window whose offer is gone,
- * stale or private goes back to it. The waiting badge follows the offer in both
- * modes; popup mode leaves checking (and dropping) a stale offer to the popup,
- * except on a forced check: a restarted worker must not bring its badge back.
- * `windowId` adds one window to those known to have an offer, and `force` sets
- * its tabs whatever they carry. Serialised, and left alone while an operation
- * runs. An offer lookup that fails changes nothing but a forced popup mode.
+ * Make the toolbar follow the mode and each window's offer: in direct mode a
+ * window with a verified late grouping opens the popup (where Apply and Keep
+ * are), and one whose offer is gone, stale or private goes back to the direct
+ * click. The waiting badge follows the offer in both modes; popup mode leaves
+ * checking (and dropping) a stale offer to the popup, except after a worker
+ * start, which must not bring its badge back. `windowId` adds one window to
+ * those known to have an offer. Serialised, and left alone while an operation
+ * runs. An offer lookup that fails changes nothing and is tried again.
  */
-function reconcileOfferPopups(windowId, { force = false } = {}) {
-  offerReconcile = offerReconcile.then(async () => {
-    if (Number.isInteger(windowId)) deferredOfferChecks.set(windowId, force || Boolean(deferredOfferChecks.get(windowId)));
+function checkToolbar(windowId) {
+  if (Number.isInteger(windowId) && !offerChecks.has(windowId)) offerChecks.set(windowId, false);
+  toolbarChecks = toolbarChecks.then(async () => {
     if (operations.isBusy()) return;
-    const isDirect = await directModeOn();
-    const checks = new Map([...[...offerPopupWindows].map(id => [id, false]), ...deferredOfferChecks]);
-    deferredOfferChecks.clear();
-    for (const [id, forced] of checks) {
-      // Popup mode needs no lookup to know what a click opens.
-      if (forced && !isDirect) await setTabPopups(id, 'popup.html');
+    const direct = await directModeOn();
+    await followToolbarMode(direct).catch(err => {
+      console.warn('[Foldnex] Could not set the toolbar mode on every tab:', err?.message);
+    });
+    const checks = new Map([...[...offerWindows].map(id => [id, false]), ...offerChecks]);
+    offerChecks.clear();
+    for (const [id, verify] of checks) {
       let offered = false;
       try {
-        offered = Boolean(await getPlanOffer(id, { verify: isDirect || forced }));
+        offered = Boolean(await getPlanOffer(id, { verify: direct || verify }));
       } catch {
-        // The next check sets this window's tabs.
-        if (forced) deferredOfferChecks.set(id, true);
+        offerChecks.set(id, verify);
         continue;
       }
-      if (offered) offerPopupWindows.add(id);
-      else if (!offerPopupWindows.delete(id) && !forced) continue;
-      if (isDirect) await setTabPopups(id, offered ? 'popup.html' : '');
+      if (offered) offerWindows.add(id);
+      else offerWindows.delete(id);
       await toolbar.setOffered(id, offered);
     }
   }).catch(err => {
     console.warn('[Foldnex] Could not update the toolbar for a waiting grouping:', err?.message);
   });
-  return offerReconcile;
+  return toolbarChecks;
 }
 
-/** A tab of a window with a waiting offer: carry the popup, and re-check the offer (membership may have changed). */
-function offerWindowTabEvent(windowId) {
-  if (!Number.isInteger(windowId) || !offerPopupWindows.has(windowId)) return;
+/** The tabs of a window with a waiting offer changed: check whether the offer still fits. */
+function offerWindowChanged(windowId) {
+  if (!Number.isInteger(windowId) || !offerWindows.has(windowId)) return;
   clearTimeout(offerTabTimers.get(windowId));
   offerTabTimers.set(windowId, setTimeout(() => {
     offerTabTimers.delete(windowId);
-    reconcileOfferPopups(windowId);
+    checkToolbar(windowId);
   }, OFFER_TAB_EVENT_DELAY_MS));
 }
-chrome.tabs.onActivated?.addListener(info => offerWindowTabEvent(info?.windowId));
+chrome.tabs.onActivated?.addListener(info => { toolbar.showTab(info?.windowId, info?.tabId); });
 chrome.tabs.onAttached?.addListener((tabId, info) => {
-  const windowId = info?.newWindowId;
-  // A moved tab keeps the popup and badge its old window gave it, and the check
-  // of that window no longer reaches it: its new window sets them again.
-  if (Number.isInteger(windowId) && !offerPopupWindows.has(windowId)) reconcileOfferPopups(windowId, { force: true });
-  else offerWindowTabEvent(windowId);
+  if (!Number.isInteger(info?.newWindowId)) return;
+  // A moved tab keeps the popup and badge its old window gave it.
+  toolbar.moveTab(tabId, info.newWindowId);
+  offerWindowChanged(info.newWindowId);
 });
-chrome.tabs.onDetached?.addListener((tabId, info) => offerWindowTabEvent(info?.oldWindowId));
-chrome.tabs.onMoved?.addListener((tabId, info) => offerWindowTabEvent(info?.windowId));
+chrome.tabs.onDetached?.addListener((tabId, info) => offerWindowChanged(info?.oldWindowId));
 
 // Top-level listener for storage changes (handles options page toggles, popup toggles, and cross-device sync)
 chrome.storage.onChanged.addListener((changes, areaName) => {
   // Changed settings or a reset can make a waiting offer stale: re-check them.
   if ((areaName === 'sync' && !('oneClickIconMode' in changes)) || (areaName === 'local' && 'foldnex_reset_epoch' in changes)) {
-    reconcileOfferPopups();
+    checkToolbar();
   }
   if (areaName === 'sync' && 'oneClickIconMode' in changes) {
     syncPopupBehavior(Boolean(changes.oneClickIconMode.newValue));
@@ -527,8 +671,7 @@ async function scrubRunNames() {
 }
 
 // Initialize on install or startup
-chrome.runtime.onInstalled.addListener(async (details) => {
-  console.log('[Foldnex] Installed / Updated:', details.reason);
+chrome.runtime.onInstalled.addListener(async () => {
   // Under the settings lock: a choice saved meanwhile is never overwritten.
   await saveEngineChoice({
     provider: 'offline',
@@ -549,16 +692,23 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   await syncPopupBehavior();
 });
 
+/** Take the present title of each group not seen before as its starting point. */
+async function seedGroupNames() {
+  const groups = await chrome.tabGroups.query({});
+  await sessionChecked;
+  await seedGroupTitleBaselines(groups, { noteUntitled: Date.now() >= startupQuietUntil });
+}
+
 chrome.runtime.onStartup.addListener(async () => {
   startupQuietUntil = Date.now() + STARTUP_QUIET_MS;
   await LearningCache.ensureSchema();
   await scrubRunNames();
-  await seedGroupTitleBaselines(await chrome.tabGroups.query({}));
+  await seedGroupNames();
   await syncPopupBehavior();
 });
 
 chrome.tabs.onCreated?.addListener(async (tab) => {
-  offerWindowTabEvent(tab?.windowId);
+  offerWindowChanged(tab?.windowId);
   if (tab?.incognito) return;
   const revision = backgroundSettingsRevision;
   try {
@@ -571,7 +721,9 @@ chrome.tabs.onCreated?.addListener(async (tab) => {
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  offerWindowTabEvent(tab?.windowId);
+  // Chrome drops a tab's badge and popup when it opens another page.
+  if (tab?.active && (changeInfo?.status || changeInfo?.url)) toolbar.showTab(tab.windowId, tabId);
+  offerWindowChanged(tab?.windowId);
   if (tab?.incognito) return;
   const revision = backgroundSettingsRevision;
   try {
@@ -584,7 +736,8 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved?.addListener((tabId, removeInfo) => {
-  offerWindowTabEvent(removeInfo?.windowId);
+  toolbar.forgetTab(tabId);
+  offerWindowChanged(removeInfo?.windowId);
   backgroundClassifier.noteTabRemoved(tabId).catch(err => {
     console.warn('[Foldnex] Could not forget a closed tab:', err?.message);
   });
@@ -592,11 +745,14 @@ chrome.tabs.onRemoved?.addListener((tabId, removeInfo) => {
 
 // Clear any stale badges on service worker evaluation
 chrome.action.setBadgeText({ text: '' });
+toolbarChecks = toolbarChecks.then(recallToolbar).catch(err => {
+  console.warn('[Foldnex] Could not read the toolbar state of an earlier worker:', err?.message);
+});
 syncPopupBehavior().catch(() => {});
 LearningCache.ensureSchema().catch(err => {
   console.warn('[Foldnex] Could not migrate learning storage:', err);
 });
-chrome.tabGroups.query({}).then(seedGroupTitleBaselines).catch(err => {
+seedGroupNames().catch(err => {
   console.warn('[Foldnex] Could not seed group title baselines:', err);
 });
 
@@ -605,20 +761,13 @@ chrome.tabGroups.query({}).then(seedGroupTitleBaselines).catch(err => {
  */
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'TRIGGER_GROUPING') {
-    (async () => {
-      try {
-        const result = await triggerOneClickGrouping(message.windowId);
-        // A refused run (one already in progress) is an error for the popup,
-        // not a result with no group count.
-        if (result?.success === false) sendResponse({ success: false, error: result.error || result.message || 'Grouping failed' });
-        else sendResponse({ success: true, result });
-      } catch (err) {
-        sendResponse(err.duplicateTabsClosed > 0
-          ? { success: false, error: err.message, duplicateTabsClosed: err.duplicateTabsClosed }
-          : { success: false, error: err.message });
-      }
-    })();
+    cleanUpWindow(message.windowId, { fresh: message.fresh === true }).then(sendResponse);
     return true; // Keep message channel open for async response
+  }
+
+  if (message.type === 'OPERATION_SHOWN') {
+    operations.markShown(message.operationId).then(() => sendResponse({ ok: true }));
+    return true;
   }
 
   if (message.type === 'getOperationState') {
@@ -639,43 +788,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         const offer = Number.isInteger(message.windowId) ? await getPlanOffer(message.windowId, { verify: true }) : null;
         // The popup follows what the lookup found: set for a waiting offer, taken back once it is gone or stale.
-        reconcileOfferPopups(message.windowId);
+        checkToolbar(message.windowId);
         sendResponse({ ok: true, offer });
       } catch (err) {
-        sendResponse({ ok: false, offer: null, error: err.message });
+        console.warn('[Foldnex] Could not look up a waiting grouping:', err?.message);
+        sendResponse({ ok: false, offer: null });
       }
     })();
     return true;
   }
 
   if (message.type === 'APPLY_PLAN_OFFER') {
-    (async () => {
-      if (!Number.isInteger(message.windowId)) {
-        sendResponse({ success: true, result: { success: false, reason: 'none' } });
-        return;
-      }
-      const operation = operations.begin('apply', message.windowId);
-      if (!operation) {
-        sendResponse({ success: false, error: BUSY_ERROR });
-        return;
-      }
-      let result = null;
-      let threw = false;
-      try {
-        operation.phase({ phase: 'applying' });
-        await pauseAndSettleAttaches();
-        toolbar.loading(message.windowId, 'apply');
-        result = await applyPlanOffer(message.windowId);
-        sendResponse({ success: true, result });
-      } catch (err) {
-        threw = true;
-        sendResponse({ success: false, error: err.message });
-      } finally {
-        showOutcome(message.windowId, 'apply', result, { error: threw });
-        operation.finish(result, { error: threw });
-        backgroundClassifier.resume();
-      }
-    })();
+    applyOffer(message.windowId).then(sendResponse);
     return true;
   }
 
@@ -683,41 +807,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // "Keep the current grouping": the offer is dropped and nothing on the strip moves.
     (async () => {
       if (!Number.isInteger(message.windowId)) {
-        sendResponse({ success: false, error: 'No target window' });
+        sendResponse({ success: false, code: 'window-closed' });
         return;
       }
       if (operations.isBusy()) {
-        sendResponse({ success: false, error: BUSY_ERROR });
+        sendResponse({ success: false, code: 'busy' });
         return;
       }
       try {
         await PlanOfferStore.remove(message.windowId);
-        await reconcileOfferPopups(message.windowId);
+        await checkToolbar(message.windowId);
         sendResponse({ success: true });
       } catch (err) {
-        sendResponse({ success: false, error: err.message });
+        console.warn('[Foldnex] Could not drop a waiting grouping:', err?.message);
+        sendResponse({ success: false, code: classifyFailure(err) });
       }
     })();
     return true;
   }
 
   if (message.type === 'UNGROUP_ALL') {
-    (async () => {
-      try {
-        const result = await ungroupWindow(message.windowId);
-        sendResponse({ success: true, result });
-      } catch (err) {
-        sendResponse({ success: false, error: err.message });
-      }
-    })();
-    return true;
-  }
-
-  if (message.type === 'SYNC_POPUP_MODE') {
-    (async () => {
-      await syncPopupBehavior();
-      sendResponse({ success: true });
-    })();
+    ungroupWindow(message.windowId).then(sendResponse);
     return true;
   }
 });
