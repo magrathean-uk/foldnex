@@ -61,17 +61,90 @@ export function describeFallback(code, detail) {
   return `Used local grouping instead: ${reason}${known && known !== reason ? ` (${known})` : ''}`;
 }
 
+const number = value => (Number(value) || 0).toLocaleString('en-GB');
+const counted = (value, one) => `${number(value)} ${Number(value) === 1 ? one : `${one}s`}`;
+
+// What each recorded source did, for the person who reads it.
+const RUN_SOURCES = {
+  'site-category': 'Grouped by site category',
+  offline: 'Grouped on this device',
+  local: 'Grouped on this device',
+  'offline-fallback': 'Local grouping, because the engine gave no usable plan',
+  'cloud-plan': 'New plan from the engine',
+  'plan-pending': 'Local grouping for now, because the engine’s plan is late',
+  'plan-failed': 'Local grouping, because the late plan failed',
+  'plan-offer': 'A late plan that you chose to apply',
+  'plan-upkeep': 'Kept the earlier plan and placed new tabs',
+  'exact-cache': 'Reused the last result',
+  'stored-plan': 'Reused the last plan',
+  'kept-changes': 'Kept the changes you made to the groups',
+  'duplicates-only': 'Closed duplicates only'
+};
+const MODEL_SOURCES = ['cloud-plan', 'plan-pending', 'plan-failed'];
+const LOCAL_BY_FAILURE = ['offline-fallback', 'plan-failed'];
+
+const isOlderRun = run => !Object.hasOwn(RUN_SOURCES, String(run?.source));
+
+/** What a recorded run did. Sources that earlier versions wrote are not explained. */
+export function describeRunSource(run) {
+  return isOlderRun(run) ? 'Older record: details not shown' : RUN_SOURCES[run.source];
+}
+
+/** The fallback line of a run, which also says when its reason is missing. */
+export function describeRunFallback(run) {
+  const text = describeFallback(run?.fallbackCode, run?.fallbackDetail);
+  return text === 'None' && LOCAL_BY_FAILURE.includes(run?.source)
+    ? 'Used local grouping instead: The reason was not recorded' : text;
+}
+
 /**
- * The group count a run recorded, in words that keep a target, a limit and a
- * ceiling apart. By site category enforces no ceiling, so older records that
- * stored one for it show nothing.
+ * What the tab strip shows after a run, from the numbers Chrome confirmed. A
+ * partial or refused result says so; a limit is named only when it was reached.
  */
-export function describeGroupBounds(run) {
-  if (run?.strategy === 'site') return '';
+export function describeRunOutcome(run) {
+  const groups = Number(run?.groupsCreated) || 0;
+  const attempted = Number(run?.groupsAttempted) || 0;
+  const duplicates = Number(run?.duplicateTabsClosed) || 0;
   const parts = [];
-  if (Number.isFinite(run?.groupCeiling)) parts.push(`preferred target ${run.groupCeiling}`);
-  if (Number.isFinite(run?.groupLimit)) parts.push(`limit ${run.groupLimit} groups`);
-  return parts.join(' · ');
+  if (run?.outcome === 'failed') {
+    parts.push(attempted > 0 ? `Chrome applied none of ${counted(attempted, 'group')}` : 'Chrome applied none of the changes');
+  } else {
+    if (run?.outcome === 'partial') {
+      parts.push(attempted > groups ? `Chrome applied ${number(groups)} of ${counted(attempted, 'group')}`
+        : 'Chrome applied only part of the changes');
+    }
+    if (groups > 0) parts.push(`${counted(run.tabsGrouped, 'tab')} in ${counted(groups, 'group')}`);
+    else if (run?.outcome !== 'partial' && run?.source !== 'duplicates-only') parts.push('No changes to the groups');
+  }
+  if (Number(run?.tabsUnplaced) > 0) parts.push(`${counted(run.tabsUnplaced, 'tab')} left ungrouped`);
+  if (duplicates > 0) parts.push(`${counted(duplicates, 'duplicate')} closed`);
+  if (Number.isFinite(run?.groupLimit) && groups >= run.groupLimit) parts.push(`limit of ${counted(run.groupLimit, 'group')} reached`);
+  return parts.join(' · ') || 'No changes';
+}
+
+/** Tokens and reasoning of a run: what was sent, and what the provider reported about it. */
+export function describeRunRequest(run) {
+  // A newer record says whether the provider reported usage, so a reported zero differs from none reported.
+  const reported = run?.usageReported === true || ['promptTokens', 'completionTokens', 'cachedTokens', 'cacheWriteTokens', 'reasoningTokens']
+    .some(key => Number(run?.[key]) > 0);
+  if (!reported && !(Number(run?.modelCalls?.plan) > 0) && !MODEL_SOURCES.includes(run?.source)) {
+    // An older record can have sent something that its numbers do not show.
+    return isOlderRun(run) ? { tokens: 'Not recorded', effort: 'Not recorded', reasoningTokens: 'Not recorded' }
+      : { tokens: 'None: nothing was sent', effort: 'Not used', reasoningTokens: 'Not used' };
+  }
+  const effort = String(run.reasoningEffort || '');
+  return {
+    tokens: reported ? `${number(run.promptTokens)} in · ${number(run.completionTokens)} out · ${number(run.cachedTokens)} cached`
+      : run.source === 'plan-pending' ? 'Not reported yet: the late plan is still running' : 'Not reported by the provider',
+    effort: effort ? effort[0].toUpperCase() + effort.slice(1) : 'Provider default',
+    reasoningTokens: Number.isFinite(run.reasoningTokens) ? number(run.reasoningTokens) : 'Not reported'
+  };
+}
+
+/** How long a run took, in milliseconds or, from one second, in seconds. */
+export function describeRunTime(ms) {
+  if (!(Number(ms) > 0)) return 'Not recorded';
+  return ms < 1000 ? `${number(ms)} ms` : `${(ms / 1000).toLocaleString('en-GB', { maximumFractionDigits: 1 })} s`;
 }
 
 /**
@@ -89,11 +162,11 @@ export function qualityCoverage(run, flagCount = 0) {
 export function describeQualityStatus(run, lines) {
   const coverage = qualityCoverage(run, lines.length);
   if (lines.length) return lines.join(' · ');
-  if (coverage === 'assessed') return 'Assessment completed · nothing flagged';
+  if (coverage === 'assessed') return 'Checked · nothing to report';
   if (coverage === 'unchecked') {
-    return run?.strategy === 'site' ? 'Not checked · site grouping is not assessed' : 'Not checked · no assessment ran';
+    return run?.strategy === 'site' ? 'Not checked · grouping by site is not assessed' : 'Not checked';
   }
-  return 'No flags recorded · older record, not known to be checked';
+  return 'Nothing recorded · older record, perhaps not checked';
 }
 
 const TIER_NAMES = { default: 'standard', priority: 'priority', fast: 'fast', flex: 'flex', auto: 'auto', unknown: 'not reported' };
@@ -102,6 +175,6 @@ const TIER_NAMES = { default: 'standard', priority: 'priority', fast: 'fast', fl
 export function describeServiceTiers(tiers) {
   const parts = Object.entries(tiers && typeof tiers === 'object' ? tiers : {})
     .filter(([key, value]) => Object.hasOwn(TIER_NAMES, key) && Number(value) > 0)
-    .map(([key, value]) => `${TIER_NAMES[key]}: ${Number(value).toLocaleString()}`);
+    .map(([key, value]) => `${TIER_NAMES[key]}: ${Number(value).toLocaleString('en-GB')}`);
   return parts.length ? parts.join(' · ') : null;
 }

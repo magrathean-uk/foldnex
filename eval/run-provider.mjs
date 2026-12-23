@@ -1,6 +1,6 @@
 // Measures Claude models on the grouping fixtures through the Claude API:
 //   plan   : one request for the whole window, answer {"folders":[{name, ids}]}
-//   labels : today's per-tab category request, batched as the product sends it
+//   labels : the per-tab category request of version 2.0; a record, it stops with a message
 // Records quality, latency, tokens and cost. No automatic retries.
 // The plan request is the product's own (buildPlanSystem, buildPlanUser and
 // planJsonSchema of src/ai-engine.js).
@@ -8,6 +8,8 @@
 //   export ANTHROPIC_API_KEY=...   (every run spends money; --max-cost caps one run, default 1 USD)
 //   node eval/run-provider.mjs --model claude-haiku-5-5 --mode plan --windows dev,life --repeats 2
 //   node eval/run-provider.mjs --summary-only
+// A model that PRICES does not list needs --price-in and --price-out (USD per million tokens): without a
+// price the cap could not hold, so nothing is sent. The run file is written again after every window.
 //
 // Phase 1 matrix: the five plan settings, interleaved, on every window.
 //   node eval/run-provider.mjs --matrix --dry-run        (schedule and cost estimate, sends nothing)
@@ -35,8 +37,8 @@ const MATRIX_OUT = path.join(DEFAULT_OUT, 'phase1');
 const PHASE0_DIR = path.join(DEFAULT_OUT, 'full');
 
 function parseArgs(argv) {
-  const options = { model: 'claude-haiku-5-5', mode: 'plan', effort: '', thinking: 'off', windows: 'all', repeats: null, maxCost: null, out: null, summaryOnly: false, matrix: false, dryRun: false };
-  const names = { '--model': 'model', '--mode': 'mode', '--effort': 'effort', '--thinking': 'thinking', '--windows': 'windows', '--repeats': 'repeats', '--max-cost': 'maxCost', '--out': 'out' };
+  const options = { model: 'claude-haiku-5-5', mode: 'plan', effort: '', thinking: 'off', windows: 'all', repeats: null, maxCost: null, priceIn: null, priceOut: null, out: null, summaryOnly: false, matrix: false, dryRun: false };
+  const names = { '--model': 'model', '--mode': 'mode', '--effort': 'effort', '--thinking': 'thinking', '--windows': 'windows', '--repeats': 'repeats', '--max-cost': 'maxCost', '--price-in': 'priceIn', '--price-out': 'priceOut', '--out': 'out' };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--summary-only') options.summaryOnly = true;
     else if (argv[i] === '--matrix') options.matrix = true;
@@ -47,6 +49,15 @@ function parseArgs(argv) {
   if (options.dryRun && !options.matrix) throw new Error('--dry-run belongs to --matrix');
   options.repeats = Math.max(1, Number(options.repeats ?? (options.matrix ? 2 : 1)) || 1);
   options.maxCost = Number(options.maxCost ?? (options.matrix ? 2 : 1));
+  if (!Number.isFinite(options.maxCost) || options.maxCost <= 0) throw new Error('--max-cost must be a positive number of USD');
+  if ((options.priceIn === null) !== (options.priceOut === null)) throw new Error('Give both --price-in and --price-out, or neither');
+  if (options.priceIn !== null) {
+    if (options.matrix) throw new Error('--price-in and --price-out do not apply to --matrix: its models are in PRICES');
+    options.prices = [options.priceIn, options.priceOut].map(Number);
+    if (options.prices.some(price => !Number.isFinite(price) || price < 0)) throw new Error('--price-in and --price-out must be numbers of USD per million tokens');
+  } else {
+    options.prices = PRICES[options.model] || null;
+  }
   options.out = options.out || (options.matrix ? MATRIX_OUT : DEFAULT_OUT);
   if (!['plan', 'labels'].includes(options.mode)) throw new Error('--mode must be plan or labels');
   if (!['off', 'adaptive'].includes(options.thinking)) throw new Error('--thinking must be off or adaptive');
@@ -54,10 +65,7 @@ function parseArgs(argv) {
 }
 
 const chunk = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, i * size + size));
-const costOf = (model, input, output) => {
-  const [pi, po] = PRICES[model] || [NaN, NaN];
-  return ((input || 0) * pi + (output || 0) * po) / 1e6;
-};
+const costOf = ([priceIn, priceOut], input, output) => ((input || 0) * priceIn + (output || 0) * priceOut) / 1e6;
 
 function parseJson(text) {
   try { return JSON.parse(text); } catch { return null; }
@@ -126,7 +134,7 @@ async function main() {
   if (options.matrix) return runMatrix(options);
   fs.mkdirSync(options.out, { recursive: true });
   if (options.summaryOnly) { writeSummary(options.out); console.log(`wrote ${path.join(options.out, 'summary.md')}`); return; }
-  if (!PRICES[options.model]) console.warn(`No price for ${options.model}: cost will be NaN and --max-cost cannot hold`);
+  if (!options.prices) throw new Error(`No price for ${options.model}, so --max-cost could not hold: give --price-in and --price-out in USD per million tokens`);
   const all = await loadWindows();
   const names = options.windows === 'all' ? Object.keys(all) : options.windows.split(',').map(name => name.trim());
   for (const name of names) if (!all[name]) throw new Error(`Unknown window "${name}". Have: ${Object.keys(all).join(', ')}`);
@@ -136,6 +144,22 @@ async function main() {
   let spent = 0;
   let lastUnitCost = 0;
   let stopped = false;
+  const startedAt = stamp();
+  const file = path.join(options.out, `${options.model}_${options.mode}_${options.thinking}${options.effort ? `-${options.effort}` : ''}_${startedAt}.json`);
+  const sentOf = () => units.find(unit => unit.requests[0])?.requests[0].sent || {};
+  const stabilityNow = () => (options.mode !== 'plan' ? [] : [...assignments].flatMap(([name, runs]) => runs.flatMap((a, i) => runs.slice(i + 1)
+    .map(b => ({ window: name, a: a.repeat, b: b.repeat, f1: agreement(a.assignment, b.assignment, all[name]) })))));
+  // Written again after every window, so that stopping the script by hand keeps the answers already paid for.
+  const writeUnits = stoppedEarly => {
+    const sent = sentOf();
+    fs.writeFileSync(file, JSON.stringify({
+      started: startedAt, model: options.model, mode: options.mode, thinking: options.thinking, effort: options.effort || null,
+      thinking_sent: sent.thinking ?? null, effort_sent: sent.effort ?? null, thinking_note: sent.note || null,
+      windows: names, repeats: options.repeats, api_version: '2026-10-21', max_cost_usd: options.maxCost,
+      prices_usd_per_million: { input: options.prices[0], output: options.prices[1] },
+      cost_usd: spent, stopped_early: stoppedEarly, stability: stabilityNow(), units
+    }, null, 1));
+  };
   outer: for (let repeat = 0; repeat < options.repeats; repeat++) {
     for (const name of names) {
       if (spent + lastUnitCost > options.maxCost) { stopped = true; break outer; }
@@ -146,7 +170,7 @@ async function main() {
       const input = result.requests.reduce((sum, r) => sum + (r.input_tokens || 0), 0);
       const output = result.requests.reduce((sum, r) => sum + (r.output_tokens || 0), 0);
       const thinkingTokens = result.requests.reduce((sum, r) => sum + (r.thinking_tokens || 0), 0);
-      const cost = costOf(options.model, input, output);
+      const cost = costOf(options.prices, input, output);
       spent += cost; lastUnitCost = cost;
       const unit = {
         window: name, repeat, tabs: tabs.length, failed: result.failed, wall_ms: wall,
@@ -162,32 +186,16 @@ async function main() {
         if (!assignments.has(name)) assignments.set(name, []);
         assignments.get(name).push({ repeat, assignment: result.assignment });
       }
+      writeUnits(true);
       console.log(`${name.padEnd(10)} #${repeat} ${options.mode.padEnd(6)} ${result.failed ? 'FAILED ' : 'ok     '} F1 ${unit.score.f1.toFixed(2)} P ${unit.score.p.toFixed(2)} R ${unit.score.r.toFixed(2)} groups ${unit.groups} left-out ${unit.left_out} invalid ${unit.invalid_ids} ${wall}ms out ${output}tok cost $${cost.toFixed(5)}   running $${spent.toFixed(4)}`);
       for (const request of result.requests) if (request.error) console.log(`    request error: HTTP ${request.status} ${request.error}`);
     }
   }
   if (stopped) console.log(`Stopped before exceeding --max-cost ${options.maxCost}`);
 
-  const stability = [];
-  if (options.mode === 'plan') {
-    for (const [name, runs] of assignments) {
-      for (let i = 0; i < runs.length; i++) {
-        for (let j = i + 1; j < runs.length; j++) {
-          stability.push({ window: name, a: runs[i].repeat, b: runs[j].repeat, f1: agreement(runs[i].assignment, runs[j].assignment, all[name]) });
-        }
-      }
-    }
-  }
-
-  const sent = units.find(unit => unit.requests[0])?.requests[0].sent || {};
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const file = path.join(options.out, `${options.model}_${options.mode}_${options.thinking}${options.effort ? `-${options.effort}` : ''}_${stamp}.json`);
-  fs.writeFileSync(file, JSON.stringify({
-    started: stamp, model: options.model, mode: options.mode, thinking: options.thinking, effort: options.effort || null,
-    thinking_sent: sent.thinking ?? null, effort_sent: sent.effort ?? null, thinking_note: sent.note || null,
-    windows: names, repeats: options.repeats, api_version: '2026-10-21', max_cost_usd: options.maxCost,
-    cost_usd: spent, stopped_early: stopped, stability, units
-  }, null, 1));
+  const stability = stabilityNow();
+  const sent = sentOf();
+  writeUnits(stopped);
   writeSummary(options.out);
 
   const done = units.filter(unit => !unit.failed);
@@ -258,7 +266,7 @@ async function runMatrix(options) {
   const FALLBACK = { input: 4000, output: 800 };
   const estimateOf = (setting, window) => {
     const t = tokens[setting.id][window] || FALLBACK;
-    return costOf(setting.model, t.input, t.output);
+    return costOf(PRICES[setting.model], t.input, t.output);
   };
 
   if (options.dryRun) {
@@ -304,7 +312,7 @@ async function runMatrix(options) {
       const input = result.requests.reduce((sum, r) => sum + (r.input_tokens || 0), 0);
       const output = result.requests.reduce((sum, r) => sum + (r.output_tokens || 0), 0);
       const thinkingTokens = result.requests.reduce((sum, r) => sum + (r.thinking_tokens || 0), 0);
-      const cost = costOf(setting.model, input, output);
+      const cost = costOf(PRICES[setting.model], input, output);
       spent += cost;
       costBySetting.set(setting.id, costBySetting.get(setting.id) + cost);
       const { text, ...request } = result.requests[0];

@@ -11,7 +11,6 @@ import {
   LEGACY_PROVIDERS,
   isLoopbackUrl,
   planReasoningEffort,
-  getReasoningEffortOptions,
   isOpenAIResponsesOnlyModel,
   ANTHROPIC_HOST,
   ANTHROPIC_PROFILE_KEY,
@@ -32,7 +31,10 @@ import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
 import { hasOpenaiProfile, loadSettings as loadSavedSettings, saveEngineChoice, saveProviderSecrets } from '../src/settings.js';
 import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
-import { describeAutoGroup, describeToolbar, describeFallback, describeGroupBounds, describeQualityStatus, describeServiceTiers } from '../src/effective-behaviour.js';
+import {
+  describeAutoGroup, describeToolbar, describeQualityStatus, describeRunFallback, describeRunOutcome,
+  describeRunRequest, describeRunSource, describeRunTime, describeServiceTiers
+} from '../src/effective-behaviour.js';
 import { PROVIDER_USAGE_KEY, readProviderUsageSummary, clearProviderUsage } from '../src/provider-usage.js';
 
 // DOM elements - Navigation
@@ -91,6 +93,7 @@ const compatibleCustomModel = document.getElementById('compatibleCustomModel');
 const compatibleModelsStatus = document.getElementById('compatibleModelsStatus');
 const btnRefreshCompatibleModels = document.getElementById('btnRefreshCompatibleModels');
 const compatibleBaseUrl = document.getElementById('compatibleBaseUrl');
+const compatibleModelNote = document.getElementById('compatibleModelNote');
 const compatibleBaseUrlNote = document.getElementById('compatibleBaseUrlNote');
 const openaiOAuthToken = document.getElementById('openaiOAuthToken');
 const oauthSection = document.getElementById('oauthSection');
@@ -140,7 +143,8 @@ const pendingEngineNote = document.getElementById('pendingEngineNote');
 const onDeviceSettings = document.getElementById('onDeviceSettings');
 const prefModelUnloadAfter = document.getElementById('prefModelUnloadAfter');
 
-let cachedRules = [];
+/** The stored rules as the list shows them: { key, rule, state, pattern, category }. */
+let ruleEntries = [];
 
 /**
  * Engines whose settings use the key panel: the OpenAI-compatible ones and
@@ -160,6 +164,11 @@ let pendingCloudProvider = null;
 // The draft began with a choice in the list, not with Cloud setup: another choice ends it.
 let pendingDirectChoice = false;
 let savedOllamaBaseUrl = '';
+// 'loading', then 'read' or 'failed'. Until they are read, nothing on the page
+// is presented as saved.
+let settingsState = 'loading';
+// Whether savedProvider is known, from storage or from a choice made here.
+let engineKnown = false;
 const catalogRevisions = { gemini: 0, compatible: 0 };
 // The connection revision of the Test connection run in flight (null when none).
 let compatibleTestRevision = null;
@@ -175,6 +184,7 @@ let compatibleSaving = false;
 // after a failed read must never replace a stored key.
 let compatibleLoaded = false;
 let geminiLoaded = false;
+let geminiSaving = false;
 const SETTINGS_UNREAD = 'Saved settings could not be read, so this form stays closed and nothing is overwritten. Try again.';
 let savingPriority = null;
 const MODEL_UNLOAD_VALUES = ['immediately', '2m', '5m', '15m', '60m', 'never'];
@@ -196,16 +206,36 @@ function showToast(msg, type = 'success') {
   }, 3500);
 }
 
+/** What the rules notice can still do: undo the last change, or settle the rules an import left waiting. */
+let rulesUndo = null;
+let importChoice = null;
+const rulesNoticeList = document.getElementById('rulesNoticeList');
+const btnKeepMine = document.getElementById('btnKeepMine');
+const btnUseFile = document.getElementById('btnUseFile');
+const btnUndoRules = document.getElementById('btnUndoRules');
+
 /**
- * A result that must stay readable (rule imports). Unlike a
+ * A result that must stay readable (rule imports and removals). Unlike a
  * toast it is not replaced by a later toast; it stays until dismissed or the
- * next rules action.
+ * next rules action. `undo` is what the write returned for restoreRules;
+ * `choice` holds the rules of a file that differ from the saved ones.
  */
-function showRulesNotice(msg, type = 'success') {
+function showRulesNotice(msg, type = 'success', { undo = null, choice = null } = {}) {
   const notice = document.getElementById('rulesNotice');
   const text = document.getElementById('rulesNoticeText');
   if (!notice || !text) { showToast(msg, type === 'error' ? 'error' : 'success'); return; }
+  rulesUndo = undo;
+  importChoice = choice;
   text.textContent = msg;
+  rulesNoticeList.replaceChildren(...(choice?.differing || []).map(item => {
+    const row = document.createElement('li');
+    row.textContent = `${item.pattern}: ${item.changes}`;
+    return row;
+  }));
+  rulesNoticeList.classList.toggle('hidden', !choice);
+  btnKeepMine.classList.toggle('hidden', !choice);
+  btnUseFile.classList.toggle('hidden', !choice);
+  btnUndoRules.classList.toggle('hidden', !undo);
   notice.dataset.type = type;
   notice.setAttribute('role', type === 'error' ? 'alert' : 'status');
   notice.classList.remove('hidden');
@@ -214,47 +244,115 @@ function showRulesNotice(msg, type = 'success') {
 function clearRulesNotice() {
   const notice = document.getElementById('rulesNotice');
   const text = document.getElementById('rulesNoticeText');
+  rulesUndo = null;
+  importChoice = null;
   if (text) text.textContent = '';
   notice?.classList.add('hidden');
 }
 
 const plural = (count, one, many = `${one}s`) => `${count.toLocaleString('en-GB')} ${count === 1 ? one : many}`;
 
-/** One accurate sentence set for a batch of rules, from applyRules' counts. */
-function describeRuleBatch(result, label) {
+const count = value => value.toLocaleString('en-GB');
+
+/** One accurate sentence set for an imported file, from applyRules' counts and the comparison before it. */
+function describeImport(result, label) {
   const done = [];
   if (result.added) done.push(`${plural(result.added, 'rule')} added`);
   if (result.updated) done.push(`${plural(result.updated, 'rule')} updated`);
   const refused = [];
-  if (result.invalid) refused.push(`${result.invalid.toLocaleString()} invalid`);
-  if (result.repeated) refused.push(`${result.repeated.toLocaleString()} repeated in the file`);
+  const invalid = result.invalid - result.reserved;
+  if (invalid) refused.push(`${count(invalid)} invalid`);
+  if (result.reserved) refused.push(`${count(result.reserved)} for “Review Later”, a name Foldnex keeps for tabs that fit no group`);
+  if (result.repeated) refused.push(`${count(result.repeated)} repeated in the file`);
   if (result.unprocessed) {
-    refused.push(`${result.unprocessed.toLocaleString()} not processed because the limit of ${LearningCache.MAX_RULES} rules is full`);
+    refused.push(`${count(result.unprocessed)} not processed because the limit of ${LearningCache.MAX_RULES} rules is full`);
   }
-  let msg = `${label}: ${done.length ? done.join(', ') : 'nothing changed'}.`;
+  let msg = `${label}: ${done.length ? done.join(', ') : 'no rules added'}.`;
+  if (result.same) msg += ` ${plural(result.same, 'rule')} already the same.`;
   if (refused.length) msg += ` Not imported: ${refused.join(', ')}.`;
-  const altered = [];
-  if (result.shortened) altered.push(`${plural(result.shortened, 'name')} shortened to ${MAX_CATEGORY} characters`);
-  if (result.recoloured) altered.push(`${plural(result.recoloured, 'unknown colour')} set to blue`);
-  if (altered.length) msg += ` Changed: ${altered.join(', ')}.`;
-  msg += ` ${plural(result.total, 'rule')} saved.`;
-  return msg;
+  msg += describeAltered(result);
+  if (result.unmatched) msg += ` ${plural(result.unmatched, 'added rule')} can never match an address; see Status in the list.`;
+  return `${msg} ${plural(result.total, 'rule')} saved.`;
 }
 
-/** Count the imported names and colours that normaliseRule changed; refused entries do not count. */
+/** What Foldnex changed in the imported names and colours, or nothing. */
+function describeAltered({ shortened, recoloured, keptColours }) {
+  const altered = [];
+  if (shortened) altered.push(`${plural(shortened, 'name')} shortened to ${MAX_CATEGORY} characters`);
+  if (recoloured) altered.push(`${plural(recoloured, 'unknown colour')} replaced`);
+  if (keptColours) altered.push(`${plural(keptColours, 'rule')} took the colour your group already has`);
+  return altered.length ? ` Changed: ${altered.join(', ')}.` : '';
+}
+
+/** Count what the saved entries of a file lost, and the ones no address can match; refused entries do not count. */
 function countAlteredRules(entries) {
-  const seen = new Set();
-  let shortened = 0;
-  let recoloured = 0;
+  const altered = { shortened: 0, recoloured: 0, unmatched: 0 };
   for (const entry of entries) {
     const { rule } = LearningCache.normaliseRule(entry);
-    if (!rule || seen.has(rule.pattern)) continue;
-    seen.add(rule.pattern);
-    if (!ruleByKey.has(rule.pattern)) continue;
-    if (entry.category.trim().length > MAX_CATEGORY) shortened++;
-    if (entry.color && String(entry.color).toLowerCase() !== rule.color) recoloured++;
+    if (!rule || !ruleEntries.some(item => item.key === rule.pattern)) continue;
+    if (entry.category.trim().length > MAX_CATEGORY) altered.shortened++;
+    if (entry.color && !knownColour(entry.color)) altered.recoloured++;
+    if (!LearningCache.assessPattern(rule.pattern).ok) altered.unmatched++;
   }
-  return { shortened, recoloured };
+  return altered;
+}
+
+/** A Chrome group colour as stored, or null for anything else. */
+function knownColour(value) {
+  const colour = String(value ?? '').toLowerCase();
+  return CHROME_GROUP_COLORS.includes(colour) ? colour : null;
+}
+
+/** What an entry of a rules file would change in the saved rule, in words, or nothing. */
+function describeRuleChange(saved, entry, name) {
+  const changes = [];
+  const current = String(saved.category ?? '').trim();
+  if (current !== name) changes.push(`“${current}” becomes “${name}”`);
+  // A colour or confidence that the file leaves out changes nothing.
+  const colour = knownColour(entry.color);
+  if (colour && colour !== (saved.color || 'blue')) changes.push(`${saved.color || 'blue'} becomes ${colour}`);
+  const confidence = saved.confidence ?? 1;
+  if (typeof entry.confidence === 'number' && entry.confidence >= 0 && entry.confidence <= 1 && entry.confidence !== confidence) {
+    changes.push(`confidence ${Math.round(confidence * 100)}% becomes ${Math.round(entry.confidence * 100)}%`);
+  }
+  if (saved.source !== 'manual_rule' && (entry.source ?? 'manual_rule') === 'manual_rule') changes.push('an observed rule becomes one of yours');
+  return changes.join(', ');
+}
+
+/**
+ * Sort the entries of a rules file by what they would do to the saved rules:
+ * `fresh` can go in at once (applyRules refuses and counts the invalid ones),
+ * `differing` would replace a rule, and the rest changes nothing.
+ */
+function compareImport(entries, stored) {
+  const saved = new Map(stored.map(rule => [ruleKey(rule), rule]));
+  const seen = new Set();
+  const plan = { fresh: [], differing: [], same: 0, repeated: 0, keptColours: 0 };
+  for (const entry of entries) {
+    const { rule } = LearningCache.normaliseRule(entry);
+    if (!rule) { plan.fresh.push(entry); continue; }
+    if (seen.has(rule.pattern)) { plan.repeated++; continue; }
+    seen.add(rule.pattern);
+    const current = saved.get(rule.pattern);
+    if (current) {
+      // Only a colour that the file changes within the same group may change the
+      // group; otherwise the group keeps its colour, also for a rule that joins it.
+      const group = LearningCache.groupColour(stored, rule.category);
+      const joins = String(current.category ?? '').trim().toLowerCase() !== rule.category.toLowerCase();
+      const recolours = !joins && knownColour(entry.color) !== (current.color || 'blue');
+      const taken = group && !recolours ? { ...entry, color: group } : entry;
+      const changes = describeRuleChange(current, joins ? taken : entry, rule.category);
+      if (changes) plan.differing.push({ entry: taken, pattern: rule.pattern, changes });
+      else plan.same++;
+      continue;
+    }
+    // A group has one colour, so a new rule for a group that exists takes that
+    // colour instead of changing the rules already there.
+    const used = LearningCache.groupColour(stored, rule.category);
+    if (used && entry.color && knownColour(entry.color) !== used) plan.keptColours++;
+    plan.fresh.push(used ? { ...entry, color: used } : entry);
+  }
+  return plan;
 }
 
 /**
@@ -391,10 +489,14 @@ function apiKeyStorageKey(provider) {
   return provider === 'gemini_api' ? 'geminiApiKey' : providerSettingKey(provider, 'apiKey');
 }
 
+// Stands for a value that is still being read; 'Unavailable' is for a read that failed.
+const NOT_READ = '–';
+
 const STATUS_CLASSES = ['st-ok', 'st-warn', 'st-n'];
+/** An undefined status is still being read; null could not be read. */
 function setStatusWord(element, status) {
   if (!element) return;
-  element.textContent = status?.word || 'Unavailable';
+  element.textContent = status === undefined ? NOT_READ : status?.word || 'Unavailable';
   STATUS_CLASSES.forEach(name => element.classList.remove(name));
   element.classList.add(status?.tone || 'st-n');
 }
@@ -406,24 +508,12 @@ function setStatusWord(element, status) {
  */
 async function refreshEngineStatuses() {
   const keyNames = Object.keys(PROVIDER_CATALOG).map(apiKeyStorageKey);
-  let stored = null;
-  try {
-    stored = await chrome.storage.local.get([...keyNames, 'openaiOAuthToken']);
-  } catch {
-    stored = null;
-  }
-  let storedSync = {};
-  try {
-    storedSync = await chrome.storage.sync.get(['openaiModel']);
-  } catch {
-    storedSync = {};
-  }
-  let anthropicAccess = false;
-  try {
-    anthropicAccess = await hasProviderHostAccess('anthropic');
-  } catch {
-    anthropicAccess = false;
-  }
+  const orElse = (read, fallback) => read.catch(() => fallback);
+  const [stored, storedSync, anthropicAccess] = await Promise.all([
+    orElse(chrome.storage.local.get([...keyNames, 'openaiOAuthToken']), null),
+    orElse(chrome.storage.sync.get(['openaiModel']), {}),
+    orElse(hasProviderHostAccess('anthropic'), false)
+  ]);
   for (const [id, config] of Object.entries(PROVIDER_CATALOG)) {
     if (!stored) {
       engineStatuses[id] = null;
@@ -434,9 +524,9 @@ async function refreshEngineStatuses() {
     if (config.mode === 'local') status = { word: 'Ready', tone: 'st-ok' };
     else if (config.keyOptional) {
       status = hasKey || savedProvider === id || (id === 'ollama' && savedOllamaBaseUrl)
-        ? { word: 'Configured', tone: 'st-ok' } : { word: 'Not set up', tone: 'st-n' };
+        ? { word: 'Configured', tone: 'st-ok' } : settingsState === 'read' ? { word: 'Not set up', tone: 'st-n' } : null;
       // The same resolver the popup and the request path use: a refused address is not used.
-      if (id === 'ollama' && status.tone === 'st-ok' && !ollamaAddressAccepted(savedOllamaBaseUrl)) {
+      if (id === 'ollama' && status?.tone === 'st-ok' && !ollamaAddressAccepted(savedOllamaBaseUrl)) {
         status = { word: 'Address refused', tone: 'st-warn' };
       }
     } else if (!hasKey) {
@@ -461,13 +551,13 @@ function ollamaAddressAccepted(savedBaseUrl) {
   }
 }
 
-let lastRunAt = null;
+// Undefined while the value is being read, null when it could not be read.
+let lastRunAt;
 let runHistoryCleared = false;
 const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
-let providerUsageCalls = null;
+let providerUsageCalls;
 let rulesLoaded = false;
-/** Register state for each stored rule, from the matcher itself (LearningCache.describeRules). */
-let ruleStates = new Map();
+let rulesFailed = false;
 
 function formatRunDate(timestamp) {
   if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
@@ -491,25 +581,30 @@ function setFigure(id, text, unitId, unit) {
 /** The four band figures on each section, from the same data the page shows below them. */
 function renderFigures() {
   renderEngineTags();
-  const engine = PROVIDER_CATALOG[resolveProvider(savedProvider)];
-  setFigure('figEngine', engine?.name || 'Unavailable');
-  setStatusWord(document.getElementById('figEngineStatus'), engineStatuses[resolveProvider(savedProvider)]);
-  const calls = providerUsageCalls;
-  setFigure('figRequests', calls === null ? 'Unavailable' : calls.toLocaleString(), 'figRequestsUnit',
-    calls === null ? '' : calls === 1 ? 'request' : 'requests');
-  const runDate = lastRunAt === null ? 'Unavailable' : formatRunDate(lastRunAt) || (runHistoryCleared ? 'Cleared' : 'None');
+  const engine = resolveProvider(savedProvider);
+  const unread = settingsState === 'failed' ? 'Unavailable' : NOT_READ;
+  setFigure('figEngine', engineKnown ? PROVIDER_CATALOG[engine].name : unread);
+  setStatusWord(document.getElementById('figEngineStatus'),
+    engineKnown ? engineStatuses[engine] : settingsState === 'failed' ? null : undefined);
+  setCountFigure('figRequests', providerUsageCalls, 'request');
+  const runDate = lastRunAt === undefined ? NOT_READ : lastRunAt === null ? 'Unavailable'
+    : formatRunDate(lastRunAt) || (runHistoryCleared ? 'Cleared' : 'None');
   setFigure('figEngineLastRun', runDate);
   setFigure('figBehaviourLastRun', runDate);
 
-  const ruleCount = rulesLoaded ? cachedRules.length : null;
-  const activeCount = rulesLoaded ? [...ruleStates.values()].filter(state => state.active).length : null;
-  setFigure('figRulesSaved', ruleCount === null ? 'Unavailable' : ruleCount.toLocaleString(), 'figRulesSavedUnit',
-    ruleCount === null ? '' : ruleCount === 1 ? 'rule' : 'rules');
-  setFigure('figRulesActive', activeCount === null ? 'Unavailable' : activeCount.toLocaleString(), 'figRulesActiveUnit',
-    activeCount === null ? '' : activeCount === 1 ? 'rule' : 'rules');
+  const countRules = rules => (rulesFailed ? null : rulesLoaded ? rules.length : undefined);
+  setCountFigure('figRulesSaved', countRules(ruleEntries), 'rule');
+  setCountFigure('figRulesActive', countRules(ruleEntries.filter(entry => entry.state.active)), 'rule');
 
+  if (settingsState !== 'read') {
+    for (const id of ['figStrategy', 'figToolbar', 'figAutoGroup']) setFigure(id, unread);
+    const note = settingsState === 'failed' ? 'Now: unavailable. The saved setting could not be read.' : '';
+    if (toolbarStatus) toolbarStatus.textContent = note;
+    if (autoGroupStatus) autoGroupStatus.textContent = note;
+    return;
+  }
   const strategy = Array.from(groupingStrategyInputs).find(input => input.checked)?.value;
-  setFigure('figStrategy', strategy === 'site' ? 'By site' : strategy === 'task' ? 'By task' : 'Unavailable');
+  setFigure('figStrategy', strategy === 'site' ? 'By site' : 'By task');
   const toolbar = describeToolbar({ enabled: prefOneClickMode.checked, setupAnswered });
   const autoGroup = describeAutoGroup({ enabled: prefAutoGroup.checked, strategy });
   setFigure('figToolbar', toolbar.word);
@@ -517,6 +612,36 @@ function renderFigures() {
   if (toolbarStatus) toolbarStatus.textContent = `Now: ${toolbar.word}. ${toolbar.detail}`;
   if (autoGroupStatus) autoGroupStatus.textContent = `Now: ${autoGroup.word}. ${autoGroup.detail}`;
 }
+
+/** A figure that counts something; its unit is `one` with an s unless the count is one. */
+function setCountFigure(id, value, one) {
+  const known = Number.isFinite(value);
+  setFigure(id, known ? count(value) : value === null ? 'Unavailable' : NOT_READ, `${id}Unit`,
+    !known ? '' : value === 1 ? one : `${one}s`);
+}
+
+const readFailure = document.getElementById('readFailure');
+
+/** One message for everything saved that could not be read, with Try again beside it. */
+function renderReadFailure() {
+  const parts = [];
+  if (settingsState === 'failed') {
+    parts.push('Saved settings could not be read, so this page cannot show the active engine or what is switched on. Cleanups keep using what is saved.');
+  }
+  if (rulesFailed) parts.push('Saved rules could not be read, so the list may be missing or out of date. No rule was deleted.');
+  document.getElementById('readFailureText').textContent = parts.join(' ');
+  readFailure.classList.toggle('hidden', parts.length === 0);
+}
+
+document.getElementById('btnReadAgain').addEventListener('click', async event => {
+  const button = event.target;
+  button.disabled = true;
+  try {
+    await Promise.all([settingsState === 'failed' && loadSettings(), rulesFailed && loadLearnedRules()]);
+  } finally {
+    button.disabled = false;
+  }
+});
 
 function focusProviderDetails(provider) {
   const panel = providerPanel(provider);
@@ -597,7 +722,7 @@ function renderEndpointNote(provider) {
   try {
     endpoint = resolveProviderEndpoint(provider, compatibleBaseUrl.value);
   } catch {
-    compatibleBaseUrlNote.textContent = 'This saved address is not used: Ollama needs HTTPS, or HTTP on this device, with no credentials, query or fragment. Cleanup runs locally with Offline smart mode.';
+    compatibleBaseUrlNote.textContent = 'The saved address, shown under Details, is not used: Ollama needs HTTPS, or HTTP on this device, with no credentials, query or fragment. Cleanup runs locally with Offline smart mode.';
     compatibleBaseUrlNote.classList.remove('hidden');
     return;
   }
@@ -629,25 +754,174 @@ function catalogContextCurrent(context) {
 
 /** Inline outcome for Test or Save, kept apart from the model catalogue status. */
 function setOutcome(element, text, warning = false) {
-  element.textContent = text;
+  // The same text again would be announced again, at every key typed.
+  if (element.textContent !== text) element.textContent = text;
   element.classList.toggle('is-warning', Boolean(warning) && Boolean(text));
 }
 
-/** Test and Save results describe the settings they ran with, so an edit removes them. */
+/**
+ * Test and Save results describe the settings they ran with, so an edit removes
+ * them. What takes the place of the Save result is whether the form has edits.
+ */
 function clearOutcomes(provider) {
-  const gemini = provider === 'gemini_api';
-  setOutcome(gemini ? geminiTestStatus : compatibleTestStatus, '');
-  setOutcome(gemini ? geminiSaveStatus : compatibleSaveStatus, '');
+  setOutcome(provider === 'gemini_api' ? geminiTestStatus : compatibleTestStatus, '');
+  noteEdits(provider);
+  renderUnsaved(provider);
 }
 
-/** Long model IDs wrap in full beneath the picker and are the tooltip of both controls. */
+// What storage holds for the fields of each engine's form, by storage key, once
+// that form was filled; an empty text stands for nothing stored.
+const storedFields = {};
+// The last change that storage reported for a field. It can arrive while a form
+// is still being read, and is then newer than what that read returns.
+const reportedFields = {};
+// Unsaved text by storage key, with the stored value it was typed over. It stays
+// while the page is open, also when another engine is shown.
+const fieldEdits = new Map();
+// The values a Save is writing, to tell its own storage changes from others.
+const writingFields = {};
+
+function modelStorageKey(provider) {
+  return provider === 'gemini_api' ? 'geminiModel' : providerSettingKey(provider, 'model');
+}
+
+/** The fields of an engine's form, by the storage key that each one fills. */
+function formFields(provider) {
+  if (provider === 'gemini_api') return { geminiApiKey, geminiModel };
+  return {
+    [apiKeyStorageKey(provider)]: compatibleApiKey,
+    [modelStorageKey(provider)]: compatibleModel,
+    ...(provider === 'openai' ? { openaiOAuthToken } : {})
+  };
+}
+
+function formLoaded(provider) {
+  return provider === 'gemini_api' ? geminiLoaded : compatibleLoaded && selectedCompatibleProvider === provider;
+}
+
+/** An empty model field stands for the engine's default model. */
+function withDefault(provider, key, value) {
+  return value || (key === modelStorageKey(provider) ? PROVIDER_CATALOG[provider].defaultModel || '' : '');
+}
+
+/** Note which fields of a filled form differ from what is stored. */
+function noteEdits(provider) {
+  if (!formLoaded(provider)) return;
+  for (const [key, input] of Object.entries(formFields(provider))) {
+    const value = input.value.trim();
+    if (withDefault(provider, key, value) === withDefault(provider, key, storedFields[key])) fieldEdits.delete(key);
+    else fieldEdits.set(key, { value, base: fieldEdits.get(key)?.base ?? storedFields[key] });
+  }
+}
+
+function hasEdits(provider) {
+  return Object.keys(formFields(provider)).some(key => fieldEdits.has(key));
+}
+
+/** Beside Save: whether the form has edits, and whether what they replace was changed elsewhere meanwhile. */
+function renderUnsaved(provider) {
+  const conflict = Object.keys(formFields(provider)).some(key => fieldEdits.has(key) && fieldEdits.get(key).base !== storedFields[key]);
+  setOutcome(provider === 'gemini_api' ? geminiSaveStatus : compatibleSaveStatus,
+    conflict ? 'Not saved. The saved value was changed elsewhere meanwhile; Save replaces it with yours.'
+      : hasEdits(provider) ? 'Not saved.' : '', conflict);
+}
+
+/** Fill a form from storage; edits made earlier on this page go back into their fields. */
+function fillForm(provider, settings) {
+  for (const [key, input] of Object.entries(formFields(provider))) {
+    storedFields[key] = (Object.hasOwn(reportedFields, key) ? reportedFields[key] : settings[key]) || '';
+    input.value = fieldEdits.get(key)?.value ?? withDefault(provider, key, storedFields[key]);
+  }
+}
+
+/** The form's values as Save stores them, and the ones among them that storage does not hold yet. */
+function formValues(provider) {
+  const values = {};
+  const changed = {};
+  for (const [key, input] of Object.entries(formFields(provider))) {
+    values[key] = withDefault(provider, key, input.value.trim());
+    if (values[key] !== storedFields[key]) changed[key] = values[key];
+  }
+  return { values, changed };
+}
+
+/** Saved: an edit that holds the written value is done, one typed meanwhile now replaces that value. */
+function noteSaved(provider, written) {
+  for (const [key, value] of Object.entries(written)) {
+    storedFields[key] = value;
+    const edit = fieldEdits.get(key);
+    if (edit && withDefault(provider, key, edit.value) === value) fieldEdits.delete(key);
+    else if (edit) edit.base = value;
+  }
+  noteEdits(provider);
+}
+
+/**
+ * A stored key or model changed, on this device or through Sync. A field nobody
+ * edited follows it, so a later Save cannot write the old value back; an edited
+ * one keeps its text and the form says so. Models are synced and keys stay on
+ * this device: an older version elsewhere can still sync a key, which is not ours.
+ */
+function followStoredFields(changes, areaName) {
+  for (const provider of Object.keys(PROVIDER_CATALOG)) {
+    if (provider !== 'gemini_api' && !usesKeyPanel(provider)) continue;
+    const fields = formFields(provider);
+    const reported = Object.keys(fields).filter(key => changes[key]
+      && areaName === (key === modelStorageKey(provider) ? 'sync' : 'local'));
+    for (const key of reported) reportedFields[key] = changes[key].newValue;
+    const changed = reported.filter(key => Object.hasOwn(storedFields, key)
+      && (changes[key].newValue || '') !== storedFields[key]);
+    if (!changed.length) continue;
+    noteEdits(provider);
+    const followed = [];
+    for (const key of changed) {
+      storedFields[key] = changes[key].newValue || '';
+      const edit = fieldEdits.get(key);
+      if (edit && writingFields[key] === storedFields[key]) edit.base = storedFields[key];
+      const shown = withDefault(provider, key, storedFields[key]);
+      if (edit || !formLoaded(provider) || withDefault(provider, key, fields[key].value.trim()) === shown) continue;
+      fields[key].value = shown;
+      followed.push(key);
+    }
+    noteEdits(provider);
+    if (!formLoaded(provider)) continue;
+    if (followed.includes(modelStorageKey(provider))) {
+      syncModelPicker(provider);
+      renderReasoning(provider, fields[modelStorageKey(provider)].value);
+    }
+    if (followed.some(key => key !== modelStorageKey(provider))) invalidateModelCatalog(provider);
+    if (followed.length) setOutcome(provider === 'gemini_api' ? geminiTestStatus : compatibleTestStatus, '');
+    // While a Save runs, its own result follows.
+    if (!(provider === 'gemini_api' ? geminiSaving : compatibleSaving)) renderUnsaved(provider);
+  }
+}
+
+// A key is sent in a request header, which takes printable characters only; a
+// copied key can hold an invisible space or the ellipsis of a shortened display.
+const KEY_DAMAGED = 'The key contains a character that a key cannot have. Copy it again.';
+const keyUsable = key => /^[\x21-\x7e]*$/.test(key);
+
+// About what the closed model list shows of an ID in its narrowest place.
+const LISTED_MODEL_FITS = 28;
+
+/** A listed model ID that the closed list cuts off is written out beneath it; it is the tooltip of both controls. */
 function syncModelReadout(provider) {
   const ui = modelUi(provider);
   const id = ui.input.value.trim();
   ui.full.textContent = id;
-  ui.full.classList.toggle('hidden', !id);
+  ui.full.classList.toggle('hidden', ui.options.value !== id || id.length <= LISTED_MODEL_FITS);
   ui.options.title = id;
   ui.input.title = id;
+}
+
+/** Point the list at the model in the field, or at Custom model with its field open. */
+function syncModelPicker(provider) {
+  const ui = modelUi(provider);
+  const selected = ui.input.value.trim();
+  const listed = Boolean(selected) && Array.from(ui.options.children).some(option => option.value === selected);
+  ui.options.value = listed ? selected : '';
+  ui.custom.classList.toggle('hidden', listed);
+  syncModelReadout(provider);
 }
 
 /** Keep the selector's last list visible; only a genuine connection change empties it. */
@@ -679,15 +953,19 @@ function renderModelOptions(provider, models, fetchedAt = 0) {
     ui.options.replaceChildren(fragment);
     renderedModelLists.set(provider, listKey);
   }
-  const selected = ui.input.value.trim();
-  const listed = models.includes(selected);
-  ui.options.value = listed ? selected : '';
-  ui.custom.classList.toggle('hidden', listed);
-  syncModelReadout(provider);
+  syncModelPicker(provider);
   if (!models.length) return;
-  const age = fetchedAt ? ` · updated ${new Date(fetchedAt).toLocaleString()}` : '';
+  const age = fetchedAt ? ` · updated ${new Date(fetchedAt).toLocaleString('en-GB')}` : '';
   ui.status.classList.remove('is-warning');
   ui.status.textContent = `${models.length} model${models.length === 1 ? '' : 's'} from the provider${age}. Choose one or enter a custom ID; your model changes only when you save. A listed model can still fail a cleanup.`;
+}
+
+const KEYLESS_CATALOGUE = 'Add a key to load the provider’s live catalogue.';
+
+/** Whether an engine lists its models only with a key, and the form has none. */
+function catalogNeedsKey(provider) {
+  const config = PROVIDER_CATALOG[provider];
+  return !config.keyOptional && !config.modelListKeyOptional && !catalogContext(provider).apiKey;
 }
 
 function invalidateModelCatalog(provider) {
@@ -703,7 +981,7 @@ function invalidateModelCatalog(provider) {
   ui.button.disabled = false;
   ui.button.textContent = 'Refresh models';
   ui.status.classList.remove('is-warning');
-  ui.status.textContent = 'Catalogue needs refresh for the current connection settings.';
+  ui.status.textContent = catalogNeedsKey(provider) ? KEYLESS_CATALOGUE : 'Catalogue needs refresh for the current connection settings.';
   setOutcome(provider === 'gemini_api' ? geminiTestStatus : compatibleTestStatus, '');
   const testButton = provider === 'gemini_api' ? btnTestGemini : btnTestCompatible;
   testButton.textContent = 'Test connection';
@@ -741,6 +1019,17 @@ async function refreshModelCatalog(provider) {
   const revision = ++catalogRevisions[slot];
   const context = catalogContext(provider);
   const isCurrent = () => catalogRevisions[slot] === revision && catalogContextCurrent(context);
+  // A form without a key is an empty form, not a failed one: nothing is asked.
+  // A damaged key could not be sent at all.
+  const damaged = !keyUsable(context.apiKey);
+  if (damaged || catalogNeedsKey(provider)) {
+    ui.button.disabled = false;
+    ui.button.textContent = 'Refresh models';
+    ui.status.classList.toggle('is-warning', damaged);
+    ui.status.textContent = damaged ? KEY_DAMAGED : KEYLESS_CATALOGUE;
+    ensureCustomEntryRoute(ui);
+    return false;
+  }
   // Provider-only persistent caches can belong to a different account or
   // endpoint. Catalog GETs always refresh; the selected model and the last
   // list for this same connection stay in place until the answer arrives.
@@ -754,10 +1043,10 @@ async function refreshModelCatalog(provider) {
     const models = await listProviderModels(provider, { ...context, onProfiles: profiles => { listedProfiles = profiles; } });
     if (!models.length) throw new Error('The provider returned no models');
     if (!isCurrent()) return false;
-    // Only a current request's capabilities become the page's profiles; the effort control follows them.
+    // Only a current request's capabilities become the page's profiles; the effort shown follows them.
     if (listedProfiles) {
       publishAnthropicCatalogProfiles(listedProfiles);
-      renderReasoningControl(provider, ui.input.value.trim() || PROVIDER_CATALOG[provider].defaultModel, compatibleReasoningEffort, compatibleReasoningHelp);
+      renderReasoning(provider, ui.input.value.trim() || PROVIDER_CATALOG[provider].defaultModel);
     }
     renderModelOptions(provider, models, Date.now());
     if (provider === 'anthropic') {
@@ -785,45 +1074,38 @@ async function refreshModelCatalog(provider) {
 
 /**
  * Every cleanup and connection test sends one effort, chosen by Foldnex for the
- * model (planReasoningEffort), whatever preference is stored. No editable
- * choice reaches a request, so the control shows that effort as a fixed value.
- * The stored preference is left untouched (select.dataset.saved).
+ * model (planReasoningEffort). Nobody can choose it, so it is shown as text; a
+ * preference that an earlier version stored is left as it is.
  */
-function renderReasoningControl(provider, model, select, help) {
-  const options = getReasoningEffortOptions(provider, model);
+function renderReasoning(provider, model) {
   const effort = planReasoningEffort(provider, model);
   const responsesOnly = provider === 'openai' && isOpenAIResponsesOnlyModel(model);
-  if (provider !== 'gemini_api') {
+  const gemini = provider === 'gemini_api';
+  if (!gemini) {
     btnSaveCompatible.disabled = responsesOnly || compatibleSaving || !compatibleLoaded;
-    // A test in flight keeps its button disabled whatever the effort control does.
+    // A test in flight keeps its button disabled whatever the model is.
     btnTestCompatible.disabled = responsesOnly || compatibleTestRevision === connectionRevisions.compatible;
+    compatibleModelNote.classList.toggle('hidden', !responsesOnly);
   }
-  select.textContent = '';
-  const option = document.createElement('option');
-  option.value = '';
-  option.textContent = responsesOnly
+  (gemini ? geminiReasoningEffort : compatibleReasoningEffort).textContent = responsesOnly
     ? 'Unavailable in Foldnex'
     : effort ? `${effort[0].toUpperCase()}${effort.slice(1)} · set by Foldnex` : 'Provider default';
-  select.append(option);
-  select.disabled = true;
-  help.textContent = responsesOnly
-    ? 'This model requires the OpenAI Responses API. Choose a Chat Completions model.'
-    : effort
-      ? `Cleanups and connection tests send this effort for ${options.length ? 'this model' : 'this model alias'}, whatever was saved earlier, to keep a cleanup fast. It cannot be changed here.`
-      : 'This model has no adjustable reasoning effort in Foldnex.';
+  (gemini ? geminiReasoningHelp : compatibleReasoningHelp).textContent = responsesOnly ? ''
+    : effort ? 'Foldnex chooses it for the model, to keep a cleanup fast. Cleanups and connection tests send it.'
+      : 'Foldnex sends no effort for this model.';
 }
 
 geminiModel.addEventListener('input', () => {
   clearOutcomes('gemini_api');
   geminiModelOptions.value = '';
   syncModelReadout('gemini_api');
-  renderReasoningControl('gemini_api', geminiModel.value.trim(), geminiReasoningEffort, geminiReasoningHelp);
+  renderReasoning('gemini_api', geminiModel.value.trim());
 });
 compatibleModel.addEventListener('input', () => {
   clearOutcomes(selectedCompatibleProvider);
   compatibleModelOptions.value = '';
   syncModelReadout('compatible');
-  renderReasoningControl(selectedCompatibleProvider, compatibleModel.value.trim(), compatibleReasoningEffort, compatibleReasoningHelp);
+  renderReasoning(selectedCompatibleProvider, compatibleModel.value.trim());
 });
 
 for (const provider of ['gemini_api', 'compatible']) {
@@ -831,21 +1113,19 @@ for (const provider of ['gemini_api', 'compatible']) {
   ui.options.addEventListener('change', () => {
     const id = provider === 'compatible' ? selectedCompatibleProvider : provider;
     const custom = !ui.options.value;
-    clearOutcomes(id);
     ui.custom.classList.toggle('hidden', !custom);
     if (custom) ui.input.focus();
     else ui.input.value = ui.options.value;
+    clearOutcomes(id);
     syncModelReadout(provider);
-    renderReasoningControl(id, ui.input.value.trim(), provider === 'compatible' ? compatibleReasoningEffort : geminiReasoningEffort,
-      provider === 'compatible' ? compatibleReasoningHelp : geminiReasoningHelp);
+    renderReasoning(id, ui.input.value.trim());
   });
 }
 
 for (const [input, selected] of [
   [geminiApiKey, () => 'gemini_api'],
   [compatibleApiKey, () => selectedCompatibleProvider],
-  [openaiOAuthToken, () => 'openai'],
-  [compatibleBaseUrl, () => selectedCompatibleProvider]
+  [openaiOAuthToken, () => 'openai']
 ]) {
   // Retire old requests immediately, but fetch only when an edit is committed.
   input.addEventListener('input', () => {
@@ -878,7 +1158,7 @@ async function loadCompatibleProvider(provider) {
   compatibleLoaded = false;
   invalidateModelCatalog(provider);
   // Nothing of the previous engine may stay on screen while this one loads:
-  // its sections, labels, key visibility, outcomes and stored effort go first.
+  // its sections, labels, key visibility and outcomes go first.
   resetKeyVisibility(btnToggleCompatibleKey, compatibleApiKey);
   compatibleProviderTitle.textContent = `${config.name} configuration`;
   compatibleApiKeyLabel.textContent = config.keyOptional ? 'API key (optional)' : `${config.name} API key`;
@@ -886,11 +1166,9 @@ async function loadCompatibleProvider(provider) {
   oauthSection.classList.toggle('hidden', provider !== 'openai');
   openaiPrioritySection.classList.toggle('hidden', provider !== 'openai');
   compatibleBaseUrlNote.classList.add('hidden');
-  compatibleReasoningEffort.dataset.saved = 'low';
   setOutcome(compatibleSaveStatus, '');
   setOutcome(compatibleTestStatus, '');
-  const loadingFields = [compatibleApiKey, compatibleModel, compatibleModelOptions, compatibleBaseUrl, openaiOAuthToken,
-    compatibleReasoningEffort, prefOpenaiPriority];
+  const loadingFields = [compatibleApiKey, compatibleModel, compatibleModelOptions, openaiOAuthToken, prefOpenaiPriority];
   loadingFields.forEach(field => { field.disabled = true; });
   btnSaveCompatible.disabled = true;
   btnTestCompatible.disabled = true;
@@ -916,12 +1194,11 @@ async function loadCompatibleProvider(provider) {
   compatibleProviderTitle.textContent = `${config.name} configuration`;
   compatibleApiKeyLabel.textContent = config.keyOptional ? 'API key (optional)' : `${config.name} API key`;
   compatibleApiKey.placeholder = config.keyOptional ? 'Optional' : 'Paste provider key';
-  compatibleApiKey.value = syncData[providerSettingKey(provider, 'apiKey')] || '';
-  compatibleModel.value = syncData[providerSettingKey(provider, 'model')] || config.defaultModel || '';
+  fillForm(provider, syncData);
   loadingFields.forEach(field => { field.disabled = false; });
   compatibleLoaded = true;
-  compatibleReasoningEffort.dataset.saved = syncData[providerSettingKey(provider, 'reasoningEffort')] || 'low';
-  renderReasoningControl(provider, compatibleModel.value, compatibleReasoningEffort, compatibleReasoningHelp);
+  clearOutcomes(provider);
+  renderReasoning(provider, compatibleModel.value);
   compatibleBaseUrl.value = providerEndpoint(provider, syncData[providerSettingKey(provider, 'baseUrl')]);
   renderEndpointNote(provider);
   oauthSection.classList.toggle('hidden', provider !== 'openai');
@@ -931,7 +1208,6 @@ async function loadCompatibleProvider(provider) {
       openaiPriorityDraft = { checked: false, touched: false };
     }
     prefOpenaiPriority.checked = openaiPriorityDraft?.checked ?? (syncData.openaiPriority !== false);
-    openaiOAuthToken.value = syncData.openaiOAuthToken || '';
   }
   compatibleModelsStatus.textContent = 'Loading the provider’s model catalogue…';
   await refreshModelCatalog(provider);
@@ -939,7 +1215,7 @@ async function loadCompatibleProvider(provider) {
 
 /** Switch the single details area to the selected engine. */
 function updateProviderPanels(provider) {
-  const config = PROVIDER_CATALOG[provider];
+  noteEdits(panelProvider);
   invalidateModelCatalog(panelProvider);
   compatibleLoadRevision++;
   panelProvider = provider;
@@ -951,6 +1227,7 @@ function updateProviderPanels(provider) {
   renderOnDeviceSettings();
   if (usesKeyPanel(provider)) loadCompatibleProvider(provider);
   if (provider === 'gemini_api') {
+    clearOutcomes(provider);
     if (geminiLoaded) refreshModelCatalog(provider);
     else renderGeminiAvailability();
   }
@@ -975,14 +1252,19 @@ function renderPendingNote() {
   renderEngineTags();
   pendingEngineNote.classList.toggle('hidden', !pendingCloudProvider);
   if (!pendingCloudProvider) return;
-  const current = PROVIDER_CATALOG[resolveProvider(savedProvider)].name;
+  const current = activeEngineName();
   const draft = PROVIDER_CATALOG[pendingCloudProvider].name;
   pendingEngineNote.textContent = `Draft, not saved: ${draft}. Foldnex keeps using ${current} until you save a key for ${draft}.`;
 }
 
+/** The engine cleanups use, for a sentence; it is not named while its setting is unread. */
+function activeEngineName() {
+  return engineKnown ? PROVIDER_CATALOG[resolveProvider(savedProvider)].name : 'the saved engine';
+}
+
 /** Row tags: Active for the saved engine, Draft for an unsaved Cloud setup shown in the details. */
 function renderEngineTags() {
-  const active = resolveProvider(savedProvider);
+  const active = engineKnown ? resolveProvider(savedProvider) : null;
   for (const [id, element] of engineTagElements) {
     const draft = pendingCloudProvider === id && id !== active;
     element.textContent = id === active ? 'Active' : draft ? 'Draft' : '';
@@ -1001,6 +1283,7 @@ function setupChoiceForSelection(provider) {
 async function activatePendingProvider(provider) {
   await saveEngineChoice({ provider, setupChoice: setupChoiceForSelection(provider) });
   savedProvider = provider;
+  engineKnown = true;
   pendingCloudProvider = null;
   pendingDirectChoice = false;
   renderPendingNote();
@@ -1058,7 +1341,9 @@ async function selectEngine(provider) {
   pendingCloudProvider = null;
   pendingDirectChoice = false;
   const previousProvider = savedProvider;
+  const previousKnown = engineKnown;
   savedProvider = provider;
+  engineKnown = true;
   renderPendingNote();
   updateProviderPanels(provider);
   let saveError = null;
@@ -1079,13 +1364,14 @@ async function selectEngine(provider) {
     // Nothing was saved: show the engine that is still active, not the unsaved choice.
     if (savedProvider === provider) {
       savedProvider = previousProvider;
-      const previousRadio = document.querySelector(`input[name="providerSelect"][value="${previousProvider}"]`);
+      engineKnown = previousKnown;
+      const previousRadio = previousKnown && document.querySelector(`input[name="providerSelect"][value="${previousProvider}"]`);
       getProviderRadios().forEach(radio => { radio.checked = radio === previousRadio; });
       updateProviderPanels(previousProvider);
       showSelectedEngine(previousProvider);
       renderPendingNote();
     }
-    showToast(`Chrome could not save the selection, so ${PROVIDER_CATALOG[resolveProvider(previousProvider)].name} remains active.`, 'error');
+    showToast(`Chrome could not save the selection, so ${previousKnown ? PROVIDER_CATALOG[resolveProvider(previousProvider)].name : 'the saved engine'} remains active.`, 'error');
   }
 }
 
@@ -1108,9 +1394,8 @@ function renderEngineConfirm(provider) {
     engineConfirmText.textContent = '';
     return;
   }
-  const active = resolveProvider(savedProvider);
-  const next = provider === active ? 'show its settings' : `continue with ${PROVIDER_CATALOG[provider].name}`;
-  engineConfirmText.textContent = `Foldnex keeps using ${PROVIDER_CATALOG[active].name}. Choose Use this engine to ${next}.`;
+  const next = engineKnown && provider === resolveProvider(savedProvider) ? 'show its settings' : `continue with ${PROVIDER_CATALOG[provider].name}`;
+  engineConfirmText.textContent = `Foldnex keeps using ${activeEngineName()}. Choose Use this engine to ${next}.`;
 }
 
 getProviderRadios().forEach(radio => {
@@ -1131,29 +1416,56 @@ btnUseEngine.addEventListener('click', async () => {
 });
 
 /**
- * Load initial settings; the shared loader migrates legacy synced credentials.
+ * Read the saved settings into the page, then each engine's status; the shared
+ * loader migrates legacy synced credentials. A failed read is shown, not thrown.
  */
 async function loadSettings() {
-  const syncData = await loadSavedSettings();
+  const settled = state => {
+    settingsState = state;
+    // A switch whose saved value is unknown would look off, so it stays closed.
+    for (const control of [prefOneClickMode, prefAutoGroup, prefCollapseGroups, prefModelUnloadAfter, ...groupingStrategyInputs]) {
+      control.disabled = state === 'failed';
+    }
+    renderReadFailure();
+  };
+  let syncData;
+  try {
+    syncData = await loadSavedSettings();
+  } catch (error) {
+    console.warn('[Foldnex] Settings could not be loaded; keeping the engine chooser available.', error);
+    // No engine is marked as chosen here: the saved one may be unknown, and a
+    // radio that is already checked fires no change, so its row could not be chosen.
+    settled('failed');
+    await refreshEngineStatuses();
+    return;
+  }
+  settled('read');
 
   const currentProvider = resolveProvider(syncData.provider);
   canStartOpenaiDraft = currentProvider !== 'openai' && !hasOpenaiProfile(syncData);
-  const matchingRadio = document.querySelector(`input[name="providerSelect"][value="${currentProvider}"]`);
-  if (matchingRadio) matchingRadio.checked = true;
   savedProvider = currentProvider;
+  engineKnown = true;
   savedOllamaBaseUrl = syncData[OLLAMA_BASE_URL_KEY] || '';
   prefModelUnloadAfter.value = MODEL_UNLOAD_VALUES.includes(syncData.modelUnloadAfter) ? syncData.modelUnloadAfter : '5m';
 
-  const geminiKey = syncData.geminiApiKey || '';
-  if (geminiKey) geminiApiKey.value = geminiKey;
-  geminiModel.value = syncData.geminiModel || PROVIDER_CATALOG.gemini_api.defaultModel;
-  geminiReasoningEffort.dataset.saved = syncData.geminiReasoningEffort || 'low';
+  noteEdits('gemini_api');
+  fillForm('gemini_api', syncData);
   geminiLoaded = true;
   renderGeminiAvailability();
-  renderReasoningControl('gemini_api', geminiModel.value, geminiReasoningEffort, geminiReasoningHelp);
+  clearOutcomes('gemini_api');
+  renderReasoning('gemini_api', geminiModel.value);
 
-  updateProviderPanels(currentProvider);
-  showSelectedEngine(currentProvider);
+  if (pendingCloudProvider) {
+    // Try again while another engine waits for its key: its form and the typed key stay.
+    renderPendingNote();
+    renderOnDeviceSettings();
+    if (panelProvider === 'gemini_api') refreshModelCatalog('gemini_api');
+  } else {
+    const matchingRadio = document.querySelector(`input[name="providerSelect"][value="${currentProvider}"]`);
+    if (matchingRadio) matchingRadio.checked = true;
+    updateProviderPanels(currentProvider);
+    showSelectedEngine(currentProvider);
+  }
 
   prefOneClickMode.checked = Boolean(syncData.oneClickIconMode);
   prefCollapseGroups.checked = Boolean(syncData.collapseGroupsOnCreation);
@@ -1164,17 +1476,8 @@ async function loadSettings() {
   if (strategyInput) strategyInput.checked = true;
 
   renderFigures();
-  await loadLearnedRules();
-  await loadRunDiagnostics();
-  await loadProviderUsage();
   await refreshEngineStatuses();
 }
-
-// Results that send nothing, with what they reused.
-const NO_REQUEST_SOURCES = {
-  'exact-cache': 'cached result', 'label-cache': 'cached result', 'stored-plan': 'stored plan reused',
-  'plan-upkeep': 'earlier plan kept', 'plan-offer': 'late plan applied'
-};
 
 async function loadRunDiagnostics() {
   if (!diagEngine) return;
@@ -1199,101 +1502,61 @@ async function loadRunDiagnostics() {
   renderFigures();
   if (!run) {
     const cleared = runHistoryCleared;
-    diagEngine.textContent = cleared ? 'History cleared' : 'No run recorded';
+    diagEngine.textContent = cleared ? 'Cleared' : 'No run recorded';
     for (const field of fields) field.textContent = cleared ? 'Cleared' : 'None';
     return;
   }
 
-  const providerName = PROVIDER_CATALOG[run.provider]?.name || run.provider || 'Unknown';
-  diagEngine.textContent = run.strategy === 'site'
-    ? 'Site categories · local'
-    : run.model ? `${providerName} · ${run.model}` : providerName;
-  const provisional = Number(run.provisionalTabs) || 0;
-  // Plan engines send one plan request per cleanup; older records have no plan
-  // counter, and only records from before the label pipeline left count the others.
-  const callKinds = ['label', 'naming', 'consolidation', 'plan'];
-  const modelCallCount = callKinds.reduce((total, kind) => total + (Number(run.modelCalls?.[kind]) || 0), 0);
-  const recordedCallCount = callKinds.filter(kind => kind !== 'plan')
-    .every(kind => Number.isFinite(run.modelCalls?.[kind]) && run.modelCalls[kind] >= 0);
-  // A shared cloud response has no newly dispatched requests. Older records
-  // with absent counters cannot establish a request count from source alone.
-  const sharedCloudResult = run.source === 'cloud' && recordedCallCount && modelCallCount === 0;
-  // A newer record says whether the provider reported usage, so a reported zero differs from none reported.
-  const hasTokenUsage = run.usageReported === true || ['promptTokens', 'completionTokens', 'cachedTokens', 'cacheWriteTokens', 'reasoningTokens']
-    .some(key => Number(run[key]) > 0);
-  const didModelWork = modelCallCount > 0 || hasTokenUsage
-    || (!sharedCloudResult && ['cloud', 'nano', 'cloud-plan', 'plan-pending'].includes(run.source));
-  const cloudWork = didModelWork && isCloudProvider(run.provider);
-  const requestSummary = modelCallCount > 0
-    // Plan calls count logical plans: a compatibility retry is a second HTTP request the usage totals show.
-    ? ` · ${modelCallCount} ${cloudWork ? 'cloud' : 'model'} ${Number(run.modelCalls?.plan) === modelCallCount ? 'plan' : 'request'}${modelCallCount === 1 ? '' : 's'}`
-    : sharedCloudResult ? ' · shared result · 0 new requests'
-      : cloudWork ? ' · request count not recorded' : '';
-  diagSource.textContent = `${String(run.source || 'unknown').replaceAll('-', ' ')}${requestSummary}${provisional > 0 ? ` · ${provisional} provisional` : ''}`;
-  diagOutcome.textContent = `${run.tabsGrouped || 0} tabs · ${run.groupsCreated || 0} groups · ${run.duplicateTabsClosed || 0} duplicates`
-    + (describeGroupBounds(run) ? ` · ${describeGroupBounds(run)}` : '');
-  diagTokens.textContent = hasTokenUsage
-    ? `${run.promptTokens || 0} in · ${run.completionTokens || 0} out · ${run.cachedTokens || 0} cached`
-    : sharedCloudResult ? 'No new request tokens · shared result'
-      : run.source === 'plan-pending' ? 'Not reported yet · the late plan is still running'
-      : didModelWork ? 'Provider usage not reported'
-        : NO_REQUEST_SOURCES[run.source] ? `No new request · ${NO_REQUEST_SOURCES[run.source]}` : 'Local result · nothing sent';
-  diagLatency.textContent = run.latencyMs ? `${run.latencyMs} ms total` : 'Not recorded';
+  diagEngine.textContent = describeRunEngine(run);
+  diagSource.textContent = describeRunSource(run);
+  diagOutcome.textContent = describeRunOutcome(run);
+  diagLatency.textContent = describeRunTime(run.latencyMs);
+  const request = describeRunRequest(run);
+  diagTokens.textContent = request.tokens;
+  diagReasoning.textContent = request.effort;
+  diagReasoningTokens.textContent = request.reasoningTokens;
   // Fixed codes and numbers become plain descriptions here. Older records may
   // hold free text (which can name groups): known shapes map to a code, the rest is withheld.
   const quality = normaliseQuality(run.qualityFlags, run.qualityValues);
   const qualityLines = quality.codes.map(code => describeQualityCode(code, quality.values[code])).filter(Boolean);
   if (quality.unrecognised > 0) qualityLines.push('Older record: details not shown');
   diagQuality.textContent = describeQualityStatus(run, qualityLines);
-  // Older records may contain arbitrary text. Display only known classes and details.
-  diagFallback.textContent = describeFallback(run.fallbackCode, run.fallbackDetail);
-  const inferredOffline = run.strategy === 'site' || ['offline', 'offline-fallback'].includes(run.source);
-  // Reuse, upkeep and Apply send no new request.
-  const cachedWithoutModelWork = ['exact-cache', 'label-cache', 'stored-plan', 'plan-upkeep', 'plan-offer'].includes(run.source) && !didModelWork;
-  let reasoningStatus = 'Provider default';
-  if (sharedCloudResult) {
-    reasoningStatus = run.reasoningEffort
-      ? `${run.reasoningEffort[0].toUpperCase()}${run.reasoningEffort.slice(1)} · shared result`
-      : 'Shared result · no new request';
-  } else if (inferredOffline && !didModelWork) reasoningStatus = 'Not used · local grouping';
-  else if (cachedWithoutModelWork) {
-    reasoningStatus = ['exact-cache', 'label-cache'].includes(run.source) ? 'Not used · cached result' : 'Not used · no new request';
-  }
-  else if (run.reasoningEffort) {
-    reasoningStatus = `${run.reasoningEffort[0].toUpperCase()}${run.reasoningEffort.slice(1)}`;
-  }
-  diagReasoning.textContent = reasoningStatus;
-  diagReasoningTokens.textContent = (inferredOffline && !didModelWork) || cachedWithoutModelWork
-    ? 'Not used'
-    : Number.isFinite(run.reasoningTokens)
-      ? String(run.reasoningTokens)
-      : sharedCloudResult ? 'No new request tokens' : 'Not reported';
+  diagFallback.textContent = describeRunFallback(run);
 }
 
-/** Lifetime provider totals, including requests that finish after a cleanup. */
+/** The engine that was chosen for a run, with its model where it has one. */
+function describeRunEngine(run) {
+  if (run.source === 'duplicates-only') return 'Not used';
+  if (run.strategy === 'site') return 'None: sites are grouped on this device';
+  const engine = PROVIDER_CATALOG[run.provider];
+  if (!engine) return run.provider ? 'An engine Foldnex no longer offers' : 'Not recorded';
+  return run.model && engine.mode !== 'local' ? `${engine.name} · ${run.model}` : engine.name;
+}
+
+/** Provider totals since they were last cleared, including requests that finish after a cleanup. */
 async function loadProviderUsage() {
   const fields = [usageRequests, usageTokens, usageCache, usageProviders, usageTiers, usageReasoning, usageCoverage];
   if (!usageRequests) return;
   try {
     const summary = await readProviderUsageSummary();
-    const count = value => Math.max(0, Number(value) || 0).toLocaleString();
+    const total = value => count(Math.max(0, Number(value) || 0));
     // Attempts that reported nothing are unknown, so an all-unknown ledger shows no zero.
     const noneReported = Number(summary.calls) > 0 && (Number(summary.unknownUsageCalls) || 0) >= Number(summary.calls);
-    usageRequests.textContent = count(summary.calls);
+    usageRequests.textContent = total(summary.calls);
     providerUsageCalls = Math.max(0, Number(summary.calls) || 0);
     usageTokens.textContent = noneReported ? 'Not reported by the provider'
-      : `${count(summary.promptTokens)} in · ${count(summary.completionTokens)} out · ${count(summary.totalTokens)} total`;
+      : `${total(summary.promptTokens)} in · ${total(summary.completionTokens)} out · ${total(summary.totalTokens)} total`;
     usageCache.textContent = noneReported ? 'Not reported by the provider'
-      : `${count(summary.cachedTokens)} read · ${count(summary.cacheWriteTokens)} written`;
-    usageReasoning.textContent = noneReported ? 'Not reported by the provider' : count(summary.reasoningTokens);
+      : `${total(summary.cachedTokens)} read · ${total(summary.cacheWriteTokens)} written`;
+    usageReasoning.textContent = noneReported ? 'Not reported by the provider' : total(summary.reasoningTokens);
     usageTiers.textContent = describeServiceTiers(summary.serviceTiers) || 'None recorded';
     usageProviders.textContent = Object.entries(summary.byProvider || {})
       .filter(([, usage]) => Number(usage.calls) > 0)
-      .map(([provider, usage]) => `${PROVIDER_CATALOG[provider]?.name || 'Other provider'}: ${count(usage.calls)}`)
+      .map(([provider, usage]) => `${PROVIDER_CATALOG[provider]?.name || 'Other provider'}: ${total(usage.calls)}`)
       .join(' · ') || 'No requests recorded';
     const unknown = Number(summary.unknownUsageCalls) || 0;
     usageCoverage.textContent = unknown > 0
-      ? `${count(unknown)} request${unknown === 1 ? '' : 's'} without token usage`
+      ? `${total(unknown)} request${unknown === 1 ? '' : 's'} without token usage`
       : summary.calls > 0 ? 'Token usage reported for all requests' : 'No requests recorded';
   } catch {
     fields.forEach(field => { field.textContent = 'Unavailable'; });
@@ -1303,12 +1566,13 @@ async function loadProviderUsage() {
 }
 
 btnClearDiagnostics.addEventListener('click', async () => {
-  if (!confirm('Clear Foldnex run history?')) return;
-  // Only run records: rules, memory and provider totals live under other keys.
+  if (!confirm('Clear the record of the last cleanup?')) return;
+  // Only run records, with the list that earlier versions kept: rules, memory
+  // and provider totals live under other keys.
   await chrome.storage.local.remove(['foldnex_last_run', 'foldnex_run_history_v1']);
   await chrome.storage.local.set({ [RUN_CLEARED_KEY]: Date.now() });
   await loadRunDiagnostics();
-  showToast('Run history cleared.');
+  showToast('Last run cleared.');
 });
 
 btnClearProviderUsage.addEventListener('click', async () => {
@@ -1342,16 +1606,14 @@ function resetKeyVisibility(btn, input) {
 setupPasswordToggle(btnToggleGeminiKey, geminiApiKey);
 setupPasswordToggle(btnToggleCompatibleKey, compatibleApiKey);
 
-btnRefreshGeminiModels.addEventListener('click', () => {
+btnRefreshGeminiModels.addEventListener('click', async () => {
   if (geminiLoaded) {
     refreshModelCatalog('gemini_api');
     return;
   }
   btnRefreshGeminiModels.disabled = true;
-  loadSettings().catch(error => {
-    console.warn('[Foldnex] Settings could not be loaded.', error);
-    if (!geminiLoaded) renderGeminiAvailability();
-  });
+  await loadSettings();
+  if (!geminiLoaded) renderGeminiAvailability();
 });
 
 btnRefreshCompatibleModels.addEventListener('click', () => {
@@ -1395,23 +1657,27 @@ async function runConnectionTest(settings) {
 /**
  * Save Gemini Settings securely to storage.local
  */
-let geminiSaving = false;
 btnSaveGemini.addEventListener('click', async () => {
   if (geminiSaving || !geminiLoaded) return;
-  const key = geminiApiKey.value.trim();
-  const model = geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel;
-  // The stored effort is kept as it was: no request uses it (see renderReasoningControl).
-  const reasoning = getReasoningEffortOptions('gemini_api', model).length
-    ? { geminiReasoningEffort: geminiReasoningEffort.dataset.saved || 'low' }
-    : {};
+  // Only what differs from storage is written, so a value changed elsewhere stays.
+  const { values, changed } = formValues('gemini_api');
+  const key = values.geminiApiKey;
+  if (!keyUsable(key)) {
+    setOutcome(geminiSaveStatus, KEY_DAMAGED, true);
+    showToast(KEY_DAMAGED, 'error');
+    return;
+  }
 
   geminiSaving = true;
   btnSaveGemini.disabled = true;
   btnSaveGemini.textContent = 'Saving…';
   setOutcome(geminiSaveStatus, '');
+  Object.assign(writingFields, changed);
   try {
-    await saveProviderSecrets({ geminiApiKey: key });
-    await chrome.storage.sync.set({ geminiModel: model, ...reasoning });
+    const { geminiApiKey: newKey, ...preferences } = changed;
+    if (newKey !== undefined) await saveProviderSecrets({ geminiApiKey: newKey });
+    if (Object.keys(preferences).length) await chrome.storage.sync.set(preferences);
+    noteSaved('gemini_api', changed);
 
     if (pendingCloudProvider === 'gemini_api' && key) {
       await activatePendingProvider('gemini_api');
@@ -1422,8 +1688,7 @@ btnSaveGemini.addEventListener('click', async () => {
       setOutcome(geminiSaveStatus, 'Saved.');
     }
     // An edit made while saving is not part of what was stored.
-    if (geminiApiKey.value.trim() !== key
-      || (geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel) !== model) {
+    if (hasEdits('gemini_api')) {
       setOutcome(geminiSaveStatus, 'Settings changed. Save again.');
     }
   } catch {
@@ -1431,6 +1696,7 @@ btnSaveGemini.addEventListener('click', async () => {
     showToast('Could not save Gemini settings. Try again.', 'error');
     return;
   } finally {
+    for (const name of Object.keys(changed)) delete writingFields[name];
     geminiSaving = false;
     btnSaveGemini.disabled = false;
     btnSaveGemini.textContent = 'Save Gemini settings';
@@ -1446,6 +1712,11 @@ btnTestGemini.addEventListener('click', async () => {
   if (!key) {
     setOutcome(geminiTestStatus, 'Enter a Gemini API key first.', true);
     showToast('Please enter a Gemini API key first.', 'error');
+    return;
+  }
+  if (!keyUsable(key)) {
+    setOutcome(geminiTestStatus, KEY_DAMAGED, true);
+    showToast(KEY_DAMAGED, 'error');
     return;
   }
   const selectedModel = geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel;
@@ -1488,8 +1759,7 @@ btnSaveCompatible.addEventListener('click', async () => {
   const provider = selectedCompatibleProvider;
   const config = PROVIDER_CATALOG[provider];
   const apiKeyName = providerSettingKey(provider, 'apiKey');
-  const modelName = providerSettingKey(provider, 'model');
-  const reasoningName = providerSettingKey(provider, 'reasoningEffort');
+  const modelName = modelStorageKey(provider);
   const baseUrlName = providerSettingKey(provider, 'baseUrl');
   const model = compatibleModel.value.trim() || config.defaultModel;
   if (provider === 'openai' && isOpenAIResponsesOnlyModel(model)) {
@@ -1499,16 +1769,19 @@ btnSaveCompatible.addEventListener('click', async () => {
   }
   // Freeze the entire selected provider's draft before storage yields; a
   // provider switch must never pair this key with another provider's URL.
-  const secrets = {
-    [apiKeyName]: compatibleApiKey.value.trim(),
-    ...(provider === 'openai' ? { openaiOAuthToken: openaiOAuthToken.value.trim() } : {})
-  };
+  // Only what differs from storage is written, so a value changed elsewhere stays.
+  const { values, changed } = formValues(provider);
+  if (!keyUsable(values[apiKeyName]) || !keyUsable(values.openaiOAuthToken || '')) {
+    setOutcome(compatibleSaveStatus, KEY_DAMAGED, true);
+    showToast(KEY_DAMAGED, 'error');
+    return;
+  }
+  const { [modelName]: newModel, ...secrets } = changed;
   const preferences = {
-    [modelName]: model,
-    ...(getReasoningEffortOptions(provider, model).length ? { [reasoningName]: compatibleReasoningEffort.dataset.saved || 'low' } : {}),
-    ...(provider === 'ollama' ? { [baseUrlName]: providerEndpoint(provider, compatibleBaseUrl.value) } : {})
+    ...(newModel === undefined ? {} : { [modelName]: newModel }),
+    ...(provider === 'ollama' && !savedOllamaBaseUrl ? { [baseUrlName]: providerEndpoint(provider, compatibleBaseUrl.value) } : {})
   };
-  const hasAuth = Boolean(secrets[apiKeyName] || (provider === 'openai' && secrets.openaiOAuthToken));
+  const hasAuth = Boolean(values[apiKeyName] || values.openaiOAuthToken);
   if (provider === 'openai' && pendingCloudProvider === 'openai' && !hasAuth) {
     setOutcome(compatibleSaveStatus, 'Enter an OpenAI API key or bearer token, then save.', true);
     showToast('Enter an OpenAI API key or bearer token, then save.', 'error');
@@ -1520,7 +1793,7 @@ btnSaveCompatible.addEventListener('click', async () => {
   btnSaveCompatible.disabled = true;
   btnSaveCompatible.textContent = 'Saving…';
   setOutcome(compatibleSaveStatus, '');
-  let saveOutcome = null;
+  Object.assign(writingFields, changed);
   try {
   // Saving Anthropic with a key asks for its host on this click (D48), after the
   // checks above and before any await so the gesture still counts. The save
@@ -1553,13 +1826,14 @@ btnSaveCompatible.addEventListener('click', async () => {
       await saveProviderSecrets(secrets);
     } catch {
       showToast('Could not save OpenAI setup. Try again.', 'error');
-      saveOutcome = ['Could not save. Try again.', true];
+      if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, 'Could not save. Try again.', true);
       return;
     }
   } else {
     await saveProviderSecrets(secrets);
-    await chrome.storage.sync.set(preferences);
+    if (Object.keys(preferences).length) await chrome.storage.sync.set(preferences);
   }
+  noteSaved(provider, changed);
   if (priorityDraft && openaiPriorityDraft === priorityDraft) {
     openaiPriorityDraft = null;
     canStartOpenaiDraft = false;
@@ -1568,6 +1842,7 @@ btnSaveCompatible.addEventListener('click', async () => {
   if (provider !== 'ollama') await chrome.storage.sync.remove(baseUrlName);
   if (provider === 'anthropic') await persistAnthropicProfile(model);
   const granted = await access;
+  let saveOutcome;
   if (pendingCloudProvider === provider && hasAuth) {
     await activatePendingProvider(provider);
     showToast(granted ? `${config.name} saved and selected.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
@@ -1577,10 +1852,7 @@ btnSaveCompatible.addEventListener('click', async () => {
     saveOutcome = granted ? ['Saved.', false] : [`Saved, but ${HOST_ACCESS_DENIED}`, true];
   }
   // An edit made while saving is not part of what was stored.
-  if (selectedCompatibleProvider === provider && compatibleLoaded
-    && (compatibleApiKey.value.trim() !== secrets[apiKeyName]
-      || (compatibleModel.value.trim() || config.defaultModel) !== model
-      || (provider === 'openai' && openaiOAuthToken.value.trim() !== secrets.openaiOAuthToken))) {
+  if (hasEdits(provider)) {
     saveOutcome = ['Settings changed. Save again.', false];
   }
   if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, ...saveOutcome);
@@ -1588,16 +1860,14 @@ btnSaveCompatible.addEventListener('click', async () => {
     if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, 'Could not save. Try again.', true);
     throw error;
   } finally {
+    for (const name of Object.keys(changed)) delete writingFields[name];
     compatibleSaving = false;
     savingPriority = null;
     btnSaveCompatible.textContent = 'Save provider';
-    if (selectedCompatibleProvider === provider && saveOutcome && !compatibleSaveStatus.textContent) {
-      setOutcome(compatibleSaveStatus, ...saveOutcome);
-    }
     // Another engine may be shown by now. While its fields still load, its own load enables them.
     if (compatibleLoaded) {
       prefOpenaiPriority.disabled = false;
-      renderReasoningControl(selectedCompatibleProvider, compatibleModel.value, compatibleReasoningEffort, compatibleReasoningHelp);
+      renderReasoning(selectedCompatibleProvider, compatibleModel.value);
     }
   }
   await refreshModelCatalog(provider);
@@ -1618,6 +1888,11 @@ btnTestCompatible.addEventListener('click', async () => {
   if (!keyOrToken && !config.keyOptional) {
     setOutcome(compatibleTestStatus, `Enter a ${config.name} API key first.`, true);
     showToast(`Enter a ${config.name} API key first.`, 'error');
+    return;
+  }
+  if (!keyUsable(keyOrToken)) {
+    setOutcome(compatibleTestStatus, KEY_DAMAGED, true);
+    showToast(KEY_DAMAGED, 'error');
     return;
   }
   // A test of Anthropic asks for its host on this click (D48): after the checks,
@@ -1677,12 +1952,28 @@ btnTestCompatible.addEventListener('click', async () => {
 let rulesLoading = null;
 let rulesRereadWanted = false;
 let loadedRulesSignature = null;
-/** Rule by normalised pattern, for delegated row actions. */
-let ruleByKey = new Map();
-/** Built rows by normalised pattern; a row is rebuilt only when what it shows changes. */
+/** Built rows by the entry's row key; a row is rebuilt only when what it shows changes. */
 const ruleRows = new Map();
 
-const ruleKey = rule => String(rule.pattern ?? '').toLowerCase();
+/**
+ * The pattern of a stored rule as applyRules compares it, so the form and an
+ * import find the same rule. A record without a usable pattern keeps its own text.
+ */
+function ruleKey(rule) {
+  const pattern = typeof rule?.pattern === 'string' ? rule.pattern : '';
+  const lower = pattern.toLowerCase();
+  if (/^(?:https?:\/\/|www\.)/.test(lower)) return lower;
+  return LearningCache.normaliseRule({ pattern, category: 'x' }).rule?.pattern ?? lower;
+}
+
+/**
+ * The stored record that an edit began with, or the one with its exact pattern
+ * when it was changed elsewhere. Another spelling of the pattern is another record.
+ */
+function findRecord(stored, record) {
+  return stored.find(rule => LearningCache.sameRules([rule], [record]))
+    ?? stored.find(rule => rule?.pattern === record.pattern);
+}
 
 /**
  * Reads are serial and coalesced: a write and its storage notification, or
@@ -1708,19 +1999,44 @@ function loadLearnedRules() {
 }
 
 async function readLearnedRules() {
-  const rules = await LearningCache.getRules();
+  let rules;
+  try {
+    rules = await LearningCache.getStoredRules();
+  } catch (error) {
+    console.warn('[Foldnex] Rules could not be read.', error);
+    rulesFailed = true;
+    renderReadFailure();
+    renderFigures();
+    return;
+  }
+  const recovered = rulesFailed;
+  rulesFailed = false;
+  if (recovered) renderReadFailure();
   const states = LearningCache.describeRules(rules);
   // Nothing changed (for instance the notification for our own write): no DOM work.
   const signature = JSON.stringify([rules, states]);
-  if (rulesLoaded && signature === loadedRulesSignature) return;
+  if (rulesLoaded && signature === loadedRulesSignature) {
+    if (recovered) renderFigures();
+    return;
+  }
   loadedRulesSignature = signature;
-  cachedRules = rules;
-  ruleStates = new Map(cachedRules.map((rule, i) => [rule, states[i]]));
-  ruleByKey = new Map(cachedRules.map(rule => [ruleKey(rule), rule]));
-  for (const key of ruleRows.keys()) if (!ruleByKey.has(key)) ruleRows.delete(key);
+  const repeats = new Map();
+  ruleEntries = rules.map((rule, i) => {
+    const key = ruleKey(rule);
+    const earlier = repeats.get(key) || 0;
+    repeats.set(key, earlier + 1);
+    return {
+      rule, key, state: states[i],
+      // Records can share a key, for instance two without a pattern; their rows cannot.
+      row: `${key} ${earlier}`,
+      pattern: typeof rule?.pattern === 'string' ? rule.pattern : '',
+      category: typeof rule?.category === 'string' ? rule.category : ''
+    };
+  });
+  const rows = new Set(ruleEntries.map(entry => entry.row));
+  for (const row of ruleRows.keys()) if (!rows.has(row)) ruleRows.delete(row);
   rulesLoaded = true;
-  // A rule removed elsewhere cannot stay open for editing.
-  if (editingPattern !== null && !cachedRules.some(rule => rule.pattern === editingPattern)) resetRuleForm();
+  if (editingRule && !ruleSaving && !findRecord(rules, editingRule)) showEditedRuleGone();
   filterRules();
   renderFigures();
 }
@@ -1728,9 +2044,9 @@ async function readLearnedRules() {
 /** One short line for a row: why it is inactive, or how it overlaps another rule. */
 function ruleStateDetail(state) {
   if (!state.active) return state.detail || '';
-  if (state.shadowedBy) return `Overlaps “${state.shadowedBy}”, which is longer and wins where both match.`;
+  if (state.shadowedBy) return `Overlaps “${state.shadowedBy}”, which wins where both match.`;
   if (state.overlaps?.length) {
-    return `Overlaps ${plural(state.overlaps.length, 'other rule')}; the longer pattern wins where both match.`;
+    return `Overlaps ${plural(state.overlaps.length, 'other rule')}; the more exact one wins where both match.`;
   }
   return '';
 }
@@ -1738,8 +2054,7 @@ function ruleStateDetail(state) {
 /**
  * Safe DOM rendering of rules table (Zero innerHTML, eliminates DOM XSS)
  */
-function buildRuleRow(rule, state) {
-  const pattern = String(rule.pattern ?? '');
+function buildRuleRow({ rule, state, row, pattern, category }) {
   const tr = document.createElement('tr');
 
   // Pattern (safe code element)
@@ -1747,7 +2062,7 @@ function buildRuleRow(rule, state) {
   tdPattern.className = 'rule-pattern';
   tdPattern.setAttribute('data-label', 'Pattern');
   const codeElem = document.createElement('code');
-  codeElem.textContent = pattern;
+  codeElem.textContent = pattern || '(no pattern)';
   tdPattern.appendChild(codeElem);
 
   // Group: Chrome's colour as a square, then the name
@@ -1757,13 +2072,13 @@ function buildRuleRow(rule, state) {
   group.className = 'rule-group';
   const colorMark = document.createElement('span');
   colorMark.className = 'gmark';
-  colorMark.style.backgroundColor = getChromeColorHex(rule.color);
+  colorMark.style.backgroundColor = getChromeColorHex(rule?.color);
   colorMark.setAttribute('aria-hidden', 'true');
   const groupName = document.createElement('span');
-  groupName.textContent = String(rule.category ?? '');
+  groupName.textContent = category || '(no name)';
   const colorName = document.createElement('span');
   colorName.className = 'visually-hidden';
-  colorName.textContent = `, ${rule.color || 'blue'}`;
+  colorName.textContent = `, ${rule?.color || 'blue'}`;
   group.append(colorMark, groupName, colorName);
   tdCategory.appendChild(group);
 
@@ -1785,15 +2100,16 @@ function buildRuleRow(rule, state) {
   // Actions: one delegated handler on the table body finds the rule by its key.
   const tdAction = document.createElement('td');
   tdAction.className = 'num rule-action';
-  const key = ruleKey(rule);
   for (const [action, label] of [['edit', 'Edit'], ['remove', 'Remove']]) {
+    // A record that is no rule has nothing to edit.
+    if (action === 'edit' && state.code === 'invalid') continue;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'lnk lnk-quiet rule-act';
     button.textContent = label;
-    button.setAttribute('aria-label', `${label} rule for ${pattern}`);
+    button.setAttribute('aria-label', `${label} rule for ${pattern || 'a record without a pattern'}`);
     button.dataset.action = action;
-    button.dataset.key = key;
+    button.dataset.key = row;
     tdAction.appendChild(button);
   }
 
@@ -1802,21 +2118,19 @@ function buildRuleRow(rule, state) {
 }
 
 /** Safe DOM rendering of the rules table (no innerHTML, so no DOM XSS). Unchanged rows are kept. */
-function renderRules(rules) {
-  noRulesMsg.classList.toggle('hidden', cachedRules.length !== 0);
-  noRuleMatches.classList.toggle('hidden', cachedRules.length === 0 || rules.length !== 0);
-  document.getElementById('rulesTable')?.classList.toggle('hidden', rules.length === 0);
+function renderRules(entries) {
+  noRulesMsg.classList.toggle('hidden', ruleEntries.length !== 0);
+  noRuleMatches.classList.toggle('hidden', ruleEntries.length === 0 || entries.length !== 0);
+  document.getElementById('rulesTable')?.classList.toggle('hidden', entries.length === 0);
 
-  const wanted = rules.map(rule => {
-    const state = ruleStates.get(rule) || { active: false, detail: '' };
-    const signature = JSON.stringify([rule.pattern, rule.category, rule.color, state.active, ruleStateDetail(state)]);
-    const key = ruleKey(rule);
-    let entry = ruleRows.get(key);
-    if (!entry || entry.signature !== signature) {
-      entry = { signature, tr: buildRuleRow(rule, state) };
-      ruleRows.set(key, entry);
+  const wanted = entries.map(entry => {
+    const signature = JSON.stringify([entry.pattern, entry.category, entry.rule?.color, entry.state.code, ruleStateDetail(entry.state)]);
+    let built = ruleRows.get(entry.row);
+    if (!built || built.signature !== signature) {
+      built = { signature, tr: buildRuleRow(entry) };
+      ruleRows.set(entry.row, built);
     }
-    return entry.tr;
+    return built.tr;
   });
   // Put the wanted rows in order, moving or inserting only where they differ.
   wanted.forEach((tr, i) => {
@@ -1831,16 +2145,40 @@ function renderRules(rules) {
 rulesTableBody.addEventListener('click', async event => {
   const button = event.target?.closest?.('button.rule-act');
   if (!button) return;
-  const rule = ruleByKey.get(button.dataset.key);
-  if (!rule) return;
-  if (button.dataset.action === 'edit') {
-    startRuleEdit(rule);
+  const entry = ruleEntries.find(item => item.row === button.dataset.key);
+  if (!entry) return;
+  if (button.dataset.action === 'edit') startRuleEdit(entry.rule);
+  else await removeRule(entry);
+});
+
+/** Remove one stored record. The notice keeps what the removal wrote, so Undo puts the record itself back. */
+async function removeRule(entry) {
+  clearRulesNotice();
+  if (editingRule && findRecord(ruleEntries.map(item => item.rule), editingRule) === entry.rule) resetRuleForm();
+  let undo = null;
+  try {
+    undo = await LearningCache.deleteRule(entry.rule);
+  } catch {
+    showRulesNotice('Chrome could not remove this rule. Try again.', 'error');
     return;
   }
-  clearRulesNotice();
-  await LearningCache.deleteRule(rule.pattern);
-  showToast(`Deleted rule for ${rule.pattern}`);
   await loadLearnedRules();
+  if (undo) showRulesNotice(`Removed ${entry.pattern || 'a record without a pattern'}${entry.category ? ` (${entry.category})` : ''}.`, 'success', { undo });
+  else showRulesNotice('This rule was changed or removed elsewhere, so nothing was removed. The list is up to date now.', 'warning');
+}
+
+btnUndoRules.addEventListener('click', async () => {
+  const undo = rulesUndo;
+  if (!undo) return;
+  clearRulesNotice();
+  let restored = false;
+  try {
+    restored = await LearningCache.restoreRules(undo);
+  } catch { /* Reported below as not undone. */ }
+  await loadLearnedRules();
+  showRulesNotice(restored ? 'Undone. The rules are as they were before.'
+    : 'Not undone: the rules changed since then, or Chrome refused to save.', restored ? 'success' : 'warning');
+  document.getElementById('btnDismissRulesNotice')?.focus();
 });
 
 /** A Chrome tab group colour as the theme's token (tokens.css), so badges follow light and dark. */
@@ -1852,8 +2190,8 @@ function getChromeColorHex(color) {
 // Search / Filter rules
 function filterRules() {
   const query = searchRulesInput.value.toLowerCase();
-  renderRules(cachedRules.filter(rule =>
-    rule.pattern.toLowerCase().includes(query) || rule.category.toLowerCase().includes(query)
+  renderRules(ruleEntries.filter(entry =>
+    entry.pattern.toLowerCase().includes(query) || entry.category.toLowerCase().includes(query)
   ));
 }
 
@@ -1863,7 +2201,7 @@ const newRuleColorMark = document.getElementById('newRuleColorMark');
 function renderNewRuleColor() {
   if (newRuleColorMark) newRuleColorMark.style.backgroundColor = getChromeColorHex(newRuleColor.value);
 }
-newRuleColor.addEventListener('change', renderNewRuleColor);
+newRuleColor.addEventListener('change', () => { colourChosen = true; hideReplacePrompt(); renderNewRuleColor(); });
 renderNewRuleColor();
 document.getElementById('btnDismissRulesNotice')?.addEventListener('click', clearRulesNotice);
 btnClearRulesSearch.addEventListener('click', () => {
@@ -1884,8 +2222,22 @@ const newRulePatternStatus = document.getElementById('newRulePatternStatus');
 const newRuleCategoryStatus = document.getElementById('newRuleCategoryStatus');
 const addRuleStatus = document.getElementById('addRuleStatus');
 const MAX_CATEGORY = LearningCache.MAX_RULE_CATEGORY_LENGTH ?? 40;
-/** The stored pattern being edited, or null when the form adds a rule. */
-let editingPattern = null;
+/** The stored rule as it was when its edit began, or null when the form adds a rule. */
+let editingRule = null;
+let ruleSaving = false;
+// Until the person chooses a colour, the form shows the one the named group already has.
+let colourChosen = false;
+const ruleScopeInputs = document.querySelectorAll('input[name="ruleScope"]');
+const coversBelow = () => Array.from(ruleScopeInputs).some(input => input.checked && input.value === 'below');
+const setRuleScope = below => ruleScopeInputs.forEach(input => { input.checked = (input.value === 'below') === below; });
+const SITE_AND_BELOW = /^(https?:\/\/)?\*\./i;
+
+/** The pattern of the form: "*." in front of the host stands for the site and everything below it. */
+function typedPattern() {
+  const typed = newRulePattern.value.trim();
+  if (!typed || !coversBelow() || SITE_AND_BELOW.test(typed)) return typed;
+  return `*.${typed.replace(/^https?:\/\//i, '').replace(/^www\./i, '')}`;
+}
 
 function hideReplacePrompt() {
   ruleReplace?.classList.add('hidden');
@@ -1894,7 +2246,7 @@ function hideReplacePrompt() {
 
 /** Show, before saving, whether the pattern can match and whether the name will be shortened. */
 function renderRuleFormHints() {
-  const typed = newRulePattern.value.trim();
+  const typed = typedPattern();
   if (!typed) {
     newRulePatternStatus.textContent = '';
   } else {
@@ -1903,8 +2255,8 @@ function renderRuleFormHints() {
     else {
       const assessed = LearningCache.assessPattern(checked.rule.pattern);
       // Nothing is stored yet, so the text names the button that saves it.
-      const preview = checked.rule.pattern === editingPattern?.toLowerCase() ? ''
-        : `Will be saved as “${checked.rule.pattern}” when you choose ${editingPattern === null ? 'Add rule' : 'Save changes'}. `;
+      const preview = editingRule && checked.rule.pattern === ruleKey(editingRule) ? ''
+        : `Will be saved as “${checked.rule.pattern}” when you choose ${editingRule ? 'Save changes' : 'Add rule'}. `;
       newRulePatternStatus.textContent = assessed.ok ? `${preview}Foldnex can match this pattern.` : assessed.message;
     }
   }
@@ -1913,28 +2265,43 @@ function renderRuleFormHints() {
     ? `${name.length} characters. Only the first ${MAX_CATEGORY} are kept: “${name.slice(0, MAX_CATEGORY).trim()}”.` : '';
 }
 
-function resetRuleForm() {
-  editingPattern = null;
-  newRulePattern.value = '';
-  newRuleCategory.value = '';
-  newRuleColor.value = 'blue';
-  renderNewRuleColor();
+/** The form adds a rule from now on; what is typed in it stays. */
+function showAddMode() {
+  editingRule = null;
   addRuleTitle.textContent = 'Add a rule';
   btnAddRule.textContent = 'Add rule';
   btnCancelRuleEdit.classList.add('hidden');
   hideReplacePrompt();
-  if (addRuleStatus) setOutcome(addRuleStatus, '');
   renderRuleFormHints();
+}
+
+function resetRuleForm() {
+  newRulePattern.value = '';
+  newRuleCategory.value = '';
+  newRuleColor.value = 'blue';
+  colourChosen = false;
+  setRuleScope(false);
+  renderNewRuleColor();
+  if (addRuleStatus) setOutcome(addRuleStatus, '');
+  showAddMode();
+}
+
+function showEditedRuleGone() {
+  showAddMode();
+  if (addRuleStatus) setOutcome(addRuleStatus, 'The rule you were editing was removed or got another pattern elsewhere. What you typed is kept: Add rule saves it as a new rule.', true);
 }
 
 function startRuleEdit(rule) {
   clearRulesNotice();
   hideReplacePrompt();
   if (addRuleStatus) setOutcome(addRuleStatus, '');
-  editingPattern = rule.pattern;
-  newRulePattern.value = rule.pattern;
+  editingRule = rule;
+  newRulePattern.value = rule.pattern.replace(SITE_AND_BELOW, '');
+  setRuleScope(SITE_AND_BELOW.test(rule.pattern));
   newRuleCategory.value = rule.category;
-  newRuleColor.value = rule.color || 'blue';
+  // What a save without a choice of colour keeps: older rules of one group can differ.
+  newRuleColor.value = LearningCache.groupColour(ruleEntries.map(entry => entry.rule), rule.category) || rule.color || 'blue';
+  colourChosen = false;
   renderNewRuleColor();
   addRuleTitle.textContent = 'Edit a rule';
   btnAddRule.textContent = 'Save changes';
@@ -1945,39 +2312,68 @@ function startRuleEdit(rule) {
 }
 
 async function saveRuleForm(confirmedReplace = false) {
-  const rawPattern = newRulePattern.value.trim();
+  // Enter can be pressed again while the first save is still running.
+  if (ruleSaving) return;
+  ruleSaving = true;
+  try {
+    await saveRule(confirmedReplace);
+  } catch {
+    if (addRuleStatus) setOutcome(addRuleStatus, 'Rule not saved: Chrome could not store it. Try again.', true);
+  } finally {
+    ruleSaving = false;
+  }
+}
+
+async function saveRule(confirmedReplace) {
+  const rawPattern = typedPattern();
   const rawCategory = newRuleCategory.value.trim();
-  const color = newRuleColor.value;
-  const editing = editingPattern;
+  const formColour = newRuleColor.value;
+  const keepsColour = !colourChosen;
+  const editing = editingRule;
 
   clearRulesNotice();
   hideReplacePrompt();
   if (addRuleStatus) setOutcome(addRuleStatus, '');
-  const checked = LearningCache.normaliseRule({ pattern: rawPattern, category: rawCategory, color });
+  const checked = rawPattern && rawCategory
+    ? LearningCache.normaliseRule({ pattern: rawPattern, category: rawCategory, color: formColour })
+    : { error: 'Please enter both a URL pattern and a group name.' };
   if (!checked.rule) {
     if (addRuleStatus) setOutcome(addRuleStatus, checked.error, true);
     showToast(checked.error, 'error');
     return;
   }
-  const { pattern } = checked.rule;
+  const { pattern, category } = checked.rule;
   const assessed = LearningCache.assessPattern(pattern);
   if (!assessed.ok) {
     if (addRuleStatus) setOutcome(addRuleStatus, `Rule not saved. ${assessed.message}`, true);
     return;
   }
 
-  // A different record with the same normalised pattern is only replaced on request.
-  const stored = await LearningCache.getRules();
-  const clash = stored.find(rule => rule.pattern.toLowerCase() === pattern
-    && rule.pattern.toLowerCase() !== editing?.toLowerCase());
-  if (clash && !confirmedReplace) {
-    ruleReplaceText.textContent = `A rule for “${clash.pattern}” already sends tabs to “${clash.category}”. Replace it with “${checked.rule.category}”?`;
+  const stored = await LearningCache.getStoredRules();
+  // A colour that nobody chose must not change the group's other rules.
+  const color = (keepsColour && LearningCache.groupColour(stored, category)) || formColour;
+  const current = editing && findRecord(stored, editing);
+  if (editing && !current) {
+    showEditedRuleGone();
+    return;
+  }
+  // A rule is only replaced on request: another one with this pattern, or the
+  // edited one when it was changed elsewhere since the edit began.
+  const clash = stored.find(rule => rule !== current && ruleKey(rule) === pattern);
+  const questions = [];
+  const differs = other => current.category !== other.category || (current.color || 'blue') !== (other.color || 'blue');
+  if (current && differs(editing) && differs({ category, color })) {
+    questions.push(`This rule was changed elsewhere while you edited it: it now sends tabs to “${current.category}” (${current.color || 'blue'}). Replace that with “${category}” (${color})?`);
+  }
+  if (clash) questions.push(`A rule for “${clash.pattern}” already sends tabs to “${clash.category}”. Replace it with “${category}”?`);
+  if (questions.length && !confirmedReplace) {
+    ruleReplaceText.textContent = questions.join(' ');
     ruleReplace.classList.remove('hidden');
     return;
   }
 
   const result = await LearningCache.applyRules([{ pattern: rawPattern, category: rawCategory, color }],
-    editing === null ? {} : { replacePattern: editing });
+    { replaces: [current, clash].filter(Boolean) });
   if (result.stale) {
     showToast('Rules were cleared while saving, so nothing was saved.', 'error');
     return;
@@ -1990,24 +2386,50 @@ async function saveRuleForm(confirmedReplace = false) {
   // Rules apply as locked groups at plan time, so labels stay valid.
   await ExactResultCache.clear();
   resetRuleForm();
-  showToast(editing !== null ? `Rule for "${pattern}" updated.` : clash ? `Rule for "${pattern}" replaced.` : `Rule saved for "${pattern}"!`, 'success');
+  if (!editing) newRulePattern.focus();
+  showToast(editing ? `Rule for "${pattern}" updated.` : clash ? `Rule for "${pattern}" replaced.` : `Rule saved for "${pattern}".`, 'success');
   await loadLearnedRules();
 }
 
-btnAddRule.addEventListener('click', () => saveRuleForm(false));
+// Enter in a field submits the form as Add rule does; the page itself never reloads.
+document.getElementById('ruleForm').addEventListener('submit', event => {
+  event.preventDefault();
+  return saveRuleForm(false);
+});
 document.getElementById('btnConfirmReplace')?.addEventListener('click', () => saveRuleForm(true));
 document.getElementById('btnKeepExisting')?.addEventListener('click', hideReplacePrompt);
 btnCancelRuleEdit.addEventListener('click', () => {
   resetRuleForm();
   newRulePattern.focus();
 });
-newRulePattern.addEventListener('input', () => { hideReplacePrompt(); renderRuleFormHints(); });
-newRuleCategory.addEventListener('input', () => { hideReplacePrompt(); renderRuleFormHints(); });
+
+/** An edit of the form answers the last message about it. */
+function ruleFormEdited() {
+  hideReplacePrompt();
+  if (addRuleStatus) setOutcome(addRuleStatus, '');
+  renderRuleFormHints();
+}
+newRulePattern.addEventListener('input', () => {
+  if (SITE_AND_BELOW.test(newRulePattern.value.trim())) setRuleScope(true);
+  ruleFormEdited();
+});
+ruleScopeInputs.forEach(input => input.addEventListener('change', () => {
+  if (!coversBelow()) newRulePattern.value = newRulePattern.value.trim().replace(SITE_AND_BELOW, '');
+  ruleFormEdited();
+}));
+newRuleCategory.addEventListener('input', () => {
+  if (!colourChosen) {
+    newRuleColor.value = LearningCache.groupColour(ruleEntries.map(entry => entry.rule), newRuleCategory.value)
+      || editingRule?.color || 'blue';
+    renderNewRuleColor();
+  }
+  ruleFormEdited();
+});
 
 // Clear All Rules
 btnClearRules.addEventListener('click', async () => {
-  const count = (await LearningCache.getRules()).length;
-  if (confirm(`Clear ${plural(count, 'saved rule')} and all grouping memory (remembered windows, group renames and cached results) on this device? This cannot be undone.`)) {
+  const saved = (await LearningCache.getStoredRules()).length;
+  if (confirm(`Clear ${plural(saved, 'saved rule')} and all grouping memory (remembered windows, group renames and cached results) on this device? This cannot be undone.`)) {
     clearRulesNotice();
     await LearningCache.resetRules();
     showToast('Rules and grouping memory cleared.');
@@ -2034,7 +2456,71 @@ btnExportRules.addEventListener('click', async () => {
   a.download = `foldnex-rules-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   URL.revokeObjectURL(url);
-  showToast('Rules exported!');
+  showToast('Rules exported.');
+});
+
+/**
+ * Save the new rules of a file at once. Rules that would replace a saved one
+ * wait in the notice for Keep mine or Use the file.
+ */
+async function importRules(entries) {
+  const { stored, epoch } = await LearningCache.readStored();
+  const { fresh, differing, ...counts } = compareImport(entries, stored);
+  const result = await LearningCache.applyRules(fresh, { epoch });
+  if (result.stale) {
+    showRulesNotice('Import stopped: rules were cleared while importing. Nothing was saved.', 'error');
+    await loadLearnedRules();
+    return;
+  }
+  const undo = result.undo ?? null;
+  if (undo) await ExactResultCache.clear();
+  await loadLearnedRules();
+  Object.assign(result, counts, countAlteredRules(fresh));
+  const refused = result.invalid || result.repeated || result.unprocessed;
+  const altered = result.shortened || result.recoloured || result.keptColours || result.unmatched;
+  const summary = describeImport(result, refused ? 'Import incomplete' : altered ? 'Import finished with changes' : 'Import finished');
+  const type = refused || altered ? 'warning' : 'success';
+  if (!differing.length) {
+    showRulesNotice(summary, type, { undo });
+    return;
+  }
+  const question = differing.length === 1 ? '1 rule in the file differs from yours. Keep yours or use the file?'
+    : `${plural(differing.length, 'rule')} in the file differ from yours. Keep yours or use the file?`;
+  showRulesNotice(`${summary} ${question}`, 'warning', { undo, choice: { differing, summary, type, epoch } });
+}
+
+btnKeepMine.addEventListener('click', () => {
+  if (!importChoice) return;
+  const { summary, type, differing } = importChoice;
+  showRulesNotice(`${summary} ${plural(differing.length, 'rule')} of yours kept.`, type, { undo: rulesUndo });
+  document.getElementById('btnDismissRulesNotice')?.focus();
+});
+
+btnUseFile.addEventListener('click', async () => {
+  if (!importChoice) return;
+  const { summary, type, differing, epoch } = importChoice;
+  const undo = rulesUndo;
+  clearRulesNotice();
+  try {
+    const entries = differing.map(item => item.entry);
+    const result = await LearningCache.applyRules(entries, { epoch });
+    if (result.stale) {
+      showRulesNotice('Rules were cleared meanwhile, so nothing was replaced.', 'error');
+      await loadLearnedRules();
+      return;
+    }
+    await ExactResultCache.clear();
+    await loadLearnedRules();
+    // One Undo takes back the whole import, unless the rules changed elsewhere in between.
+    const whole = undo && result.undo && LearningCache.sameRules(undo.after, result.undo.before)
+      ? { ...result.undo, before: undo.before } : result.undo ?? undo;
+    const altered = describeAltered(countAlteredRules(entries));
+    showRulesNotice(`${summary} ${plural(result.updated + result.added, 'rule')} taken from the file.${altered}`,
+      altered ? 'warning' : type, { undo: whole });
+  } catch (err) {
+    showRulesNotice(`Import failed: ${err.message}. Saved rules may be unchanged; check the list.`, 'error');
+  }
+  document.getElementById('btnDismissRulesNotice')?.focus();
 });
 
 // Import Rules JSON with strict schema validation & ReDoS defense
@@ -2071,19 +2557,7 @@ if (btnImportRules && importFileInput) {
 
       // Chrome's name for the colour is "grey"; other programs also write "gray".
       const entries = parsed.map(entry => String(entry?.color).toLowerCase() === 'gray' ? { ...entry, color: 'grey' } : entry);
-      const result = await LearningCache.applyRules(entries);
-      if (result.stale) {
-        showRulesNotice('Import stopped: rules were cleared while importing. Nothing was saved.', 'error');
-        await loadLearnedRules();
-        return;
-      }
-      if (result.added || result.updated) await ExactResultCache.clear();
-      await loadLearnedRules();
-      Object.assign(result, countAlteredRules(entries));
-      const refused = result.invalid || result.repeated || result.unprocessed;
-      const altered = result.shortened || result.recoloured;
-      showRulesNotice(describeRuleBatch(result, refused ? 'Import incomplete' : altered ? 'Import finished with changes' : 'Import finished'),
-        refused || altered ? 'warning' : 'success');
+      await importRules(entries);
     } catch (err) {
       showRulesNotice(`Import failed: ${err.message}. Saved rules may be unchanged; check the list.`, 'error');
     }
@@ -2169,12 +2643,14 @@ prefCollapseGroups.addEventListener('change', async (e) => {
 // Reactive Storage Synchronization across windows/popups
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
+  followStoredFields(changes, areaName);
   if (areaName === 'sync') {
     if (changes.provider) {
       const newProv = resolveProvider(changes.provider.newValue);
       // This page's own save coming back leaves a draft that was opened meanwhile.
       const keepsDraft = newProv === savedProvider && pendingCloudProvider && pendingCloudProvider !== newProv;
       savedProvider = newProv;
+      engineKnown = true;
       if (newProv === 'openai' && openaiPriorityDraft && !openaiPriorityDraft.touched) {
         prefOpenaiPriority.checked = openaiPriorityDraft.syncedPriority ?? true;
         openaiPriorityDraft = null;
@@ -2264,9 +2740,13 @@ async function openEngineSection() {
     return;
   }
   if (location.hash !== '#engine' && location.hash !== '#openai') return;
+  // Until the settings are read the link waits in the address; the page's start opens it.
+  if (settingsState === 'loading') return;
   const openaiRequested = location.hash === '#openai';
   history.replaceState(null, '', `${location.pathname}${location.search}`);
   activateSettingsTab(document.getElementById('nav-providers'), { resetScroll: false });
+  // Without the saved engine there is none to show or to compare a draft with.
+  if (settingsState !== 'read') return;
   const { provider, setupChoice } = await chrome.storage.sync.get(['provider', 'setupChoice']);
   const current = resolveProvider(provider);
   // A draft already on the page stays the one shown, unless the link asks for OpenAI.
@@ -2315,22 +2795,35 @@ async function renderShortcuts() {
   }
 }
 
+// Chrome does not follow a link from a page to its own chrome:// pages; the extension has to open them.
+document.getElementById('shortcutsLink').addEventListener('click', event => {
+  event.preventDefault();
+  chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
+});
+
+/** Say whether the person has allowed Foldnex in private windows; the sentence above it says how. */
+async function renderPrivateAccess() {
+  const allowed = await chrome.extension?.isAllowedIncognitoAccess?.();
+  document.getElementById('privateAccessStatus').textContent = allowed === undefined ? ''
+    : allowed ? 'Now: Allowed. Nothing is sent from private windows.'
+      : 'Now: Not allowed, so its icon and shortcuts are missing there.';
+}
+
 // Initial boot
 document.addEventListener('DOMContentLoaded', async () => {
   renderShortcuts().catch(() => {});
+  renderPrivateAccess().catch(() => {});
   // Returning from chrome://extensions/shortcuts shows the new assignment.
   window.addEventListener('focus', () => { renderShortcuts().catch(() => {}); });
   // The sidebar shows the installed version; the HTML holds the same text as a fallback.
   const version = chrome.runtime?.getManifest?.()?.version;
   const versionLabel = document.getElementById('appVersion');
   if (version && versionLabel) versionLabel.textContent = `Foldnex ${version}`;
-  try {
-    await loadSettings();
-  } catch (error) {
-    console.warn('[Foldnex] Settings could not be loaded; keeping the engine chooser available.', error);
-    // No engine is marked as chosen here: the saved one may be unknown, and a
-    // radio that is already checked fires no change, so its row could not be chosen.
-    return;
-  }
+  // Each part is read by itself and reports its own failure, so a slow or
+  // failed one holds back nothing else.
+  loadLearnedRules();
+  loadRunDiagnostics();
+  loadProviderUsage();
+  await loadSettings();
   await openEngineSection().catch(error => console.warn('[Foldnex] Could not open the engine section.', error));
 });

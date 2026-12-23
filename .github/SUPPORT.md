@@ -2,8 +2,6 @@
 
 For setup and everyday use, start with the [user guide](../docs/user-guide.md) and [README](../README.md). Report reproducible bugs and feature requests through [GitHub issues](https://github.com/magrathean-uk/foldnex/issues). The product contact is [contact+foldnex@magrathean.uk](mailto:contact+foldnex@magrathean.uk).
 
-**Chrome Web Store version 2.0.0.** With **Allow in Incognito** enabled, a **By task** cleanup can send eligible tab titles and short address hints to your configured external provider. Choose **Offline smart mode** or **By site category** to keep private grouping on your device. In regular windows, 2.0.0 can also send title and address hints when tabs open or navigate if cloud Auto-group is enabled. [Retail policy](https://github.com/magrathean-uk/foldnex/blob/2201cb1/docs/legal/privacy.md)
-
 The guidance below describes source version 2026.12.1. Check the installed version at `chrome://extensions`.
 
 ## Include enough detail to reproduce

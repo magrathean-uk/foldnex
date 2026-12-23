@@ -266,3 +266,59 @@ test('a failed removal of retired keys never fails the settings read and never r
   assert.equal(Object.hasOwn(state.local, 'foldnex_tab_labels_v1'), false);
   assert.equal(Object.hasOwn(state.local, 'foldnex_nano_perf_v1'), false);
 });
+
+test('an OpenAI engine pointed at another server moves to Offline smart mode once and leaves a notice', async t => {
+  const { state, writes, module } = await settingsHarness(t, {
+    sync: { provider: 'openai', setupChoice: 'cloud', openaiBaseUrl: 'http://localhost:11434/v1', openaiModel: 'synthetic-model' },
+    local: { openaiApiKey: 'synthetic-placeholder' }
+  });
+  const settings = await module.loadSettings();
+  assert.equal(settings.provider, 'offline');
+  assert.equal(settings.setupChoice, 'offline');
+  assert.equal(settings[module.OPENAI_ADDRESS_NOTICE_KEY], true);
+  assert.equal(Object.hasOwn(settings, 'openaiBaseUrl'), false);
+  assert.equal(settings.openaiApiKey, 'synthetic-placeholder', 'the key is kept');
+  const moved = { provider: 'offline', setupChoice: 'offline', openaiModel: 'synthetic-model', [module.OPENAI_ADDRESS_NOTICE_KEY]: true };
+  assert.deepEqual(state.sync, moved);
+
+  // OpenAI chosen on purpose afterwards is kept.
+  await module.saveEngineChoice({ provider: 'openai', setupChoice: 'cloud' });
+  const before = writes.length;
+  assert.equal((await module.loadSettings()).provider, 'openai');
+  assert.deepEqual(writes.slice(before).map(write => write.type), ['access'], 'the move does not run again');
+});
+
+test('a saved address of OpenAI itself, or one beside another engine, is dropped without a move', async t => {
+  for (const sync of [
+    { provider: 'openai', openaiBaseUrl: 'https://api.openai.com/v1' },
+    { provider: 'openai', openaiBaseUrl: 'https://api.openai.com/v1/' },
+    { provider: 'openai', openaiBaseUrl: '' },
+    { provider: 'groq', openaiBaseUrl: 'https://proxy.example.com/v1' }
+  ]) {
+    const { state, module } = await settingsHarness(t, { sync });
+    assert.equal((await module.loadSettings()).provider, sync.provider, sync.openaiBaseUrl);
+    assert.deepEqual(state.sync, { provider: sync.provider }, sync.openaiBaseUrl);
+  }
+});
+
+test('an address that cannot be removed does not undo a later choice of OpenAI', async t => {
+  const { state, module } = await settingsHarness(t, { sync: { provider: 'openai', openaiBaseUrl: 'localhost:11434/v1' } });
+  globalThis.chrome.storage.sync.remove = async () => { throw new Error('injected remove error'); };
+  const loaded = await module.loadSettings();
+  assert.equal(loaded.provider, 'offline');
+  assert.equal(Object.hasOwn(loaded, 'openaiBaseUrl'), false);
+  await module.saveEngineChoice({ provider: 'openai' });
+  assert.equal((await module.loadSettings()).provider, 'openai');
+  assert.equal(state.sync.provider, 'openai');
+});
+
+test('an engine chosen elsewhere before the OpenAI address is retired is kept, without a notice', async t => {
+  const { state, module } = await settingsHarness(t, { sync: { provider: 'openai', openaiBaseUrl: 'https://proxy.example.com/v1' } });
+  const held = holdSyncRead(state, 1);
+  const loading = module.loadSettings();
+  await held.entered;
+  state.sync.provider = 'groq';
+  held.release();
+  assert.equal((await loading).provider, 'groq');
+  assert.deepEqual(state.sync, { provider: 'groq' });
+});

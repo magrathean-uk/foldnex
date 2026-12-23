@@ -25,10 +25,10 @@ Use [DESIGN.md](../../docs/architecture/design.md), `tokens.css` and the current
 
 ## Layout and outcomes
 
-Place the current-window task first. A concise header leads to the cleanup action, followed by the strategy, engine or local state, memory summary, and quiet settings link. Use titled groups and thin rules to organise information. Provider choices are one radio group in Settings, shown as local and cloud columns, with a shared configuration panel.
+Place the current-window task first. A concise header leads to the cleanup action, followed by the strategy, engine or local state, memory summary, and quiet settings link. Use titled groups and thin rules to organise information. Engine choices are one list in Settings, with the legacy engines folded away and a shared configuration panel.
 
 State results directly: groups created, duplicates removed, fallback used, or setup required. Do not expose raw titles, URLs, prompts, credentials, or provider response bodies in the surface.
 
 ## Verification
 
-Inspect the changed surfaces in Chrome, including narrow options layouts, keyboard access, and reduced motion. A static preview cannot establish tab-cleanup behaviour. **Ungroup all** does not restore closed duplicate tabs. Treat `design-qa.md` as a historical report and record fresh evidence for changed behaviour. Keep raster-asset provenance with the assets.
+Inspect the changed surfaces in Chrome, including narrow options layouts, keyboard access, and reduced motion. A static preview cannot establish tab-cleanup behaviour. **Ungroup this window** does not restore closed duplicate tabs. Treat `design-qa.md` as a historical report and record fresh evidence for changed behaviour. Keep raster-asset provenance with the assets.

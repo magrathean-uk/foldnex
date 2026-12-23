@@ -248,6 +248,24 @@ test('usage is recorded under anthropic with input, output, cache read and cache
   }
 });
 
+test('usage of a plan that fell back to another model adds up every attempt', async () => {
+  installBrowser([]);
+  // The top level covers only the attempt that answered.
+  const api = installAnthropic({ usage: {
+    input_tokens: 600, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+    iterations: [
+      { type: 'message', input_tokens: 500, output_tokens: 30, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 },
+      { type: 'fallback_message', input_tokens: 600, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    ]
+  } });
+  try {
+    const result = await planWindowWithCloud(rows, 2, ANTHROPIC);
+    assert.deepEqual(result.meta.usage, { promptTokens: 1200, completionTokens: 110, totalTokens: 1310, cachedTokens: 100, cacheWriteTokens: 0, reasoningTokens: null });
+  } finally {
+    api.restore();
+  }
+});
+
 test('an Anthropic key saved in Sync by an older build moves to local storage and leaves Sync', async () => {
   const sync = { provider: 'anthropic', anthropicApiKey: KEY, anthropicModel: 'claude-sonnet-5-5' };
   const local = {};

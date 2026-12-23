@@ -8,6 +8,7 @@ import {
   LearningCache,
   MAX_RULE_PATTERN_LENGTH,
   PlanMemory,
+  PlanOfferStore,
   WindowPlanStore,
   fingerprintTab,
   hashToken,
@@ -16,6 +17,7 @@ import {
   safeGlobToRegExp,
   sanitizeTitle
 } from '../src/cache-engine.js';
+import { transferNames } from '../src/planner.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CLOUD_ENGINES = ['openai', 'anthropic', 'gemini', 'groq', 'openrouter'];
@@ -175,55 +177,51 @@ test('incognito tabs are never written to plan memory', async () => {
   assert.deepEqual(local, {});
 });
 
-test('PlanMemory keeps model names 14 days and user renames 90 days', async () => {
+test('PlanMemory keeps user renames 90 days and drops the model names and merge advice of earlier versions', async () => {
   const { local } = installChromeStorageMock();
   const now = Date.now();
   local[PlanMemory.STORAGE_KEY] = {
     v: 1,
     names: [
-      { k: ['cat:food'], w: [], f: [], n: 'Old Model', c: 'orange', s: 'nano', t: now - 15 * DAY_MS },
-      { k: ['cat:food'], w: [], f: [], n: 'Fresh Model', c: 'orange', s: 'cloud', t: now - 13 * DAY_MS },
+      { k: ['cat:food'], w: ['0a1b2c3d'], f: [], n: 'Model Name', c: 'orange', s: 'cloud', t: now },
+      { k: ['cat:food'], w: [], f: ['fp-0'], n: 'Older Model Name', c: 'orange', s: 'nano', t: now },
       { k: ['cat:dev'], w: [], f: ['fp-1'], n: 'Kept Rename', c: 'blue', s: 'user', t: now - 89 * DAY_MS },
       { k: ['cat:dev'], w: [], f: ['fp-2'], n: 'Expired Rename', c: 'blue', s: 'user', t: now - 91 * DAY_MS }
     ],
     advice: { cloud: { 'cat:games': 'cat:video' }, t: now }
   };
 
-  const memory = await PlanMemory.read();
-  assert.deepEqual(memory.names.map(record => record.n), ['Fresh Model', 'Kept Rename']);
-  assert.deepEqual(memory.advice.cloud, { 'cat:games': 'cat:video' });
+  const kept = { k: ['cat:dev'], f: ['fp-1'], n: 'Kept Rename', c: 'blue', s: 'user', t: now - 89 * DAY_MS };
+  assert.deepEqual(await PlanMemory.read(), { v: 1, names: [kept] });
+
+  // The next rename writes the store without them.
+  await PlanMemory.recordUserRename({ tabs: makeTabs(1), name: 'New Rename', color: 'red' });
+  assert.deepEqual(Object.keys(local[PlanMemory.STORAGE_KEY]).sort(), ['g', 'names', 'v']);
+  assert.deepEqual(local[PlanMemory.STORAGE_KEY].names.map(record => record.n), ['New Rename', 'Kept Rename']);
 
   local[PlanMemory.STORAGE_KEY].v = 2;
-  assert.deepEqual(await PlanMemory.read(), { v: 1, names: [], advice: { cloud: {}, t: 0 } });
+  assert.deepEqual(await PlanMemory.read(), { v: 1, names: [] });
 });
 
-test('PlanMemory holds at most 120 names, newest first, evicting model names before user renames', async () => {
-  const renamed = makeTabs(10, { start: 500 });
+test('PlanMemory holds at most 120 names, newest first, and drops the oldest', async () => {
   const { local } = installChromeStorageMock();
   const now = Date.now();
   local[PlanMemory.STORAGE_KEY] = {
     v: 1,
-    names: [
-      ...Array.from({ length: 5 }, (_, index) => ({
-        k: [`cat:${index}`], w: [], f: [`fp-${index}`], n: `Rename ${index}`, c: 'blue', s: 'user', t: now - 20 * DAY_MS
-      })),
-      ...Array.from({ length: 115 }, (_, index) => ({
-        k: [`task:${index}`], w: [], f: [], n: `Model ${index}`, c: 'green', s: 'nano', t: now - DAY_MS - index
-      }))
-    ],
-    advice: { cloud: {}, t: 0 }
+    names: Array.from({ length: 115 }, (_, index) => ({
+      k: [], f: [`fp-${index}`], n: `Rename ${index}`, c: 'blue', s: 'user', t: now - DAY_MS - index
+    }))
   };
 
-  for (const [index, tab] of renamed.entries()) {
+  for (const [index, tab] of makeTabs(10, { start: 500 }).entries()) {
     await PlanMemory.recordUserRename({ tabs: [tab], name: `New ${index}`, color: 'red', keys: [] });
   }
 
   const memory = await PlanMemory.read();
   assert.equal(memory.names.length, 120);
-  assert.equal(memory.names.filter(record => record.s === 'user').length, 15);
   assert.equal(memory.names.filter(record => record.n.startsWith('New ')).length, 10);
-  assert.ok(!memory.names.some(record => ['Model 105', 'Model 114'].includes(record.n)), 'oldest model names evicted');
-  assert.ok(memory.names.some(record => record.n === 'Model 104'));
+  assert.ok(memory.names.some(record => record.n === 'Rename 109'));
+  assert.ok(!memory.names.some(record => ['Rename 110', 'Rename 114'].includes(record.n)), 'the oldest names are gone');
   for (let index = 1; index < memory.names.length; index++) {
     assert.ok(memory.names[index - 1].t >= memory.names[index].t, 'newest first');
   }
@@ -241,7 +239,6 @@ test('PlanMemory.recordUserRename stores fingerprints and replaces an earlier re
   assert.equal(record.n, 'Recipes');
   assert.equal(record.c, 'green');
   assert.deepEqual(record.k, ['cat:food']);
-  assert.deepEqual(record.w, []);
   assert.deepEqual(record.f, await Promise.all(food.map(fingerprintTab)));
   assert.ok(!JSON.stringify(local).includes('secret'));
 
@@ -257,9 +254,42 @@ test('PlanMemory.recordUserRename stores fingerprints and replaces an earlier re
   await PlanMemory.recordUserRename({ tabs: food, name: 'Review Later', color: 'grey' });
   await PlanMemory.recordUserRename({ tabs: [], name: 'Empty' });
   assert.equal((await PlanMemory.read()).names.length, 2);
+});
 
-  await PlanMemory.clear();
-  assert.ok(!(PlanMemory.STORAGE_KEY in local));
+test('naming a few tabs taken out of a named group keeps the name of the tabs that stayed', async () => {
+  installChromeStorageMock();
+  const tabs = makeTabs(10);
+  const prints = await Promise.all(tabs.map(fingerprintTab));
+  await PlanMemory.recordUserRename({ tabs, name: 'Thesis', color: 'blue' });
+  await PlanMemory.recordUserRename({ tabs: tabs.slice(0, 2), name: 'Invoices', color: 'red' });
+  const memory = await PlanMemory.read();
+  assert.deepEqual(memory.names.map(record => [record.n, record.f]).sort(),
+    [['Invoices', prints.slice(0, 2)], ['Thesis', prints.slice(2)]]);
+
+  const named = transferNames([
+    { name: 'Topic A', kind: 'task', tabIds: tabs.slice(2).map(tab => tab.id) },
+    { name: 'Topic B', kind: 'task', tabIds: tabs.slice(0, 2).map(tab => tab.id) }
+  ], memory, { fingerprintById: new Map(tabs.map((tab, index) => [tab.id, prints[index]])) });
+  assert.deepEqual(named.map(group => group.name), ['Thesis', 'Invoices']);
+
+  // A new name that covers every tab of the older one leaves nothing of it.
+  await PlanMemory.recordUserRename({ tabs: [...tabs, ...makeTabs(15, { start: 100 })], name: 'Everything', color: 'green' });
+  assert.deepEqual((await PlanMemory.read()).names.map(record => record.n), ['Everything']);
+});
+
+test('an offer keeps whether the user chose a colour', async () => {
+  installChromeStorageMock();
+  await PlanOfferStore.put(7, {
+    signature: 'tabs',
+    groups: [
+      { name: 'Weekend Code', color: 'purple', colorExplicit: true, tabIds: [1, 2] },
+      { name: 'Recipes', color: 'green', colorExplicit: 'yes', tabIds: [3, 4] }
+    ]
+  });
+  assert.deepEqual((await PlanOfferStore.get(7)).groups, [
+    { name: 'Weekend Code', color: 'purple', colorExplicit: true, tabIds: [1, 2] },
+    { name: 'Recipes', color: 'green', tabIds: [3, 4] }
+  ]);
 });
 
 test('normalizeUserGroupName keeps the user\'s words and cuts long names at a word', () => {
@@ -296,9 +326,7 @@ test('recordUserRename keeps at most 60 fingerprints', async () => {
 test('WindowPlanStore keeps one plan per window in session storage only', async () => {
   const { local, session } = installChromeStorageMock();
   const plan = {
-    K: 4,
     n: 9,
-    signature: 'cat:dev|cat:food',
     flags: ['oversized'],
     candidates: [{ key: 'cat:dev' }],
     groups: [
@@ -316,10 +344,8 @@ test('WindowPlanStore keeps one plan per window in session storage only', async 
   const stored = await WindowPlanStore.get(7);
   assert.equal(stored.v, 1);
   assert.equal(stored.windowId, 7);
-  assert.equal(stored.K, 4);
-  assert.equal(stored.signature, 'cat:dev|cat:food');
   assert.ok(stored.updatedAt > 0);
-  assert.deepEqual(Object.keys(stored).sort(), ['K', 'g', 'groups', 'signature', 'updatedAt', 'v', 'windowId']);
+  assert.deepEqual(Object.keys(stored).sort(), ['g', 'groups', 'updatedAt', 'v', 'windowId']);
   assert.deepEqual(stored.groups[0], {
     name: 'Coding', color: 'blue', keys: ['cat:dev', 'task:1'], tabIds: [1, 2, 3], dominant: 'dev', kind: 'category', nameSource: 'deterministic'
   });
@@ -338,7 +364,7 @@ test('WindowPlanStore keeps one plan per window in session storage only', async 
 
 test('deleteRule clears only the exact cache; resetRules also clears plan memory, a leftover label cache and the legacy key', async () => {
   const { local } = installChromeStorageMock();
-  await LearningCache.learnUserCorrections(['https://unifi.ui.com/network'], 'Network', 'cyan');
+  await LearningCache.applyRules([{ pattern: 'unifi.ui.com/network/*', category: 'Network', color: 'cyan' }]);
   const tabs = makeTabs(3);
   const context = await ExactResultCache.makeContext(tabs, 'labels-v1');
   await ExactResultCache.put(context, [{ name: 'Mixed', color: 'blue', tabIds: [1, 2, 3] }]);
@@ -351,7 +377,7 @@ test('deleteRule clears only the exact cache; resetRules also clears plan memory
   assert.ok(PlanMemory.STORAGE_KEY in local, 'plan memory does not depend on rules');
   assert.deepEqual(await LearningCache.getRules(), []);
 
-  await LearningCache.learnUserCorrections(['https://unifi.ui.com/network'], 'Network', 'cyan');
+  await LearningCache.applyRules([{ pattern: 'unifi.ui.com/network/*', category: 'Network', color: 'cyan' }]);
   await LearningCache.resetRules();
   for (const key of ['foldnex_tab_labels_v1', PlanMemory.STORAGE_KEY, 'foldnex_tab_assignments_v1', LearningCache.STORAGE_KEY]) {
     assert.ok(!(key in local), `${key} removed`);
@@ -387,12 +413,12 @@ test('a reset from another context wins over a write that read before it', async
     await worker.PlanMemory.recordUserRename({ tabs: tabs.slice(0, 2), name: 'Recipes', color: 'green', keys: ['cat:food'] });
     await worker.LearningCache.learnGroupRename(tabs.slice(0, 2), 'Recipes', 'green');
     await worker.ExactResultCache.put(context, [{ name: 'Mixed', color: 'blue', tabIds: tabs.map(tab => tab.id) }]);
-    await worker.LearningCache.learnUserCorrections(['https://unifi.ui.com/network'], 'Network', 'cyan');
+    await worker.LearningCache.applyRules([{ pattern: 'unifi.ui.com/network/*', category: 'Network', color: 'cyan' }]);
     assert.equal((await worker.PlanMemory.read()).names.length, 1, 'seeded');
   };
   const assertCleared = async label => {
     for (const view of [worker, options]) {
-      assert.deepEqual(await view.PlanMemory.read(), { v: 1, names: [], advice: { cloud: {}, t: 0 } }, label);
+      assert.deepEqual(await view.PlanMemory.read(), { v: 1, names: [] }, label);
       const renamed = await view.LearningCache.applyGroupPreferences([
         { name: 'A', tabIds: [1, 2] }, { name: 'B', tabIds: [3, 4] }
       ], tabs);
@@ -407,7 +433,7 @@ test('a reset from another context wins over a write that read before it', async
     ['rename', () => worker.PlanMemory.recordUserRename({ tabs: tabs.slice(2, 4), name: 'Work', color: 'red', keys: [] }), PlanMemory.STORAGE_KEY, true],
     ['preferences', () => worker.LearningCache.learnGroupRename(tabs.slice(2, 4), 'Work', 'red'), CACHE_SCHEMA.groupPreferencesKey, true],
     ['exact', () => worker.ExactResultCache.put(context, [{ name: 'Other', color: 'red', tabIds: tabs.map(tab => tab.id) }]), ExactResultCache.STORAGE_KEY, true],
-    ['rules', () => worker.LearningCache.learnUserCorrections(['https://example.org/a'], 'Example', 'red'), LearningCache.STORAGE_KEY, false]
+    ['rules', () => worker.LearningCache.applyRules([{ pattern: 'example.org/a/*', category: 'Example', color: 'red' }]), LearningCache.STORAGE_KEY, false]
   ];
   const reset = () => options.LearningCache.resetRules();
   const moments = {
@@ -501,10 +527,9 @@ test('an explicit operation epoch fences delayed results while fresh results may
   const save = async origin => {
     await worker.PlanMemory.recordUserRename({ tabs, name: 'My Group', keys: ['cat:dev'] }, origin);
     await worker.LearningCache.learnGroupRename(tabs, 'My Group', 'green', origin);
-    await worker.LearningCache.learnFromGroupings([{ name: 'Work', tabs: [{ url: 'https://example.test/work' }] }], origin);
-    await worker.LearningCache.learnUserCorrections(['https://example.test/work'], 'Work', 'blue', origin);
+    await worker.LearningCache.applyRules([{ pattern: 'example.test/work/*', category: 'Work', color: 'blue' }], origin);
     await worker.ExactResultCache.put(context, groups, origin);
-    await worker.WindowPlanStore.put(7, { groups, signature: 'origin' }, origin);
+    await worker.WindowPlanStore.put(7, { groups }, origin);
   };
   await save({ epoch });
   assert.equal((await worker.PlanMemory.read()).names.length, 0);
@@ -567,7 +592,7 @@ test('writes without an explicit origin capture their epoch before waiting behin
   await options.LearningCache.resetRules();
   release();
   await Promise.all([first, ...pending]);
-  assert.deepEqual(await options.PlanMemory.read(), { v: 1, names: [], advice: { cloud: {}, t: 0 } });
+  assert.deepEqual(await options.PlanMemory.read(), { v: 1, names: [] });
   assert.equal((await options.ExactResultCache.get(tabs, 'queued')).groups, null);
   assert.equal(await options.WindowPlanStore.get(7), null);
   assert.ok(!(PlanMemory.STORAGE_KEY in local), 'queued old work did not create new-generation memory');
@@ -661,13 +686,31 @@ test('a failed write does not block later writes', async () => {
 
   await PlanMemory.recordUserRename({ tabs, name: 'Coding', color: 'blue', keys: [] });
   assert.deepEqual((await PlanMemory.read()).names.map(record => record.n), ['Coding']);
-  await PlanMemory.clear();
-  assert.deepEqual((await PlanMemory.read()).names, []);
 });
 
 const matched = (url, ...patterns) => LearningCache.matchUrl(url, LearningCache.buildDomainIndex(
   patterns.map(pattern => (typeof pattern === 'string' ? { pattern, category: pattern } : pattern))
 ))?.category ?? null;
+
+test('a path with letters outside ASCII matches however the rule was written', () => {
+  const pages = {
+    'https://wiki.example/wiki/K%C3%B6ln': ['wiki.example/wiki/köln', 'wiki.example/wiki/k%c3%b6ln', 'wiki.example/wiki/kö*'],
+    'https://wiki.example/%C3%96sterreich/Wien': ['wiki.example/österreich/*', 'wiki.example/Österreich/*', 'wiki.example/%c3%96sterreich/*'],
+    'https://wiki.example/wiki/%E6%97%A5%E6%9C%AC': ['wiki.example/wiki/日本', 'wiki.example/wiki/%e6%97%a5%e6%9c%ac', 'wiki.example/*/日*']
+  };
+  for (const [url, patterns] of Object.entries(pages)) {
+    for (const pattern of patterns) {
+      assert.equal(matched(url, pattern), pattern);
+      assert.equal(LearningCache.assessPattern(pattern).ok, true, pattern);
+    }
+  }
+  assert.equal(matched('https://wiki.example/wiki/Koln', 'wiki.example/wiki/köln'), null);
+  // A code for an ASCII character keeps its meaning.
+  assert.equal(matched('https://wiki.example/a%2Fb', 'wiki.example/a/*'), null);
+  assert.equal(matched('https://wiki.example/a%2Fb', 'wiki.example/a%2fb'), 'wiki.example/a%2fb');
+  // A pasted path is saved in the form the address bar shows.
+  assert.equal(LearningCache.normaliseRule({ pattern: 'https://wiki.example/wiki/K%C3%B6ln', category: 'Trips' }).rule.pattern, 'wiki.example/wiki/köln');
+});
 
 test('a site or path rule matches whatever the query, and a rule that names a query value still works', () => {
   for (const query of ['q=clinic', 'id=4', 'p=123', 'ref=4']) {
@@ -710,20 +753,4 @@ test('of two matching rules the longer pattern wins, and of two equal ones the r
   assert.equal(matched(url, saved('site.example', 'Work', 1), saved('site.example/*', 'Clients', 2)), 'Clients');
   assert.equal(matched(url, saved('site.example', 'Work', 3), saved('site.example/*', 'Clients', 2)), 'Work');
   assert.equal(matched(url, saved('site.example/*', 'Work', 1), saved('site.example', 'Clients', 1)), 'Clients', 'one import: the later entry');
-});
-
-test('an observed grouping does not make an older user rule the one saved last', async () => {
-  const { local } = installChromeStorageMock();
-  const manual = (pattern, category, updatedAt) => ({
-    pattern, category, color: 'blue', confidence: 1, matchCount: 1, userOverride: true, source: 'manual_rule', createdAt: updatedAt, updatedAt
-  });
-  local[CACHE_SCHEMA.learningSchemaKey] = CACHE_SCHEMA.version;
-  local[LearningCache.STORAGE_KEY] = [manual('site.example/*', 'Work', 1), manual('site.example', 'Clients', 2)];
-  const tab = { id: 1, url: 'https://site.example/' };
-  const winner = async () => (await LearningCache.classifyExplicit([tab])).matchedGroups.map(group => group.name);
-  assert.deepEqual(await winner(), ['Clients']);
-
-  await LearningCache.learnFromGroupings([{ name: 'Work', tabs: [tab] }]);
-  assert.equal(local[LearningCache.STORAGE_KEY][0].matchCount, 2, 'the observation is still counted');
-  assert.deepEqual(await winner(), ['Clients']);
 });

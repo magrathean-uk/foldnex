@@ -25,13 +25,11 @@ Provider vulnerabilities are in scope only when Foldnex's direct request handlin
 
 ## Reporting route
 
-The inspected source documents public support through the GitHub issue tracker and `contact+foldnex@magrathean.uk`, but it does not verify a dedicated private vulnerability-reporting route or private GitHub reporting. Do not publish vulnerability details in a public issue.
-
-To request private reporting instructions, email `contact+foldnex@magrathean.uk` with a minimal, non-sensitive summary. Do not include exploit details, credentials, tab data, or personal information in that first message. This is an existing published product contact, not a claim that it is a dedicated or monitored security mailbox. The maintainer needs to document and verify a private channel before this policy can direct reporters to one.
+Do not open a public issue, discussion or pull request for a suspected vulnerability. Use GitHub's **Report a vulnerability** button on this repository's Security and quality tab, or email <contact@magrathean.uk> with the subject `SECURITY: foldnex`. Do not send live credentials, API keys, real tab titles or addresses, or personal data.
 
 ## Version scope
 
-No supported-release schedule or response-time commitment is published in this repository. Include the installed extension version and Chrome version when requesting reporting instructions. The manifest's minimum Chrome version is a compatibility declaration, not a security-support promise.
+No supported-release schedule or response-time commitment is published in this repository. Include the installed extension version and Chrome version in the report. The manifest's minimum Chrome version is a compatibility declaration, not a security-support promise.
 
 ## Assessment limitations
 

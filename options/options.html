@@ -12,7 +12,7 @@
   <div class="shell">
     <aside class="rail">
       <div class="brandrow">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="brand-mark-tile" d="M7.5 0h17A7.5 7.5 0 0 1 32 7.5v17a7.5 7.5 0 0 1-7.5 7.5h-17A7.5 7.5 0 0 1 0 24.5v-17A7.5 7.5 0 0 1 7.5 0Z"/><path class="brand-mark-lines" d="M8 10.7h16M8 16h11.3M8 21.3h6.7"/></svg>
+        <img class="brand-mark" src="../icons/icon48.png" alt="">
         <span class="brand-name">Foldnex</span>
       </div>
       <nav class="rail-nav" aria-label="Settings">
@@ -42,6 +42,12 @@
     <main class="main">
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
+      <!-- Shown on every page while saved settings or rules could not be read. -->
+      <div id="readFailure" class="note read-failure hidden" data-type="error" role="alert">
+        <span id="readFailureText"></span>
+        <button id="btnReadAgain" class="lnk" type="button">Try again</button>
+      </div>
+
       <!-- Engines -->
       <section id="tab-providers" class="tab-panel active" role="tabpanel" aria-labelledby="nav-providers">
         <header id="engine" class="band">
@@ -51,10 +57,10 @@
             <p class="band-desc">Choose what reads your tabs when you group by task. Grouping by site never uses an engine.</p>
           </div>
           <dl class="figs">
-            <div class="fig"><dt>Active engine</dt><dd id="figEngine" class="fig-v">Unavailable</dd></div>
-            <div class="fig"><dt>Status</dt><dd id="figEngineStatus" class="fig-v fig-word">Unavailable</dd></div>
-            <div class="fig"><dt>Since last cleared</dt><dd class="fig-v"><span id="figRequests">Unavailable</span> <small id="figRequestsUnit">requests</small></dd></div>
-            <div class="fig"><dt>Last cleanup</dt><dd id="figEngineLastRun" class="fig-v fig-word">Unavailable</dd></div>
+            <div class="fig"><dt>Active engine</dt><dd id="figEngine" class="fig-v">–</dd></div>
+            <div class="fig"><dt>Status</dt><dd id="figEngineStatus" class="fig-v fig-word">–</dd></div>
+            <div class="fig"><dt>Since last cleared</dt><dd class="fig-v"><span id="figRequests">–</span> <small id="figRequestsUnit" class="hidden">requests</small></dd></div>
+            <div class="fig"><dt>Last cleanup</dt><dd id="figEngineLastRun" class="fig-v fig-word">–</dd></div>
           </dl>
         </header>
 
@@ -103,19 +109,20 @@
                       <input type="text" id="geminiModel" class="form-input" autocomplete="off" placeholder="gemini-flash-lite-latest">
                     </div>
                     <code id="geminiModelFull" class="model-full hidden"></code>
-                    <span id="geminiModelsStatus" class="form-help" role="status" aria-live="polite">Enter an API key to load the live catalogue.</span>
+                    <span id="geminiModelsStatus" class="form-help" role="status" aria-live="polite">Add a key to load the provider’s live catalogue.</span>
                   </div>
                 </div>
 
-                <div class="form-group">
-                  <label for="geminiReasoningEffort">Reasoning effort</label>
-                  <div class="ctl">
-                    <select id="geminiReasoningEffort" class="form-select" disabled>
-                      <option value="">Checking model support…</option>
-                    </select>
-                    <span id="geminiReasoningHelp" class="form-help" role="status">Reasoning options depend on the selected model.</span>
+                <details class="engine-more">
+                  <summary>Details</summary>
+                  <div class="form-group">
+                    <span class="form-label">Reasoning effort</span>
+                    <div class="ctl">
+                      <span id="geminiReasoningEffort" class="form-text">–</span>
+                      <span id="geminiReasoningHelp" class="form-help"></span>
+                    </div>
                   </div>
-                </div>
+                </details>
 
                 <div class="act">
                   <span id="geminiSaveStatus" class="form-help action-status" role="status" aria-live="polite"></span>
@@ -154,17 +161,8 @@
                       <input type="text" id="compatibleModel" class="form-input" autocomplete="off">
                     </div>
                     <code id="compatibleModelFull" class="model-full hidden"></code>
+                    <span id="compatibleModelNote" class="form-help is-warning hidden" role="status">This model requires the OpenAI Responses API. Choose a Chat Completions model.</span>
                     <span id="compatibleModelsStatus" class="form-help" role="status" aria-live="polite">Add a key to load the provider’s live catalogue.</span>
-                  </div>
-                </div>
-
-                <div class="form-group">
-                  <label for="compatibleReasoningEffort">Reasoning effort</label>
-                  <div class="ctl">
-                    <select id="compatibleReasoningEffort" class="form-select" disabled>
-                      <option value="">Checking model support…</option>
-                    </select>
-                    <span id="compatibleReasoningHelp" class="form-help" role="status">Reasoning options depend on the selected model.</span>
                   </div>
                 </div>
 
@@ -179,14 +177,6 @@
                   </div>
                 </div>
 
-                <div class="form-group">
-                  <label for="compatibleBaseUrl">API base URL</label>
-                  <div class="ctl">
-                    <input type="text" id="compatibleBaseUrl" class="form-input" readonly>
-                    <span id="compatibleBaseUrlNote" class="form-help form-note hidden"></span>
-                  </div>
-                </div>
-
                 <div id="oauthSection" class="sub-section hidden">
                   <div class="form-group">
                     <label for="openaiOAuthToken">Bearer token</label>
@@ -196,6 +186,24 @@
                     </div>
                   </div>
                 </div>
+
+                <div id="compatibleBaseUrlNote" class="note hidden"></div>
+                <details class="engine-more">
+                  <summary>Details</summary>
+                  <div class="form-group">
+                    <span class="form-label">Reasoning effort</span>
+                    <div class="ctl">
+                      <span id="compatibleReasoningEffort" class="form-text">–</span>
+                      <span id="compatibleReasoningHelp" class="form-help"></span>
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label for="compatibleBaseUrl">API address</label>
+                    <div class="ctl">
+                      <output id="compatibleBaseUrl" class="form-text"></output>
+                    </div>
+                  </div>
+                </details>
 
                 <div class="act">
                   <span id="compatibleSaveStatus" class="form-help action-status" role="status" aria-live="polite"></span>
@@ -210,7 +218,7 @@
                   <div id="offlineSummary">Groups tabs on this device from their titles, words from their addresses and a small word table built into Foldnex. Nothing is sent.</div>
                 </div>
                 <div class="note"><b>Late or failed requests.</b> If a cloud or Ollama request fails or answers late, Foldnex applies this mode’s grouping; that request has already been sent.</div>
-                <div class="note"><b>Private windows.</b> Private windows always use this mode, whatever engine is selected: nothing is sent from them.</div>
+                <div class="note"><b>Private windows.</b> Private windows always use this mode, whatever engine is selected: nothing is sent from them. Foldnex runs there only if you allow it in Chrome; the Behaviour page says how.</div>
               </div>
 
               <!-- Ollama on this device only: how long its model stays loaded -->
@@ -262,21 +270,21 @@
 
             <section class="ssec" aria-labelledby="usageTitle">
               <div class="sechead">
-                <h2 id="usageTitle" class="sectitle">Provider request usage (all time)</h2>
+                <h2 id="usageTitle" class="sectitle">Provider request usage since last cleared</h2>
               </div>
               <dl class="facts" aria-live="polite">
-                <div><dt>HTTP attempts</dt><dd id="usageRequests">0</dd></div>
-                <div><dt>Reported tokens</dt><dd id="usageTokens">None</dd></div>
-                <div><dt>Input cache tokens</dt><dd id="usageCache">None</dd></div>
-                <div><dt>Reasoning tokens</dt><dd id="usageReasoning">None</dd></div>
-                <div><dt>Providers</dt><dd id="usageProviders">No requests recorded</dd></div>
-                <div><dt>OpenAI service tiers</dt><dd id="usageTiers">None recorded</dd></div>
-                <div><dt>Usage coverage</dt><dd id="usageCoverage">No requests recorded</dd></div>
+                <div><dt>HTTP attempts</dt><dd id="usageRequests">–</dd></div>
+                <div><dt>Reported tokens</dt><dd id="usageTokens">–</dd></div>
+                <div><dt>Input cache tokens</dt><dd id="usageCache">–</dd></div>
+                <div><dt>Reasoning tokens</dt><dd id="usageReasoning">–</dd></div>
+                <div><dt>Providers</dt><dd id="usageProviders">–</dd></div>
+                <div><dt>OpenAI service tiers</dt><dd id="usageTiers">–</dd></div>
+                <div><dt>Usage coverage</dt><dd id="usageCoverage">–</dd></div>
               </dl>
-              <div class="note">Running totals, separate from the latest cleanup. Each HTTP attempt Foldnex sends counts once, so a retry inside one plan adds two attempts here but one plan in the latest cleanup. Cleanup and connection-test attempts are included, failed and late ones too, with the tokens the provider reports; an attempt with no reported usage is counted as unknown, not zero. Model lists and Incognito cleanups are not counted. Totals accumulate until cleared. Titles, URLs, prompts and keys are never stored here.</div>
+              <div class="note">Running totals, separate from the last cleanup. Each HTTP attempt Foldnex sends counts once, so a retry inside one plan adds two attempts here but belongs to one cleanup. Cleanup and connection-test attempts are included, failed and late ones too, with the tokens the provider reports; an attempt with no reported usage is counted as unknown, not zero. Model lists and Incognito cleanups are not counted. Totals accumulate until cleared. Titles, URLs, prompts and keys are never stored here.</div>
               <div class="act act-quiet">
                 <button id="btnClearProviderUsage" class="lnk lnk-danger" type="button">Clear provider usage</button>
-                <span class="form-help">Clears only these totals. Run history is kept.</span>
+                <span class="form-help">Clears only these totals. The last cleanup is kept.</span>
               </div>
             </section>
           </div>
@@ -292,8 +300,8 @@
             <p class="band-desc">Active URL rules override grouping, and the tabs they match are left out of provider requests.</p>
           </div>
           <dl class="figs">
-            <div class="fig"><dt>Saved</dt><dd class="fig-v"><span id="figRulesSaved">Unavailable</span> <small id="figRulesSavedUnit">rules</small></dd></div>
-            <div class="fig"><dt>Active</dt><dd class="fig-v"><span id="figRulesActive">Unavailable</span> <small id="figRulesActiveUnit">rules</small></dd></div>
+            <div class="fig"><dt>Saved</dt><dd class="fig-v"><span id="figRulesSaved">–</span> <small id="figRulesSavedUnit" class="hidden">rules</small></dd></div>
+            <div class="fig"><dt>Active</dt><dd class="fig-v"><span id="figRulesActive">–</span> <small id="figRulesActiveUnit" class="hidden">rules</small></dd></div>
             <div class="fig"><dt>Window memory</dt><dd class="fig-v">6 <small>hours</small></dd></div>
             <div class="fig"><dt>In private windows</dt><dd class="fig-v fig-word">Not read</dd></div>
           </dl>
@@ -305,48 +313,65 @@
               <div class="sechead">
                 <h2 id="addRuleTitle" class="sectitle">Add a rule</h2>
               </div>
-              <div class="form-group">
-                <label for="newRulePattern">URL pattern</label>
-                <div class="ctl">
-                  <input type="text" id="newRulePattern" placeholder="github.com/my-org/*" class="form-input" aria-describedby="newRulePatternHelp">
-                  <span id="newRulePatternHelp" class="form-help">Write the exact host, then an optional path: <code>github.com/my-org/*</code>. A host alone covers the whole site, and <code>*</code> works in the path only. Leave out <code>https://</code>, <code>www.</code>, ports and a trailing <code>/</code>. The part after <code>?</code> does not matter. If two rules match a tab, the longer pattern wins.</span>
-                  <span id="newRulePatternStatus" class="form-help" role="status" aria-live="polite"></span>
+              <form id="ruleForm" novalidate>
+                <div class="form-group">
+                  <label for="newRulePattern">URL pattern</label>
+                  <div class="ctl">
+                    <input type="text" id="newRulePattern" placeholder="github.com/my-org/*" class="form-input" autocomplete="off" aria-describedby="newRulePatternHelp">
+                    <span id="newRulePatternHelp" class="form-help">Write the host, then an optional path: <code>github.com/my-org/*</code>. In the path <code>*</code> stands for any text. Leave out <code>https://</code>, <code>www.</code>, ports and a trailing <code>/</code>. The part after <code>?</code> does not matter.</span>
+                    <span id="newRulePatternStatus" class="form-help" role="status" aria-live="polite"></span>
+                  </div>
                 </div>
-              </div>
-              <div class="form-group">
-                <label for="newRuleCategory">Group name</label>
-                <div class="ctl">
-                  <div class="inline">
-                    <input type="text" id="newRuleCategory" placeholder="Work projects" class="form-input" aria-describedby="newRuleCategoryHelp">
-                    <div class="color-field">
-                      <span id="newRuleColorMark" class="gmark" aria-hidden="true"></span>
-                      <select id="newRuleColor" class="form-select" aria-label="Colour">
-                        <option value="blue">Blue</option>
-                        <option value="green">Green</option>
-                        <option value="purple">Purple</option>
-                        <option value="cyan">Cyan</option>
-                        <option value="orange">Orange</option>
-                        <option value="red">Red</option>
-                        <option value="yellow">Yellow</option>
-                        <option value="pink">Pink</option>
-                        <option value="grey">Grey</option>
-                      </select>
+                <div class="form-group">
+                  <span id="ruleScopeLabel" class="form-label">Covers</span>
+                  <div class="ctl">
+                    <div class="strategy-choice" role="radiogroup" aria-labelledby="ruleScopeLabel">
+                      <label>
+                        <input type="radio" name="ruleScope" value="only" checked>
+                        <span><strong>This site only</strong><small>bank.example, not online.bank.example</small></span>
+                      </label>
+                      <label>
+                        <input type="radio" name="ruleScope" value="below">
+                        <span><strong>This site and everything below it</strong><small>bank.example and also online.bank.example</small></span>
+                      </label>
                     </div>
                   </div>
-                  <span id="newRuleCategoryHelp" class="form-help">Names keep up to 40 characters. During cleanup in a regular window, eligible tabs that match this pattern go to this group.</span>
-                  <span id="newRuleCategoryStatus" class="form-help" role="status" aria-live="polite"></span>
                 </div>
-              </div>
-              <div id="ruleReplace" class="note hidden" role="alert">
-                <span id="ruleReplaceText"></span>
-                <button id="btnConfirmReplace" class="lnk" type="button">Replace existing rule</button>
-                <button id="btnKeepExisting" class="lnk" type="button">Keep existing rule</button>
-              </div>
-              <div class="act">
-                <button id="btnAddRule" class="btn fill" type="button">Add rule</button>
-                <button id="btnCancelRuleEdit" class="lnk hidden" type="button">Cancel</button>
-                <span id="addRuleStatus" class="form-help action-status" role="alert"></span>
-              </div>
+                <div class="form-group">
+                  <label for="newRuleCategory">Group name</label>
+                  <div class="ctl">
+                    <div class="inline">
+                      <input type="text" id="newRuleCategory" placeholder="Work projects" class="form-input" autocomplete="off" aria-describedby="newRuleCategoryHelp">
+                      <div class="color-field">
+                        <span id="newRuleColorMark" class="gmark" aria-hidden="true"></span>
+                        <select id="newRuleColor" class="form-select" aria-label="Colour">
+                          <option value="blue">Blue</option>
+                          <option value="green">Green</option>
+                          <option value="purple">Purple</option>
+                          <option value="cyan">Cyan</option>
+                          <option value="orange">Orange</option>
+                          <option value="red">Red</option>
+                          <option value="yellow">Yellow</option>
+                          <option value="pink">Pink</option>
+                          <option value="grey">Grey</option>
+                        </select>
+                      </div>
+                    </div>
+                    <span id="newRuleCategoryHelp" class="form-help">Names keep up to 40 characters. During cleanup in a regular window, eligible tabs that match this pattern go to this group. Rules with the same group name share one colour.</span>
+                    <span id="newRuleCategoryStatus" class="form-help" role="status" aria-live="polite"></span>
+                  </div>
+                </div>
+                <div id="ruleReplace" class="note hidden" role="alert">
+                  <span id="ruleReplaceText"></span>
+                  <button id="btnConfirmReplace" class="lnk" type="button">Replace existing rule</button>
+                  <button id="btnKeepExisting" class="lnk" type="button">Keep existing rule</button>
+                </div>
+                <div class="act">
+                  <button id="btnAddRule" class="btn fill" type="submit">Add rule</button>
+                  <button id="btnCancelRuleEdit" class="lnk hidden" type="button">Cancel</button>
+                  <span id="addRuleStatus" class="form-help action-status" role="alert"></span>
+                </div>
+              </form>
             </section>
 
             <section id="rulesRegister" class="ssec rules-table-container" aria-labelledby="rulesTitle">
@@ -362,10 +387,14 @@
 
               <div id="rulesNotice" class="note hidden" role="status" aria-live="polite">
                 <span id="rulesNoticeText"></span>
+                <ul id="rulesNoticeList" class="notice-list hidden" tabindex="0" aria-live="off" aria-label="Rules that differ from the file"></ul>
+                <button id="btnKeepMine" class="lnk hidden" type="button">Keep mine</button>
+                <button id="btnUseFile" class="lnk hidden" type="button">Use the file</button>
+                <button id="btnUndoRules" class="lnk hidden" type="button">Undo</button>
                 <button id="btnDismissRulesNotice" class="lnk" type="button">Dismiss</button>
               </div>
 
-              <table id="rulesTable" class="reg rules-table">
+              <table id="rulesTable" class="reg rules-table hidden">
                 <thead>
                   <tr>
                     <th scope="col">Pattern</th>
@@ -395,7 +424,7 @@
               </div>
               <div class="note"><b>Regular windows only.</b> Private windows always use Offline smart mode and do not read rules.</div>
               <div class="note"><b>Kept out of requests.</b> A tab matched by an active rule goes to that rule’s group and is left out of provider requests. Inactive rules match nothing, so their tabs are treated like any other tab.</div>
-              <div class="note"><b>Matching.</b> Hosts match exactly and wildcards work in the path only. Where two rules overlap, the longer pattern wins, then the rule saved last.</div>
+              <div class="note"><b>Matching.</b> A rule covers its own site, or with <code>*.</code> in front also everything below it. Where two rules match a tab, the one for the exact site wins, then the longer pattern, then the rule saved last.</div>
               <div class="note"><b>Window memory.</b> An unchanged window’s result is reused for up to six hours.</div>
             </section>
           </div>
@@ -411,10 +440,10 @@
             <p class="band-desc">Choose how Foldnex groups tabs, acts from the toolbar, and presents the result.</p>
           </div>
           <dl class="figs">
-            <div class="fig"><dt>Grouping</dt><dd id="figStrategy" class="fig-v">Unavailable</dd></div>
-            <div class="fig"><dt>Run from toolbar</dt><dd id="figToolbar" class="fig-v fig-word">Unavailable</dd></div>
-            <div class="fig"><dt>Auto-group</dt><dd id="figAutoGroup" class="fig-v fig-word">Unavailable</dd></div>
-            <div class="fig"><dt>Last cleanup</dt><dd id="figBehaviourLastRun" class="fig-v fig-word">Unavailable</dd></div>
+            <div class="fig"><dt>Grouping</dt><dd id="figStrategy" class="fig-v">–</dd></div>
+            <div class="fig"><dt>Run from toolbar</dt><dd id="figToolbar" class="fig-v fig-word">–</dd></div>
+            <div class="fig"><dt>Auto-group</dt><dd id="figAutoGroup" class="fig-v fig-word">–</dd></div>
+            <div class="fig"><dt>Last cleanup</dt><dd id="figBehaviourLastRun" class="fig-v fig-word">–</dd></div>
           </dl>
         </header>
 
@@ -454,7 +483,7 @@
               <div class="row-l">
                 <div class="k">
                   <div class="setting-name">Auto-collapse new groups</div>
-                  <div class="setting-description">Ask Chrome to collapse each group Foldnex creates.</div>
+                  <div class="setting-description">Ask Chrome to collapse each group Foldnex creates, except the one with the tab you are looking at.</div>
                 </div>
                 <label class="switch">
                   <input type="checkbox" id="prefCollapseGroups" aria-label="Auto-collapse new groups">
@@ -478,6 +507,13 @@
                   <span class="slider round"></span>
                 </label>
               </div>
+              <div class="row-l">
+                <div class="k">
+                  <div class="setting-name">Private windows</div>
+                  <div class="setting-description">Chrome leaves Foldnex off in private windows until you allow it there: open chrome://extensions, choose Details for Foldnex and switch on Allow in Incognito.</div>
+                  <div class="setting-description" id="privateAccessStatus" aria-live="polite"></div>
+                </div>
+              </div>
               <div class="row-l shortcut-row">
                 <div class="k">
                   <div class="setting-name">Clean up and group tabs</div>
@@ -498,7 +534,7 @@
                   <span id="shortcutUngroupNote">Reading Chrome's shortcuts…</span>
                 </span>
               </div>
-              <p class="note shortcut-tip">These are the shortcuts Chrome has assigned now, active while Chrome is focused. A suggested default is shown only when none is assigned. Change them at <a href="chrome://extensions/shortcuts" target="_blank">chrome://extensions/shortcuts</a>.</p>
+              <p class="note shortcut-tip">These are the shortcuts Chrome has assigned now, active while Chrome is focused. A suggested default is shown only when none is assigned. Change them at <a id="shortcutsLink" href="chrome://extensions/shortcuts">chrome://extensions/shortcuts</a>.</p>
             </section>
           </div>
 
@@ -508,20 +544,20 @@
                 <h2 id="lastCleanupTitle" class="sectitle">Last cleanup</h2>
               </div>
               <dl class="facts" aria-live="polite">
-                <div><dt>Engine</dt><dd id="diagEngine">No run recorded</dd></div>
-                <div><dt>Source</dt><dd id="diagSource">None</dd></div>
-                <div><dt>Outcome</dt><dd id="diagOutcome">None</dd></div>
-                <div><dt>Tokens</dt><dd id="diagTokens">None</dd></div>
-                <div><dt>Latency</dt><dd id="diagLatency">None</dd></div>
-                <div><dt>Quality</dt><dd id="diagQuality">None</dd></div>
-                <div><dt>Fallback</dt><dd id="diagFallback">None</dd></div>
-                <div><dt>Reasoning effort</dt><dd id="diagReasoning">None</dd></div>
-                <div><dt>Reasoning tokens</dt><dd id="diagReasoningTokens">None</dd></div>
+                <div><dt>Engine</dt><dd id="diagEngine">–</dd></div>
+                <div><dt>Result</dt><dd id="diagSource">–</dd></div>
+                <div><dt>Outcome</dt><dd id="diagOutcome">–</dd></div>
+                <div><dt>Tokens</dt><dd id="diagTokens">–</dd></div>
+                <div><dt>Time taken</dt><dd id="diagLatency">–</dd></div>
+                <div><dt>Quality</dt><dd id="diagQuality">–</dd></div>
+                <div><dt>Fallback</dt><dd id="diagFallback">–</dd></div>
+                <div><dt>Reasoning effort</dt><dd id="diagReasoning">–</dd></div>
+                <div><dt>Reasoning tokens</dt><dd id="diagReasoningTokens">–</dd></div>
               </dl>
-              <div class="note">The latest recorded run only: the latest non-private cleanup on this device, from any window. Cumulative provider totals are shown separately under Engine.  Records keep fixed codes and numbers, never titles, URLs, prompts, provider responses or group names; older records are shown the same way.</div>
+              <div class="note">The last cleanup in a regular window on this device. Provider totals are on the Engines page. The record holds fixed codes and numbers, never titles, addresses, prompts, provider answers or group names.</div>
               <div class="act act-quiet">
-                <button id="btnClearDiagnostics" class="lnk lnk-danger" type="button">Clear run history</button>
-                <span class="form-help">Clears the latest cleanup and up to 20 retained non-private run records on this device. Provider totals are kept.</span>
+                <button id="btnClearDiagnostics" class="lnk lnk-danger" type="button">Clear last run</button>
+                <span class="form-help">Removes the record of the last cleanup from this device. Provider totals are kept.</span>
               </div>
             </section>
           </div>

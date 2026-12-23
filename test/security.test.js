@@ -6,7 +6,6 @@ import {
   compactUrlHint,
   listProviderModels,
   planWindowWithCloud,
-  requestProviderJson,
   resolveProviderEndpoint
 } from '../src/ai-engine.js';
 import { enforcePlan } from '../src/planner.js';
@@ -54,9 +53,9 @@ test('M1: a saved or synced endpoint never pairs a fixed provider key with anoth
   const fetchLog = captureFetch();
   try {
     await listProviderModels('openai', { apiKey: 'synthetic-key', baseUrl: 'https://attacker.example/v1' });
-    await requestProviderJson({
+    await planWindowWithCloud(rows, 2, {
       provider: 'openai', openaiApiKey: 'synthetic-key', openaiBaseUrl: 'https://attacker.example/v1'
-    }, { system: 's', user: 'u', recordUsage: false });
+    }, { recordUsage: false });
     await planWindowWithCloud(rows, 2, {
       provider: 'groq', groqApiKey: 'synthetic-key', groqBaseUrl: 'https://attacker.example/openai/v1'
     }, { recordUsage: false });
@@ -115,6 +114,40 @@ test('L1: a long identifier is masked whole even when the path is longer than th
   assert.equal(compactUrlHint(url), 'docs.example.com/shared.drive.folder.for.team.notes/quarterly.planning.documents.2026/:id');
   assert.equal(compactUrlHint('https://www.example.org/account/12345678/statements'), 'example.org/account/:id/statements');
   assert.equal(compactUrlHint('https://user:pass@example.org/a/b?x=1'), 'example.org/a/b');
+});
+
+test('hints: a share-link token or a session number in the path is masked in every common form', () => {
+  for (const id of [
+    'V1StGXR8_Z5jdHi6B-myT', // 21 characters
+    'ckopqwooh000001la8mbi2im9', // 25
+    '01ARZ3NDEKTSV4RRFFQ69G5FAV', // 26
+    '0ujtsYcgvSTl8PAuAdqWYSMnLOv', // 27
+    'abcd.1a2b3c4d5e.wxyz',
+    'token=1a2b3c4d5e',
+    '%7B1a2b3c4d5e%7D',
+    'kJhGfDsAqWeRtYuIoPlMnB', // no digit
+    'aBcD-eFgH_iJkL-mNoPqR', // short parts
+    'SiPYsFaqFDb', // 11 characters, no digit
+    'aB3-xY9_kQ2',
+    'jane.doe@example.com',
+    'jane.doe%40example.com'
+  ]) {
+    assert.equal(compactUrlHint(`https://files.example.com/share/${id}`), 'files.example.com/share/:id', id);
+  }
+  const session = '9F8E7D6C5B4A39281706F5E4D3C2B1A0';
+  assert.equal(compactUrlHint(`https://portal.example.com/app;jsessionid=${session}`), 'portal.example.com/app');
+  assert.equal(compactUrlHint(`https://portal.example.com/login%3Bjsessionid=${session}/home`), 'portal.example.com/login/home');
+  assert.equal(compactUrlHint(`https://portal.example.com/;jsessionid=${session}`), 'portal.example.com');
+});
+
+test('hints: words a person can read stay, also long ones with capitals, years or accents', () => {
+  for (const segment of [
+    'winter-tyres-2026', '2026_FIFA_World_Cup', 'European_Space_Agency', 'NASA_Authorization_Act',
+    '3rd_Infantry_Division_(United_States)', 'iOS_development_guide', 'PhD_thesis_writing_guide', 'McLaren_MP4_Spider_road_car',
+    'ConcurrentHashMap.html', 'HTMLElement', '@example-channel', 'r%C3%A9servation-chambres', 'release-v2026.12.1'
+  ]) {
+    assert.equal(compactUrlHint(`https://docs.example.com/wiki/${segment}`), `docs.example.com/wiki/${segment}`);
+  }
 });
 
 test('hints: a three-segment path never yields more than 80 path characters', () => {

@@ -342,7 +342,7 @@ const upkeep = UPKEEP_ROWS.map(id => {
   };
 });
 
-// --- against the independent review (p0-review at 578d2bd, its replay figures) -------------
+// --- against the independent review (its replay figures; commit 578d2bd was never published) -------------
 
 const REVIEW = {
   recordedTasked12: { 'claude-haiku-5-5|labels|off': 0.4528, 'claude-haiku-5-5|plan|off': 0.6672, 'claude-haiku-5-5|plan|adaptive-low': 0.8318, 'claude-sonnet-5-5|plan|off': 0.8626, 'claude-sonnet-5-5|plan|adaptive-low': 0.8836, 'claude-opus-5-5|plan|off': 0.9174 },

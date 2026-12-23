@@ -210,22 +210,24 @@ test('orig 5: with no free slot the tabs reported as ungrouped are ungrouped on 
   }
 });
 
-test('orig 6: a valid answer whose only model folder loses the last slot to Review Later keeps the local result', async () => {
-  const tabs = makeTabs(611, 61100, { count: 13 });
-  const { local } = installBrowser(tabs);
-  await LearningCache.ensureSchema();
-  addRules(local, tabs.slice(0, 9));
-  const provider = installProvider({ answer: () => ({ folders: [{ name: 'Project', ids: [0, 1] }] }) });
-  try {
-    const result = await executeTabGrouping(611, OPENAI);
-    assert.equal(provider.requests.length, 1);
-    assert.equal(result.source, 'local');
-    assert.equal(result.fallbackUsed, false);
-    assert.equal(result.fallbackCode, null);
-    assert.equal(result.planReviewOnly, true);
-    assert.ok(result.qualityFlags.includes('plan_review_only'));
-  } finally {
-    provider.restore();
+test('with one free slot nothing is sent, because Review Later would take it; with two a model folder fits', async () => {
+  for (const [windowId, rules, requests, source] of [[611, 9, 0, 'local'], [614, 8, 1, 'cloud-plan']]) {
+    const tabs = makeTabs(windowId, windowId * 100, { count: 13 });
+    const { local } = installBrowser(tabs);
+    await LearningCache.ensureSchema();
+    addRules(local, tabs.slice(0, rules));
+    const provider = installProvider({ answer: () => ({ folders: [{ name: 'Project', ids: [0, 1] }] }) });
+    try {
+      const result = await executeTabGrouping(windowId, OPENAI);
+      assert.equal(provider.requests.length, requests, `${rules} rule groups`);
+      assert.equal(result.source, source);
+      assert.equal(result.fallbackUsed, false);
+      assert.equal(result.fallbackCode, null);
+      assert.equal(result.groups.length, 10);
+      assert.ok(tabs.every(tab => tab.groupId !== -1), 'every tab has a group');
+    } finally {
+      provider.restore();
+    }
   }
 });
 

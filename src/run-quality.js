@@ -4,7 +4,7 @@
 
 export const QUALITY_CODES = Object.freeze([
   'no_free_slot', 'plan_review_only', 'plan_over_limit', 'plan_timeout',
-  'regional', 'generic', 'oversized', 'too_many', 'rules_exceed_ceiling'
+  'regional', 'generic', 'oversized', 'too_many', 'table_unavailable'
 ]);
 
 const KNOWN = new Set(QUALITY_CODES);
@@ -17,7 +17,7 @@ export function describeQualityCode(code, value) {
     case 'plan_review_only': return 'The model placed every tab in Review Later';
     case 'plan_over_limit': return 'The model plan had more groups than fit and was trimmed';
     case 'plan_timeout': return 'The model plan arrived too late for this click';
-    case 'rules_exceed_ceiling': return 'Saved rules produced more groups than the preferred target';
+    case 'table_unavailable': return 'The word table could not be read, so tabs were grouped by shared words only';
     case 'regional': return 'A regional group held tabs from outside its label';
     case 'generic': return 'A vague group held more than two tabs';
     case 'oversized': return n === null ? 'A group was too broad' : `A group was too broad at ${n} tabs`;

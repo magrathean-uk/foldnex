@@ -19,7 +19,7 @@ function countWindowReads(windowId) {
   return counter;
 }
 
-test('announcing a late plan reads the window one time fewer than before, and the offer is still verified', async () => {
+test('announcing a late plan reads the window once, and the offer is still verified', async () => {
   const W = 901;
   installBrowser(makeTabs(W, 90100));
   const provider = installProvider({ delayMs: 300 });
@@ -28,14 +28,15 @@ test('announcing a late plan reads the window one time fewer than before, and th
     const offers = [];
     const result = await executeTabGrouping(W, OPENAI, { budgetMs: 100, onPlanOffer: id => offers.push(id) });
     assert.equal(result.source, 'plan-pending');
+    // The window is read again before each group is placed: a tab can be pinned or moved meanwhile.
+    const click = counter.reads;
+    assert.equal(click, 4 + result.groups.length, 'the click itself, and once for each group');
     assert.ok(await waitFor(async () => offers.length > 0));
-    const announcement = counter.reads;
+    const announcement = counter.reads - click;
     // A popup lookup afterwards reads fresh: one more window read.
     assert.ok(await getPlanOffer(W, { verify: true, settings: OPENAI }));
-    assert.equal(counter.reads, announcement + 1, 'a lookup always reads the window itself');
-    // Measured after the change; the earlier announcement made one more read (the offer check read the window again).
-    console.log(`window reads for a late offer announcement: ${announcement} (previously ${announcement + 1})`);
-    assert.equal(announcement, 5, 'click reads, then one read for the announcement');
+    assert.equal(counter.reads, click + announcement + 1, 'a lookup always reads the window itself');
+    assert.equal(announcement, 1, 'the announcement and its check share one read');
   } finally {
     counter.restore();
     provider.restore();

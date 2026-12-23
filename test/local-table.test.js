@@ -1,5 +1,6 @@
-// The bundled embedding table in a click's local result: used when it is
-// loaded in time, skipped silently when it cannot be read or is late.
+// The bundled embedding table in a click's local result: read only when that
+// result is built, used when it is loaded in time, and never kept out for long
+// when it cannot be read.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
@@ -94,10 +95,50 @@ test('a late plan never waits for a table that is still loading', async () => {
     assert.equal(result.localEmbedding, 'words');
     assert.ok(result.groupsCreated > 0);
     assert.ok(performance.now() - startedAt < 3000, 'the click returned without the table');
-    assert.equal(table.reads.length, 1, 'the load started with the click');
+    assert.equal(table.reads.length, 1, 'the read started before the click stopped waiting');
   } finally {
     releaseTable();
     releasePlan();
+    table.restore();
+    provider.restore();
+    resetTableCache();
+  }
+});
+
+test('a result made without the table says so and is not kept, so the next click on the same window uses the table', async () => {
+  resetTableCache();
+  const { local } = installBrowser(makeTabs(406, 40600));
+  const flags = () => local.foldnex_last_run.qualityFlags;
+  const failed = await executeTabGrouping(406, OFFLINE);
+  assert.equal(failed.localEmbedding, 'words');
+  assert.ok(flags().includes('table_unavailable'));
+
+  const table = serveTable();
+  try {
+    const second = await executeTabGrouping(406, OFFLINE);
+    assert.equal(second.source, 'offline');
+    assert.equal(second.localEmbedding, 'table');
+    assert.ok(!flags().includes('table_unavailable'));
+
+    resetTableCache();
+    const repeat = await executeTabGrouping(406, OFFLINE);
+    assert.equal(repeat.source, 'exact-cache');
+    assert.equal(table.reads.length, 1, 'an unchanged window reads no table');
+  } finally {
+    table.restore();
+    resetTableCache();
+  }
+});
+
+test('a model plan that is answered in time reads no table', async () => {
+  resetTableCache();
+  installBrowser(makeTabs(407, 40700));
+  const provider = installProvider();
+  const table = serveTable();
+  try {
+    assert.equal((await executeTabGrouping(407, OPENAI)).source, 'cloud-plan');
+    assert.equal(table.reads.length, 0);
+  } finally {
     table.restore();
     provider.restore();
     resetTableCache();

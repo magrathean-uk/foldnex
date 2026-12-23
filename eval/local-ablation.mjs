@@ -4,7 +4,8 @@
 // plan upkeep, settings chosen leave-one-window-out. Not product code.
 //   node eval/local-ablation.mjs <models dir> [--out <dir>]
 // Writes <out>/ablation.json and ablation.md (default eval/results). Seeded:
-// two runs differ only in the timing block.
+// two runs differ only in the timing block. eval/results/ablation.json is also the
+// baseline of local-embedders.mjs: run this without --out to renew it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -17,12 +18,15 @@ import { affinity, cosineMatrix, embed, loadModel, loadWindowRows, loadWindows, 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const outIndex = argv.indexOf('--out');
-const outDir = outIndex >= 0 ? argv.splice(outIndex, 2)[1] : path.join(HERE, 'results');
+const RESULTS_DIR = path.join(HERE, 'results');
+const outDir = outIndex >= 0 ? argv.splice(outIndex, 2)[1] : RESULTS_DIR;
 const MODELS_DIR = argv[0] || process.env.FOLDNEX_MODELS;
 if (!MODELS_DIR) {
   console.error('Usage: node eval/local-ablation.mjs <dir holding potion-base-4M and -8M> [--out d]');
   process.exit(2);
 }
+// Before the calculations, so that a path that cannot be written fails at once.
+fs.mkdirSync(outDir, { recursive: true });
 
 // --- grids: those of run-local.mjs, widened for the lexical channels -----------------
 
@@ -206,7 +210,10 @@ for (const { channel, cluster, upkeep } of Object.values(results)) {
 
 // --- control against local.json ------------------------------------------------------------
 
-const local = JSON.parse(fs.readFileSync(path.join(outDir, 'local.json'), 'utf8'));
+// local.json is the record of version 2.1 and is not renewed: once a window or a word rule
+// changes, a difference here is expected and is reported, not refused.
+const local = JSON.parse(fs.readFileSync(path.join(RESULTS_DIR, 'local.json'), 'utf8'));
+const sameWindows = local.windows.map(w => w.name).sort().join() === names.join();
 const control = {};
 for (const size of ['4M', '8M']) {
   const mine = report.channels[`blend-${size}`];
@@ -289,6 +296,7 @@ for (const name of names) lines.push(`| ${name} | ${['lexical-title-url', 'dense
 lines.push('', '## Timing (warm, median of 20, similarity plus clustering, ms)', '', '| Channel | 60 tabs | 200 tabs | 500 tabs |', '| --- | ---: | ---: | ---: |');
 for (const channel of CHANNELS) lines.push(`| ${channel.id} | ${[60, 200, 500].map(n => timing[channel.id].sizes[n].toFixed(1)).join(' | ')} |`);
 lines.push('', '## Control and grids', '');
+if (!sameWindows) lines.push('- The fixtures are no longer the windows of local.json, so the next two lines compare different window sets.');
 for (const size of ['4M', '8M']) lines.push(`- blend-${size} against local.json: cluster ${f(control[size].clusterHeldOut.ablation)} vs ${f(control[size].clusterHeldOut.recorded)}; upkeep ${control[size].upkeepHeldOut.map(row => `${f(row.ablation)}/${f(row.recorded)}`).join(', ')}; max difference ${control[size].maxDifference.toFixed(4)}.`);
 lines.push(`- tau grid: blend and dense as run-local (${TAUS[0]} to ${TAUS[TAUS.length - 1]}); lexical widened down to ${LEX_TAUS[0]}. Theta grid: lexical widened down to 0.005.`);
 lines.push('- Lexical upkeep uses mean and max representations only (the dense centroid has no lexical form).');
@@ -296,17 +304,22 @@ const signed = value => `${value >= 0 ? '+' : ''}${value.toFixed(3)}`;
 const gaps = (metric) => names.map(name => ({ name, gap: metric('blend-4M', name) - metric('lexical-title', name) })).sort((a, b) => b.gap - a.gap);
 const clusterMetric = (id, name) => ch(id).cluster.heldOut.perWindow[name];
 const upkeepMetric = (id, name) => ch(id).upkeep.heldOut.perWindow[name][0.2];
-const list = rows => rows.map(row => `${row.name} ${signed(row.gap)}`).join(', ');
+const list = rows => rows.map(row => `${row.name} ${signed(row.gap)}`).join(', ') || 'none';
 const cg = gaps(clusterMetric);
 const ug = gaps(upkeepMetric);
 const cl = ch('lexical-title').cluster.heldOut;
 const bl = ch('blend-4M').cluster.heldOut;
 const ul = ch('lexical-title').upkeep.heldOut;
 const ub = ch('blend-4M').upkeep.heldOut;
+const clusterAll = id => ch(id).cluster.heldOut.all;
+const upkeepAt = (id, si) => ch(id).upkeep.heldOut.shares[si].f1;
+/** One channel against another, in numbers only: a rerun can turn any of these signs round. */
+const against = (a, b) => `clusters ${signed(clusterAll(a) - clusterAll(b))}, upkeep at 20% ${signed(upkeepAt(a, 1) - upkeepAt(b, 1))}, at 50% ${signed(upkeepAt(a, 3) - upkeepAt(b, 3))}`;
 lines.push('', '## What the embedding table adds', '');
-lines.push(`- Clusters: blend-4M ${f(bl.all)} against lexical-title ${f(cl.all)} (${signed(bl.all - cl.all)}; English ${signed(bl.english - cl.english)}, non-English ${signed(bl.nonEnglish - cl.nonEnglish)}); dense-4M alone ${f(ch('dense-4M').cluster.heldOut.all)} is no better than lexical alone, the gain comes from combining them.`);
+lines.push(`- Clusters: blend-4M ${f(bl.all)} against lexical-title ${f(cl.all)} (${signed(bl.all - cl.all)}; English ${signed(bl.english - cl.english)}, non-English ${signed(bl.nonEnglish - cl.nonEnglish)}); dense-4M alone ${f(clusterAll('dense-4M'))} (${signed(clusterAll('dense-4M') - cl.all)} against lexical-title).`);
 lines.push(`- Clusters, by window (blend-4M minus lexical-title): largest ${list(cg.slice(0, 4))}; none or negative ${list(cg.filter(row => row.gap < 0.01))}.`);
-lines.push(`- Upkeep at 20% new: blend-4M ${f(ub.shares[1].f1)} against lexical-title ${f(ul.shares[1].f1)} (${signed(ub.shares[1].f1 - ul.shares[1].f1)}); at 50% ${signed(ub.shares[3].f1 - ul.shares[3].f1)}. Lexical-title-url does not beat title alone in either task.`);
-lines.push(`- Upkeep by window: largest ${list(ug.slice(0, 3))}; lexical ahead on ${list(ug.filter(row => row.gap < 0).reverse())}. On the two non-English windows lexical-title is ahead at 20% (${f(ul.groups[0.2].nonEnglish)} against ${f(ub.groups[0.2].nonEnglish)}).`);
-lines.push(`- The 8M table is not better than 4M once blended (${f(bl.all)} against ${f(ch('blend-8M').cluster.heldOut.all)} for clusters, though it leads in upkeep); the 4 MB table's value is in clusters on English windows, much less in upkeep.`);
+lines.push(`- Upkeep at 20% new: blend-4M ${f(ub.shares[1].f1)} against lexical-title ${f(ul.shares[1].f1)} (${signed(ub.shares[1].f1 - ul.shares[1].f1)}); at 50% ${signed(ub.shares[3].f1 - ul.shares[3].f1)}.`);
+lines.push(`- Lexical-title-url against lexical-title: ${against('lexical-title-url', 'lexical-title')}.`);
+lines.push(`- Upkeep by window: largest ${list(ug.slice(0, 3))}; lexical ahead on ${list(ug.filter(row => row.gap < 0).reverse())}. Non-English windows at 20%: lexical-title ${f(ul.groups[0.2].nonEnglish)}, blend-4M ${f(ub.groups[0.2].nonEnglish)}.`);
+lines.push(`- Blend-8M against blend-4M: ${against('blend-8M', 'blend-4M')}.`);
 fs.writeFileSync(path.join(outDir, 'ablation.md'), `${lines.join('\n')}\n`);

@@ -1,11 +1,11 @@
 # Grouping evaluation
 
-Evidence for `docs/development/grouping-fix-plan.md`. Not product code and not shipped.
+Evidence for `docs/development/grouping-fix-plan.md`. Not product code and not shipped, but the product's tests use parts of it: see "What must stay" before you move or delete a file.
 
 ## Models
 
 Model2Vec static tables from Hugging Face, MIT licence: `minishlab/potion-base-8M`, `-4M` and `-2M`.
-Put each in its own folder under one models directory, holding `model.safetensors`, `tokenizer.json`
+Put each in its own folder under one models directory outside this repository, for example `~/foldnex-models`, holding `model.safetensors`, `tokenizer.json`
 and `config.json` (`huggingface-cli download minishlab/potion-base-4M --local-dir <dir>/potion-base-4M`).
 Model files never go into this repo.
 
@@ -13,7 +13,7 @@ Model files never go into this repo.
 
 - `fixtures/*.mjs`: windows as `export const WINDOWS = {name: [[title, url, category, task|null], ...]}`. New files are picked up as they are.
 - `data/titles.jsonl`: labelled titles `{title, url, cat}` for the local classifier. Optional; without it the classifier rows are skipped.
-- `node eval/check.mjs` validates both.
+- `node eval/check.mjs` validates both. `node --test` runs it and `check-imports.mjs` (`test/eval-checks.test.js`).
 
 **Provenance.** The windows and the title corpus are synthetic: a model wrote them to resemble ordinary browsing, and no row comes from a real browser, tab export or browsing history. Personal-looking values use reserved domains (`example.com`, `example.org`) and visibly dummy identifiers (mailbox addresses, street addresses, account, tax and bank numbers, user names in URLs); names of people and businesses in titles are invented. Recorded provider results under `results/` stay as recorded: they are records of runs on the earlier text, before those values were replaced on 23 November 2026.
 
@@ -21,21 +21,22 @@ Model files never go into this repo.
 
 | Command | What it does |
 | --- | --- |
-| `node eval/run-local.mjs <models dir>` | Every local variant on every window, tunables chosen leave-one-window-out, plan upkeep from gold groups and a Node proxy timing. Writes `results/local.json` and `results/local.md`. Options: `--titles <jsonl>`, `--out <dir>`, `--python <python with model2vec>` (re-runs the embedder check; otherwise its last result is kept). About 2.5 minutes for the twelve windows. |
-| `node eval/rescore.mjs <models dir>` | Every Phase 0 path under the one scoring policy below: recorded and applied scores on twelve and ten windows, raw validity of the model answers, the paired Haiku comparison, upkeep from recorded plans and a cross-check against the independent review. Reads the fixtures, `results/local.json`, `results/ablation.json` and the recorded answers in `results/provider/full/`; calls no model. Writes `results/rescore.json` and `results/rescore.md` in seconds. Exits 1 if a replay differs from the recorded reports. |
-| `node eval/local-ablation.mjs <models dir>` | The title-word channel alone, the embedding channel alone and the blend, for clusters and plan upkeep. Writes `results/ablation.*`. |
-| `node eval/local-variants.mjs <models dir>` | Two refinements of the local engine, measured and not built: variant A (the old rule cascade on the tabs the engine leaves unassigned, its groups added within ten) and variant B (a cluster over half the window cut again at tau + 0.05, 0.1, 0.2), each also together; plus the baseline, A and the old cascade on 20 seeded subsets of 8, 15 and 25 tabs per window. Writes `results/local-variants.*`. |
-| `node eval/local-embedders.mjs <vectors.json> <models dir>` | Transformer embedders against the static tables, same clustering and selection. The vectors come from `python eval/ref-embedders.py <vectors.json> <model cache dir>` (needs `fastembed` in a venv; downloads the models). Writes `results/embedders.*`. |
-| `node eval/run-provider.mjs --model <id> --mode plan\|labels [--thinking adaptive --effort low] --repeats 2` | Claude models through the Claude API: one plan request per window, or today's label requests. Needs `ANTHROPIC_API_KEY` and spends money (`--max-cost`, default 1 USD a run). Writes one run file under `results/provider/`; `--summary-only` rebuilds `summary.md` from the run files. The Phase 0 matrix is in `results/provider/full/`. |
+| `node eval/run-local.mjs <models dir>` | A record: it can no longer run (see "Historical scripts"). Every local variant on every window, tunables chosen leave-one-window-out, plan upkeep from gold groups and a Node proxy timing. Writes `results/local.json` and `results/local.md`. Options: `--titles <jsonl>`, `--out <dir>`, `--python <python with model2vec>` (re-runs the embedder check; otherwise its last result is kept). About 2.5 minutes for the twelve windows. |
+| `node eval/rescore.mjs <models dir>` | A record: it can no longer run. Every Phase 0 path under the one scoring policy below: recorded and applied scores on twelve and ten windows, raw validity of the model answers, the paired Haiku comparison, upkeep from recorded plans and a cross-check against the independent review. Reads the fixtures, `results/local.json`, `results/ablation.json` and the recorded answers in `results/provider/full/`; calls no model. Writes `results/rescore.json` and `results/rescore.md` in seconds. Exits 1 if a replay differs from the recorded reports. |
+| `node eval/local-ablation.mjs <models dir> [--out <dir>]` | The title-word channel alone, the embedding channel alone and the blend, for clusters and plan upkeep. Writes `results/ablation.*`, or the same files into `--out`. It reports its distance from `results/local.json`, the record of version 2.1; after a change to a window or a word rule a difference there is expected. |
+| `node eval/local-variants.mjs <models dir>` | A record: it can no longer run. Two refinements of the local engine, measured and not built: variant A (the old rule cascade on the tabs the engine leaves unassigned, its groups added within ten) and variant B (a cluster over half the window cut again at tau + 0.05, 0.1, 0.2), each also together; plus the baseline, A and the old cascade on 20 seeded subsets of 8, 15 and 25 tabs per window. Writes `results/local-variants.*`. |
+| `node eval/local-embedders.mjs <vectors.json> <models dir>` | Transformer embedders against the static tables, same clustering and selection. The vectors come from `python eval/ref-embedders.py <vectors.json> <model cache dir>` (needs `fastembed` in a venv; downloads the models). Writes `results/embedders.*`. The static tables must reproduce `results/ablation.json`: after a change to a window or a word rule, run `local-ablation.mjs` without `--out` first. It measures the processor time of the static tables on the computer it runs on (the recorded report has the times of November 2026). |
+| `node eval/run-provider.mjs --model <id> --mode plan\|labels [--thinking adaptive --effort low] --repeats 2` | Claude models through the Claude API: one plan request per window (`--mode labels` is a record and stops with a message). Needs `ANTHROPIC_API_KEY` and spends money (`--max-cost`, default 1 USD a run). A model without a price in the script needs `--price-in` and `--price-out` (USD per million tokens); without a price or with an unreadable limit nothing is sent. Writes one run file under `results/provider/`, again after every window, so an interrupted run keeps its answers; `--summary-only` rebuilds `summary.md` from the run files. The Phase 0 matrix is in `results/provider/full/`. |
 | `node eval/run-provider.mjs --matrix [--dry-run] [--repeats 2] [--max-cost 2] [--out <dir>]` | The Phase 1 Claude matrix: the five plan settings (Haiku 5.5 thinking off; Haiku adaptive, effort low; Sonnet 5.5 off; Sonnet adaptive, effort low; Opus 5.5 effort low) on all twelve windows, two repeats, with the product's plan prompt and schema from `src/ai-engine.js`. One file per setting in `results/provider/phase1/`. See "Phase 1 matrix" below. |
 | `node eval/report-phase1.mjs <provider dir> [--out <dir>] [--compare results/rescore.json]` | Scores a directory of recordings (matrix, engine runs or the Phase 0 files) under the one policy and writes `report.md` and `report.json` there (or in `--out`): mean applied F1 on all and on tasked tabs over twelve and ten windows, raw validity, latency p50 and p90 overall and in three size bands, cost per window, agreement between repeats, failures and the Phase 1 bar. Calls no model. `--compare` checks the model rows against `rescore.json` (exit 1 on a difference above 5e-5). |
-| `node eval/run-engine.mjs --engine <id> [--model <id>] [--priority on\|off\|both] [--price-in <usd> --price-out <usd> [--max-cost <usd>]] [--stub]` | One product engine (`openai`, `gemini_api`, `anthropic`, `xai`, `groq`, `openrouter`, `deepseek`, `cerebras`, `ollama`) measured through `requestProviderJson` of `src/ai-engine.js` with usage recording off, same units and directory as the matrix. `--help` lists the options and the key variable of each engine. Cost is in tokens unless both prices are given (USD per million tokens; none are assumed). `--max-cost` is an estimate, not a guarantee: it stops before a window whose reserved cost (the prompt's characters / 2 as input tokens, leaving out the schema and framing, plus the product's output limit, for the attempts the engine's plan can make: two for Anthropic, one for the others) could take a priced run past that total. A dispatched request whose answer has no usable usage (absent, empty or invalid) keeps its reservation. `--stub` answers from a local function in each provider's response shape: no network, no key (it ignores the key variable and uses a credential made for the run). |
+| `node eval/run-engine.mjs --engine <id> [--model <id>] [--priority on\|off\|both] [--price-in <usd> --price-out <usd> [--max-cost <usd>]] [--stub]` | One product engine (`openai`, `gemini_api`, `anthropic`, `xai`, `groq`, `openrouter`, `deepseek`, `cerebras`, `ollama`) measured through `planWindowWithCloud` of `src/ai-engine.js`, same units and directory as the matrix. `--help` lists the options and the key variable of each engine. The effort is always the product's own for a plan, whatever a person has saved, and each recording holds the output limit that was sent. A rejected schema fails that window, and the later windows use JSON mode, as in the product. Cost is in tokens unless both prices are given (USD per million tokens; none are assumed). `--max-cost` is an estimate, not a guarantee: it stops before a window whose reserved cost (the prompt's characters / 2 as input tokens, leaving out the schema and framing, plus the product's output limit, for the attempts the engine's plan can make: two for Anthropic, one for the others) could take a priced run past that total. A dispatched request whose answer has no usable usage (absent, empty or invalid) keeps its reservation. `--stub` answers from a local function in each provider's response shape: no network, no key (it ignores the key variable and uses a credential made for the run). |
 | `node eval/run-upkeep-plans.mjs [--dry-run] [--stub] [--max-cost 1] [--windows a,b] [--out <dir>]` | Phase 2 upkeep, step 1: plans that never saw the new tabs. For each window and each share of 10, 20, 30 and 50% a seeded set of tabs is hidden (`hiddenSet`, the first seed of each share in `rescore.mjs`, so the hidden sets are Phase 0's) and one plan request is sent for the visible tabs only (Sonnet 5.5, thinking off, the product prompt and schema, no retries): 48 requests, one at a time, shares rotated within a window. One file in `results/provider/phase2-upkeep/` holds, per unit, the window, share, seed, hidden and visible tab ids (visible in the order sent), the raw answer, timings, tokens and cost. `--dry-run` prints the schedule and a cost estimate (Phase 1 Sonnet tokens, input scaled by the visible prompt length, output by the visible share); `--max-cost` (default 1 USD) stops cleanly; the key comes from `ANTHROPIC_API_KEY` only. `--stub` answers from the recorded Phase 1 Sonnet plan of the same window with the hidden tabs removed (no network; the file is marked `stub` and holds plans that did see the hidden tabs, so it checks the pipeline and is not the measurement). |
 | `node eval/upkeep-unseen.mjs <recordings dir> [models dir]` | Phase 2 upkeep, step 2. Applies each recorded plan to its visible tabs, attaches the hidden tabs and scores the whole window against gold, for the product's `attachTabs` (`src/local-engine.js`, imported dynamically; skipped with a note if missing) and the prototype (`local-upkeep.mjs`, representation mean), each on title words and, with a models directory, on 4M vectors (idf on, centring off, title plus URL words at 0.5), over a grid of thresholds from none to 0.8. Reports per share: whole-window all-tab and tasked F1 with the hidden tabs attached, left out, and the fresh Phase 1 plan; F1 over pairs touching a new tab; where the hidden tabs went (right group, elsewhere, left out; loose tabs attached). The decision section gives the leave-one-window-out threshold per channel, its loose-tab wrong-attach rate and the smallest share at which attach trails a fresh plan by more than 0.03. Writes `report.md` and `report.json` into the recordings directory, or into `--out`. Deterministic, no model, a second. |
-| `eval/nano/` | A page that drives Gemini Nano in Chrome on the same windows. Serve the repo root on localhost, open `/eval/nano/?auto=1&windows=dev,life` and wait for the title `nano-eval: done`. Results in `results/nano/summary.md`. |
+| `node --expose-gc eval/planning-bench.mjs [--sizes 100,500] [--runs 5] [--json]` | Time and typed-array memory of planning and placement on synthetic windows, with a mocked Chrome and no network. Its figures are in `docs/development/planning-work-bench.md`. |
+| `eval/nano/` | A record: the page only shows that the label pipeline is gone. It drove Gemini Nano in Chrome on the same windows; results in `results/nano/summary.md`. |
 | `node eval/local-refcheck.mjs <models dir> <python>` | Embedder against the Python `model2vec` package on 50 varied texts, all three tables; exit 1 below cosine 0.99. |
-| `node eval/probe.mjs <models dir>` | The pilot on its two windows, kept for comparison. |
-| `node eval/probe-llm.mjs prompts\|score <dir>` | Model prompts and scoring for the pilot answers. |
+| `node eval/probe.mjs <models dir>` | A record: it can no longer run. The pilot on its two windows. |
+| `node eval/probe-llm.mjs prompts\|score <dir>` | A record: it can no longer run. Model prompts and scoring for the pilot answers. |
 
 ## Phase 1 matrix
 
@@ -60,7 +61,7 @@ ANTHROPIC_API_KEY=... node eval/run-engine.mjs --engine anthropic --price-in 4 -
 node eval/report-phase1.mjs eval/results/provider/phase1
 ```
 
-`--priority both` interleaves the OpenAI priority and default tiers window by window. Engine runs land in the same directory as the matrix, so one report compares them. The bar is judged only for complete runs (all twelve windows) made with the current wording; stub and partial recordings are shown but not judged. The budget the plan request asks for is the Phase 0 formula (`max(1024, 400 + 12 x tabs)` tokens); `requestProviderJson` scales it by the saved effort and caps it (1536 tokens at low effort), so the engine runs follow the product's cap, not the formula.
+`--priority both` interleaves the OpenAI priority and default tiers window by window. Engine runs land in the same directory as the matrix, so one report compares them. The bar is judged only for complete runs (all twelve windows) made with the current wording; stub and partial recordings are shown but not judged. The matrix asks for the Phase 0 output budget (`max(1024, 400 + 12 x tabs)` tokens, plus 8000 with adaptive thinking). An engine run sends the product's limit (`planRequestBudget` in `src/ai-engine.js`): the same formula, plus 2048 tokens for a model that may think, and at most 8192. Set `--max-cost` with that limit in mind. The recordings of November 2026 hold `output_budget_requested`, which leaves those 2048 tokens out and so can be lower than what was sent; `output_limit` in newer ones is the limit sent.
 
 Reference Python, throwaway: `python3 -m venv $TMPDIR/m2v && $TMPDIR/m2v/bin/pip install model2vec`.
 
@@ -106,12 +107,31 @@ optimistic by construction. Runs are seeded; two runs differ only in the `timing
 
 Modules: `scoring.mjs` (the scoring policy), `lib.mjs` (embedder, int8 tables, scoring glue, fixture loading), `local-cluster.mjs` (average-linkage
 dendrogram), `local-classifier.mjs` (logistic regression), `local-upkeep.mjs` (plan upkeep from gold groups and the attach step),
-`local-timing.mjs` (cold and warm timing of the label pipeline; historical), `ref-embed.py` (reference vectors), `provider-claude.mjs` (the Claude
+`local-timing.mjs` (cold and warm timing of the label pipeline; a record), `ref-embed.py` (reference vectors), `provider-claude.mjs` (the Claude
 request), `provider-summary.mjs` (the provider table), `phase1-lib.mjs` (the plan request and unit format shared by the Phase 1 scripts), `run-upkeep-plans.mjs` and `upkeep-unseen.mjs` (Phase 2 upkeep).
+
+## What must stay
+
+`node --test` needs these, so a change to them is a change to the product's tests:
+
+| Part of `eval/` | Who uses it |
+| --- | --- |
+| `lib.mjs`, `scoring.mjs`, `local-cluster.mjs`, `frozen.mjs`, `fixtures/` | `test/plan.test.js` and `test/local-engine.test.js`; `lib.mjs` also `test/embedder.test.js` |
+| `run-engine.mjs`, `phase1-lib.mjs` | `test/anthropic.test.js` starts the script with `--stub` |
+| `results/provider/full/` | `test/plan.test.js` replays the recorded plans |
+| `check.mjs`, `check-imports.mjs`, `run-provider.mjs` with `provider-claude.mjs` and `provider-summary.mjs`, and every script in the live list of `check-imports.mjs` | `test/eval-checks.test.js` |
+
+`models/make-embedder-fixtures.mjs`, which makes the fixtures of the embedder test, uses `lib.mjs` and `local-refcheck.mjs`.
+
+Scripts that still run read these recorded results: `results/local.json` (`local-ablation.mjs`), `results/ablation.json` (`local-embedders.mjs`), `results/rescore.json` (`upkeep-unseen.mjs`, `report-phase1.mjs --compare`), `results/provider/full/` (the estimate of `run-provider.mjs --matrix`) and `results/provider/phase1/` (`run-upkeep-plans.mjs`, `upkeep-unseen.mjs`).
+
+Recorded model answers and `data/titles.jsonl` exist only here. A new run costs money and gives other answers, so move them if you must, but do not delete them.
 
 ## Historical scripts
 
-Phase 4 removed the per-tab label pipeline from `src/` (`planGroups`, `inferLocalLabel`, the label prompts, schemas and parsers, the rule cascade). The scripts whose numbers depend on it still hold their code but stop with exit 1 and the message "this script reproduces a baseline of the label pipeline, removed in Phase 4; check out c669dcb to run it" once the names are gone. At c669dcb they run as before. The pipeline is not copied here: `legacy-labels.mjs` is the only door to it (dynamic import, one message), and `lib-legacy.mjs` holds the helpers of `lib.mjs` that need it. The recorded results below are the evidence and are not regenerated.
+Version 2.1 removed the per-tab label pipeline from `src/` (`planGroups`, `inferLocalLabel`, the label prompts, schemas and parsers, the rule cascade). The scripts whose numbers depend on it are kept as a record of how the figures were made. **They cannot run from this repository**: commit `fbee2c7` added `eval/` and removed the pipeline together, so no commit holds both. They stop with exit 1 and say so. The label, rules and Nano baselines are therefore recorded results that cannot be measured again. To read the pipeline itself, look at `src/` in `0a6aaaa`, the commit before. The commits `c669dcb` and `578d2bd`, which some recorded reports and `docs/development/grouping-fix-plan.md` name, were never published.
+
+`legacy-labels.mjs` is the only door to the pipeline (dynamic import, one message), and `lib-legacy.mjs` holds the helpers of `lib.mjs` that need it.
 
 | Script | Report it produced |
 | --- | --- |
@@ -123,4 +143,11 @@ Phase 4 removed the per-tab label pipeline from `src/` (`planGroups`, `inferLoca
 | `report-phase1.mjs` on a directory with a label run | the replay of the label rows in `results/provider/full/` (`--compare results/rescore.json`); on plan recordings it needs no pipeline |
 | `nano/` (`stub-check.mjs`, the page) | `results/nano/summary.md` |
 
-Live without the pipeline: `check.mjs`, `product-local.mjs`, `run-upkeep-plans.mjs`, `upkeep-unseen.mjs`, `run-engine.mjs`, `run-provider.mjs --matrix` and `--mode plan`, `report-phase1.mjs` on plan recordings, `local-ablation.mjs`, `local-embedders.mjs`, `local-refcheck.mjs`, `local-upkeep.mjs`, `local-cluster.mjs`, `phase1-lib.mjs`, `scoring.mjs`, `lib.mjs`. `frozen.mjs` keeps copies of `CATEGORY_KEYS` and `taskMin` that these used from `src/`. `node eval/check-imports.mjs` fails if a live script reaches the removed names through static imports.
+Only these scripts use the following, so they are records too:
+
+- `data/titles.jsonl`, the training titles of `run-local.mjs`. `check.mjs` still checks its form.
+- `results/dev-*.json` and `results/life-*.json`, the pilot answers that `probe-llm.mjs` scored.
+- The run files directly in `results/provider/`, from the first two windows. The full run of the same evening, in `results/provider/full/`, followed them; `run-provider.mjs --summary-only` still reads them.
+- `.claude/launch.json`, which starts a local web server for the Nano page and nothing else.
+
+`check-imports.mjs` lists the live scripts and the records. It fails if a live script imports a name that its module no longer exports, if one reaches the removed pipeline through static imports, or if a script is in neither list. `frozen.mjs` keeps copies of `CATEGORY_KEYS` and `taskMin`, which the live scripts used from `src/`.

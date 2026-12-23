@@ -5,8 +5,10 @@
 // ids are ignored). Tabs the method leaves out, and tabs in a group named
 // "Review Later" (any case), are unassigned. At most ten groups; the Review
 // Later pool counts as one of the ten when any tab is unassigned. Over the
-// limit, the largest groups stay (ties by first appearance) and the tabs of
-// the rest become unassigned.
+// limit, the largest groups stay and the tabs of the rest become unassigned.
+// Equal sizes go by first appearance, as for a model's folders in the product;
+// groups that carry `cohesion` and `tieKey`, as the local engine's clusters do,
+// go by the higher cohesion and then the smaller key first.
 //
 // Scores: pairwise precision, recall and F1, with every tab missing from an
 // assignment counted as its own singleton. Two populations:
@@ -18,9 +20,14 @@ export const REVIEW_LATER = 'review later';
 
 export const isReviewLater = name => String(name ?? '').trim().toLowerCase() === REVIEW_LATER;
 
+const byStanding = (a, b) => b.ids.length - a.ids.length
+  || b.cohesion - a.cohesion
+  || (a.tieKey < b.tieKey ? -1 : a.tieKey > b.tieKey ? 1 : 0)
+  || a.order - b.order;
+
 /**
- * Applied result of a method's groups [{name, ids}] (ids are tab ids, in the
- * method's order). Returns {assignment: Map id -> group index, groups:
+ * Applied result of a method's groups [{name, ids, cohesion?, tieKey?}] (ids are
+ * tab ids, in the method's order). Returns {assignment: Map id -> group index, groups:
  * [{name, ids}], unassigned: [ids], dropped: number of groups cut by the cap}.
  */
 export function applyGroups(groups, tabs, limit = GROUP_LIMIT) {
@@ -34,11 +41,11 @@ export function applyGroups(groups, tabs, limit = GROUP_LIMIT) {
       placed.add(id);
       ids.push(id);
     }
-    if (!isReviewLater(group.name) && ids.length) kept.push({ name: String(group.name ?? ''), ids, order });
+    if (!isReviewLater(group.name) && ids.length) kept.push({ name: String(group.name ?? ''), ids, order, cohesion: group.cohesion ?? 0, tieKey: group.tieKey ?? '' });
   });
   const anyUnassigned = kept.reduce((sum, group) => sum + group.ids.length, 0) < tabs.length;
   const room = anyUnassigned || kept.length > limit ? limit - 1 : limit;
-  const survivors = new Set([...kept].sort((a, b) => b.ids.length - a.ids.length || a.order - b.order).slice(0, room));
+  const survivors = new Set([...kept].sort(byStanding).slice(0, room));
   const applied = kept.filter(group => survivors.has(group));
   const assignment = new Map();
   applied.forEach((group, index) => group.ids.forEach(id => assignment.set(id, index)));

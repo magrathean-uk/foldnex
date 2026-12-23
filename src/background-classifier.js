@@ -11,13 +11,17 @@
 import { isLoopbackUrl, PROVIDER_CATALOG, providerSettingKey } from './ai-engine.js';
 import { hashToken, WindowPlanStore } from './cache-engine.js';
 import { attachTabs } from './local-engine.js';
-import { buildLockedGroups, getGroupableTabs, getRunScope, loadGroupingSettings } from './grouper.js';
+import { buildLockedGroups, getGroupableTabs, getRunScope, inSplitView, loadGroupingSettings } from './grouper.js';
 import { REVIEW_GROUP_NAME } from './planner.js';
 
 export const NEW_TABS_KEY = 'foldnex_new_tabs_v1';
 const NO_GROUP = -1;
 /** How long after a refused or overtaken attach the tab gets its one more try. */
 const RETRY_MS = 1000;
+/** How long after its page has loaded a new tab may still be placed by a changed title. */
+const TITLE_SETTLE_MS = 10_000;
+/** Stands for the page of a tab taken out of a group before that page arrived. */
+const PAGE_PENDING = 'pending';
 
 export { isLoopbackUrl };
 
@@ -32,6 +36,35 @@ export function pageKey(url) {
   return hashToken(String(url || '').replace(/#.*$/, ''));
 }
 
+/** What a tab taken out of a group stays out for: its page, or the one still on its way. */
+function takenOutKey(tab) {
+  return !tab?.url || tab.pendingUrl ? PAGE_PENDING : pageKey(tab.url);
+}
+
+/** Whether Chrome restored a tab, or put it to sleep, without loading its page. */
+function isAsleep(tab) {
+  return tab?.status === 'unloaded' || Boolean(tab?.discarded);
+}
+
+/**
+ * Whether a tab has a title of its own. Chrome shows the address, usually
+ * without its scheme, as the title of a page that has none (yet).
+ */
+function hasOwnTitle(tab) {
+  const title = String(tab?.title || '').trim();
+  if (!title) return false;
+  // Parsed on both sides, so encoding, a leading www., the query and a closing slash make no difference.
+  const page = address => {
+    if (!URL.canParse(address)) return null;
+    const { host, pathname } = new URL(address);
+    return host ? `${host.replace(/^www\./, '')}${pathname.replace(/\/$/, '')}` : null;
+  };
+  const shown = title.replace(/^view-source:/i, '');
+  const written = page(/^[a-z][a-z0-9+.-]*:\/\//i.test(shown) ? shown : `https://${shown}`);
+  return ![tab.url, tab.pendingUrl].some(address => address
+    && (title === address || (written !== null && written === page(address.replace(/^view-source:/i, '')))));
+}
+
 // ---------------------------------------------------------------------------
 // Auto-group by local attach
 // ---------------------------------------------------------------------------
@@ -39,7 +72,7 @@ export function pageKey(url) {
 /*
  * With Auto-group on, a new tab that has its title joins one of its window's
  * existing tab groups on this device: a manual rule or Socials first (only
- * into the live group already holding that name), otherwise the group whose
+ * into the live group that is mostly theirs), otherwise the group whose
  * member titles it is most like (attachTabs, title words only). Nothing
  * reaching the threshold leaves it ungrouped. No group is created, no tab the
  * user placed is moved, no other window is touched, a private window is left
@@ -59,8 +92,11 @@ export async function attachNewTab(tabId, { settings = null, signal = null } = {
   if (getRunScope(resolved).groupingStrategy !== 'task') return { placed: false, reason: 'site' };
 
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab || tab.incognito || tab.pinned || !String(tab.title || '').trim()) return { placed: false, reason: 'tab' };
+  if (!tab || tab.incognito || tab.pinned || !hasOwnTitle(tab)) return { placed: false, reason: 'tab' };
   if ((tab.groupId ?? NO_GROUP) !== NO_GROUP) return { placed: false, reason: 'grouped' };
+  // Chrome keeps both halves of a split view in one group, so the tab beside
+  // this one would move as well.
+  if (inSplitView(tab)) return { placed: false, reason: 'split' };
   const windowTabs = getGroupableTabs(await chrome.tabs.query({ windowId: tab.windowId }));
   if (windowTabs.some(item => item.incognito) || !windowTabs.some(item => item.id === tab.id)) return { placed: false, reason: 'tab' };
 
@@ -69,35 +105,34 @@ export async function attachNewTab(tabId, { settings = null, signal = null } = {
   const { locked } = await buildLockedGroups(windowTabs, { incognito: false });
   const claimOf = id => locked.find(group => (group.tabIds || []).includes(id)) || null;
   const claim = claimOf(tab.id);
-  // A live group is a rule's or Socials' group by what its members are, never
-  // by its title: every member claimed by the same rule or Socials. Members
-  // claimed by different owners, or claimed and unclaimed together, are mixed
-  // evidence, and such a group is left alone.
   const membersOf = group => windowTabs.filter(item => item.groupId === group.id).map(item => item.id);
-  const ownerOf = group => {
-    const claims = new Set(membersOf(group).map(claimOf));
-    if (claims.size !== 1) return { mixed: true };
-    return { mixed: false, owner: [...claims][0] };
-  };
-  // Review Later is known by name or by the stored plan's review group.
+  const share = (group, test) => membersOf(group).filter(test).length;
+  const mostly = (group, test) => share(group, test) * 2 > membersOf(group).length;
+  // Review Later is known by its name or as the tab group the stored plan made
+  // it. Without that group, it is the one that mostly holds the plan's review
+  // tabs: a few of them sorted into another group do not make that one a queue.
   const record = await WindowPlanStore.get(tab.windowId).catch(() => null);
   const reviewIds = new Set([...(record?.groups || []), ...(record?.applied?.groups || [])]
     .filter(group => group?.kind === 'review').flatMap(group => group.tabIds || []));
-  const isReview = group => lowerName(group.title) === lowerName(REVIEW_GROUP_NAME) || membersOf(group).some(id => reviewIds.has(id));
+  const reviewIsLive = chromeGroups.some(group => group.id === record?.reviewGroupId);
+  const isReview = group => lowerName(group.title) === lowerName(REVIEW_GROUP_NAME)
+    || (reviewIsLive ? group.id === record.reviewGroupId : mostly(group, id => reviewIds.has(id)));
 
+  // A live group is a rule's, Socials' or an ordinary group by what more than
+  // half of its members are, never by its title. An even split says nothing,
+  // and such a group is left alone.
   let target = null;
   if (claim) {
-    // A rule or Socials owns the tab: the one live group holding that
-    // owner's tabs, when all its members are the owner's; otherwise nothing.
-    const holding = chromeGroups.filter(group => membersOf(group).some(id => claimOf(id) === claim));
-    const only = holding.length === 1 ? ownerOf(holding[0]) : { mixed: true };
-    target = !only.mixed && only.owner === claim ? holding[0] : null;
+    // A rule or Socials owns the tab: the one group that is mostly that
+    // owner's, unless another group holds more of the owner's tabs.
+    const owned = id => claimOf(id) === claim;
+    const most = Math.max(0, ...chromeGroups.map(group => share(group, owned)));
+    const holding = chromeGroups.filter(group => mostly(group, owned) && share(group, owned) === most);
+    target = holding.length === 1 ? holding[0] : null;
   } else {
-    const candidates = chromeGroups.filter(group => {
-      const { mixed, owner } = ownerOf(group);
-      return !mixed && owner === null && !isReview(group);
-    });
-    const groups = candidates.map(group => ({ tabIds: membersOf(group) }));
+    const free = id => claimOf(id) === null;
+    const candidates = chromeGroups.filter(group => mostly(group, free) && !isReview(group));
+    const groups = candidates.map(group => ({ tabIds: membersOf(group).filter(free) }));
     const { placed } = attachTabs(groups, [tab], new Map(windowTabs.map(item => [item.id, item])));
     if (placed.has(tab.id)) target = candidates[placed.get(tab.id)];
   }
@@ -113,7 +148,7 @@ export async function attachNewTab(tabId, { settings = null, signal = null } = {
   const current = await chrome.tabs.get(tab.id).catch(() => null);
   if (!now.autoGroupNewTabs || getRunScope(now).groupingStrategy !== 'task') return { placed: false, reason: 'off' };
   if (!current || current.windowId !== tab.windowId || current.pinned || current.incognito
-    || (current.groupId ?? NO_GROUP) !== NO_GROUP || current.status !== 'complete'
+    || (current.groupId ?? NO_GROUP) !== NO_GROUP || inSplitView(current) || current.status !== 'complete'
     || current.url !== tab.url || (current.pendingUrl || '') !== (tab.pendingUrl || '') || current.title !== tab.title) {
     return { placed: false, reason: 'moved' };
   }
@@ -124,14 +159,18 @@ export async function attachNewTab(tabId, { settings = null, signal = null } = {
 
 /**
  * Tabs opened or navigated to a new page while Auto-group was on ("fresh"),
- * the subset still waiting to be auto-grouped ("candidates"), and the page
- * key of each tab taken out of a group. Session storage keeps them across
- * service-worker restarts and drops them with the browser session.
+ * the subset still waiting to be auto-grouped ("candidates", with the window
+ * they opened in and when their page had loaded), the page key of each tab
+ * taken out of a group, the page key every open tab last showed, and the
+ * restored tabs that have not loaded yet ("asleep"). Session
+ * storage keeps them across service-worker restarts and drops them with the
+ * browser session.
  */
 export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.session } = {}) {
   let state = null;
   let loading = null;
   let saving = Promise.resolve();
+  let queued = false;
 
   function ready() {
     if (state) return Promise.resolve(state);
@@ -140,37 +179,61 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
       .catch(() => null)
       .then(stored => {
         const record = stored?.[NEW_TABS_KEY] || {};
+        const byTab = entries => new Map(Object.entries(entries || {}).map(([id, value]) => [Number(id), value]));
         state = {
+          first: !stored?.[NEW_TABS_KEY],
           fresh: new Set(Array.isArray(record.fresh) ? record.fresh : []),
-          candidates: new Set(Array.isArray(record.candidates) ? record.candidates : []),
-          outKeys: new Map(Object.entries(record.out || {}).map(([id, key]) => [Number(id), key]))
+          candidates: byTab(record.candidates),
+          outKeys: byTab(record.out),
+          pages: byTab(record.pages),
+          asleep: new Set(Array.isArray(record.asleep) ? record.asleep : [])
         };
         return state;
       });
     return loading;
   }
 
+  /** One write for all changes made before it starts. */
   function save() {
-    const record = {
-      fresh: [...state.fresh],
-      candidates: [...state.candidates],
-      out: Object.fromEntries(state.outKeys)
-    };
-    saving = saving.then(() => area()?.set({ [NEW_TABS_KEY]: record })).catch(() => {});
+    if (!queued) {
+      queued = true;
+      saving = saving.then(() => {
+        queued = false;
+        return area()?.set({
+          [NEW_TABS_KEY]: {
+            fresh: [...state.fresh],
+            candidates: Object.fromEntries(state.candidates),
+            out: Object.fromEntries(state.outKeys),
+            pages: Object.fromEntries(state.pages),
+            asleep: [...state.asleep]
+          }
+        });
+      }).catch(() => {});
+    }
     return saving;
   }
 
   return {
     ready,
-    async markNew(tabId, { grouped = false, isCurrent = () => true } = {}) {
+    async markNew(tabId, { grouped = false, windowId = null, page, isCurrent = () => true } = {}) {
       const s = await ready();
       if (!isCurrent()) return;
+      if (page !== undefined) s.pages.set(tabId, page);
       s.fresh.add(tabId);
       s.outKeys.delete(tabId);
-      if (!grouped) s.candidates.add(tabId);
+      if (!grouped) s.candidates.set(tabId, { windowId, loadedAt: null });
       else s.candidates.delete(tabId);
       await save();
     },
+    /** The page of a candidate has loaded: its title may still settle for a while. */
+    async markLoaded(tabId, loadedAt) {
+      const s = await ready();
+      const candidate = s.candidates.get(tabId);
+      if (!candidate) return;
+      s.candidates.set(tabId, { ...candidate, loadedAt });
+      await save();
+    },
+    /** Placed, or no longer to be placed: not a candidate until a new page. */
     async markGrouped(tabIds) {
       const s = await ready();
       let changed = false;
@@ -188,9 +251,10 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
     },
     async forget(tabId) {
       const s = await ready();
-      const changed = [s.fresh.delete(tabId), s.candidates.delete(tabId), s.outKeys.delete(tabId)].some(Boolean);
+      const changed = [s.fresh, s.candidates, s.outKeys, s.pages, s.asleep].map(kept => kept.delete(tabId)).some(Boolean);
       if (changed) await save();
     },
+    /** Forget which tabs are new or taken out. The pages stay: they are noted with Auto-group off as well. */
     async clear() {
       const s = await ready();
       s.fresh.clear();
@@ -205,6 +269,31 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
       s.candidates.clear();
       await save();
     },
+    /**
+     * Note the page a tab shows, unless `onlyFirst` and one is known. `asleep`:
+     * the tab has yet to load it. Returns the page known before; the write is
+     * not waited for.
+     */
+    async notePage(tabId, key, { onlyFirst = false, asleep = false } = {}) {
+      const s = await ready();
+      const before = s.pages.get(tabId);
+      if (before === key || (onlyFirst && before !== undefined)) return before;
+      s.pages.set(tabId, key);
+      if (asleep) s.asleep.add(tabId);
+      save();
+      return before;
+    },
+    /** A tab loads: whether it was restored asleep and this is its first load. */
+    async wake(tabId) {
+      const s = await ready();
+      const woke = s.asleep.delete(tabId);
+      if (woke) save();
+      return woke;
+    },
+    /** Whether this browser session had no record yet when it was read. */
+    async isFirstRun() {
+      return (await ready()).first;
+    },
     async outKey(tabId) {
       return (await ready()).outKeys.get(tabId);
     },
@@ -212,7 +301,10 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
       return [...(await ready()).fresh];
     },
     async candidateIds() {
-      return [...(await ready()).candidates];
+      return [...(await ready()).candidates.keys()];
+    },
+    async candidate(tabId) {
+      return (await ready()).candidates.get(tabId);
     },
     flushed() {
       return saving;
@@ -229,10 +321,14 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
 export function createBackgroundClassifier({
   tracker = createNewTabTracker(),
   attach = attachNewTab,
-  retryMs = RETRY_MS
+  retryMs = RETRY_MS,
+  now = () => Date.now()
 } = {}) {
-  const lastPageKey = new Map();
   let holds = 0;
+  // Time spent paused does not count against a candidate's settling title.
+  let pausedSince = 0;
+  let pausedTotal = 0;
+  const pausedBeforeLoad = new Map();
   // Bumped by every pause: a tab event admitted before it never starts an attach.
   let pauses = 0;
   let configuration = 0;
@@ -246,18 +342,36 @@ export function createBackgroundClassifier({
   let retryTimer = null;
 
   const paused = () => holds > 0;
+  const pausedMs = () => pausedTotal + (paused() ? now() - pausedSince : 0);
+
+  /** A tab moved to another window was put there by the person. */
+  const changedWindow = (candidate, tab) => candidate.windowId !== null && tab?.windowId !== candidate.windowId;
+
+  // Tabs already open when a browser session, or the extension, starts: with
+  // their pages noted, the first load of a restored tab is not a new page and
+  // the next page of any other one is.
+  async function noteOpenTabs() {
+    if (!await tracker.isFirstRun()) return;
+    for (const tab of await globalThis.chrome?.tabs?.query?.({}) || []) {
+      const address = tab.pendingUrl || tab.url;
+      if (!tab.incognito && address) await tracker.notePage(tab.id, pageKey(address), { onlyFirst: true, asleep: isAsleep(tab) });
+    }
+  }
+  noteOpenTabs().catch(() => {});
 
   function cancelAttaches(reason, tabId = null) {
     for (const [id, work] of attaches) if (tabId === null || id === tabId) work.controller.abort(new Error(reason));
   }
 
   function pause() {
+    if (!paused()) pausedSince = now();
     holds++;
     pauses++;
     cancelAttaches('Paused for cleanup');
   }
 
   function resume() {
+    if (holds === 1) pausedTotal = pausedMs();
     holds = Math.max(0, holds - 1);
     if (holds === 0) retryMissed().catch(() => {});
   }
@@ -279,14 +393,14 @@ export function createBackgroundClassifier({
     for (const tabId of ids) {
       const tab = await chrome.tabs.get(tabId).catch(() => null);
       // Read last: an Ungroup during the wait above takes its tabs out.
-      const candidate = (await tracker.candidateIds()).includes(tabId);
+      const candidate = await tracker.candidate(tabId);
       if (version !== configuration) return;
       if (paused() || attaches.has(tabId)) {
         // The end of the pause or of the running attach brings the retry.
         missed.add(tabId);
         continue;
       }
-      if (candidate && tab?.status === 'complete' && String(tab.title || '').trim()
+      if (candidate && !changedWindow(candidate, tab) && tab?.status === 'complete' && hasOwnTitle(tab)
         && (tab.groupId ?? NO_GROUP) === NO_GROUP) startAttach(tabId, { again: true });
     }
   }
@@ -341,10 +455,18 @@ export function createBackgroundClassifier({
       const version = configuration;
       await admissionsReady;
       if (version !== configuration) return;
-      lastPageKey.set(tab.id, pageKey(tab.pendingUrl || tab.url));
       // A tab Chrome restores without loading is not new.
-      if (autoGroup && tab.status !== 'unloaded' && !tab.discarded) {
-        await tracker.markNew(tab.id, { grouped: (tab.groupId ?? NO_GROUP) !== NO_GROUP, isCurrent: () => version === configuration });
+      const address = tab.pendingUrl || tab.url;
+      if (autoGroup && !isAsleep(tab)) {
+        await tracker.markNew(tab.id, {
+          grouped: (tab.groupId ?? NO_GROUP) !== NO_GROUP,
+          windowId: tab.windowId ?? null,
+          page: pageKey(address),
+          isCurrent: () => version === configuration
+        });
+      } else if (address) {
+        // Without an address yet, the first one it reports is noted, not new.
+        await tracker.notePage(tab.id, pageKey(address), { asleep: isAsleep(tab) });
       }
     },
     async noteTabUpdated(tabId, changeInfo = {}, tab = {}, { autoGroup = false } = {}) {
@@ -359,31 +481,62 @@ export function createBackgroundClassifier({
         cancelAttaches('Tab changed', tabId);
       }
       if (Number.isInteger(changeInfo.groupId)) {
-        if (changeInfo.groupId === NO_GROUP) await tracker.markTakenOut([[tabId, pageKey(tab?.url)]]);
+        if (changeInfo.groupId === NO_GROUP) await tracker.markTakenOut([[tabId, takenOutKey(tab)]]);
         else await tracker.markGrouped([tabId]);
       }
 
+      let out = await tracker.outKey(tabId);
+      const shown = changeInfo.url || (changeInfo.status === 'complete' ? tab?.url : '');
+      if (out === PAGE_PENDING && shown && !tab?.pendingUrl) {
+        // The page that was on its way when the tab was taken out, wherever a
+        // redirect led it, or the old one if the navigation came to nothing.
+        out = pageKey(shown);
+        await tracker.markTakenOut([[tabId, out]]);
+      }
+
+      // The first load of a restored tab can end at another address (a redirect).
+      const woke = (typeof changeInfo.url === 'string' || changeInfo.status === 'complete') && await tracker.wake(tabId);
       if (typeof changeInfo.url === 'string') {
         const key = pageKey(changeInfo.url);
-        const known = (await tracker.outKey(tabId)) ?? lastPageKey.get(tabId);
+        const page = await tracker.notePage(tabId, key);
         if (version !== configuration) return;
-        lastPageKey.set(tabId, key);
+        // Chrome reports the address of a restored tab when it first loads. The
+        // page it already had is a reload, and a tab never seen before is old:
+        // new ones are noted as they open.
+        const known = out !== undefined || page !== undefined;
+        const reload = woke || key === out || key === page || out === PAGE_PENDING;
         // A same-document change (fragment, history API, a map rewriting its
         // address as it pans) is never a new page.
         const sameDocument = tab?.status === 'complete' && changeInfo.status !== 'loading';
-        if (known !== key && !sameDocument && autoGroup) {
-          await tracker.markNew(tabId, { grouped: (tab?.groupId ?? NO_GROUP) !== NO_GROUP, isCurrent: () => version === configuration });
+        if (known && !reload && !sameDocument && autoGroup) {
+          await tracker.markNew(tabId, {
+            grouped: (tab?.groupId ?? NO_GROUP) !== NO_GROUP, windowId: tab?.windowId ?? null, isCurrent: () => version === configuration
+          });
         }
       }
 
       if (version !== configuration) return;
+      if (!autoGroup || tab?.status !== 'complete' || !(changeInfo.status === 'complete' || changeInfo.title)
+        || (tab.groupId ?? NO_GROUP) !== NO_GROUP) return;
+      const candidate = await tracker.candidate(tabId);
+      if (!candidate || version !== configuration) return;
+      // A tab left ungrouped stays where it is once its title has settled: a
+      // later one (the next video, an unread count) must not move it.
+      const settled = candidate.loadedAt !== null
+        && now() - candidate.loadedAt - (pausedMs() - (pausedBeforeLoad.get(tabId) ?? 0)) > TITLE_SETTLE_MS;
+      if (settled || changedWindow(candidate, tab)) {
+        await tracker.markGrouped([tabId]);
+        return;
+      }
+      if (candidate.loadedAt === null) {
+        pausedBeforeLoad.set(tabId, pausedMs());
+        await tracker.markLoaded(tabId, now());
+        if (version !== configuration) return;
+      }
       // Auto-group: a new tab with its title joins an existing group on this
       // device, on every engine and with no request. Not during a cleanup,
       // which may leave the tab out: it is tried once the last pause ends.
-      const titled = String(tab?.title || changeInfo.title || '').trim();
-      if (autoGroup && titled && tab?.status === 'complete' && (changeInfo.status === 'complete' || changeInfo.title)
-        && (tab?.groupId ?? NO_GROUP) === NO_GROUP && (await tracker.candidateIds()).includes(tabId)) {
-        if (version !== configuration) return;
+      if (hasOwnTitle({ ...tab, title: tab.title || changeInfo.title })) {
         if (paused() || admitted !== pauses || attaches.has(tabId)) {
           missed.add(tabId);
           // The end of the pause or of the running attach brings the retry; a
@@ -395,7 +548,7 @@ export function createBackgroundClassifier({
       }
     },
     async noteTabRemoved(tabId) {
-      lastPageKey.delete(tabId);
+      pausedBeforeLoad.delete(tabId);
       missed.delete(tabId);
       await tracker.forget(tabId);
     },
@@ -403,7 +556,7 @@ export function createBackgroundClassifier({
     async noteWindowUngrouped(windowId) {
       if (!Number.isInteger(windowId)) return;
       const tabs = await chrome.tabs.query({ windowId });
-      await tracker.markTakenOut(tabs.filter(tab => !tab.incognito).map(tab => [tab.id, pageKey(tab.url)]));
+      await tracker.markTakenOut(tabs.filter(tab => !tab.incognito).map(tab => [tab.id, takenOutKey(tab)]));
     },
     /** Turning Auto-group off forgets which tabs were new. */
     async setAutoGroup(enabled) {

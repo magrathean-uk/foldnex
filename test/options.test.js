@@ -12,8 +12,12 @@ import { ExactResultCache, LearningCache as RealLearningCache } from '../src/cac
 import { describeCommand } from '../src/shortcuts.js';
 
 const OPTIONS_HTML = await readFile(new URL('../options/options.html', import.meta.url), 'utf8');
-const OPTIONS_SCRIPT = (await readFile(new URL('../options/options.js', import.meta.url), 'utf8'))
-  .replace(/^import[\s\S]*?from ['"][^'"]+['"];\s*/gm, '');
+const OPTIONS_SOURCE = await readFile(new URL('../options/options.js', import.meta.url), 'utf8');
+const OPTIONS_SCRIPT = OPTIONS_SOURCE.replace(/^import[\s\S]*?from ['"][^'"]+['"];\s*/gm, '');
+// The script gets only the names it imports, so a call without its import fails here as it does in Chrome.
+const IMPORTED = new Set([...OPTIONS_SOURCE.matchAll(/^import\s*\{([^}]*)\}\s*from/gm)]
+  .flatMap(([, names]) => names.split(',').map(name => name.trim().split(/\s+as\s+/).at(-1))));
+const imported = module => Object.fromEntries(Object.entries(module).filter(([name]) => IMPORTED.has(name)));
 const MANIFEST_COMMANDS = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8')).commands;
 const PROVIDER_NAME_XAI = ai.PROVIDER_CATALOG.xai.name;
 const PROVIDER_USAGE_KEY = 'foldnex_provider_usage_v1';
@@ -85,6 +89,8 @@ class FakeElement {
     const handlers = [];
     for (let node = this; node; node = node._up) handlers.push(...(node.listeners[type] || []));
     await Promise.all(handlers.map(listener => listener({ target: this, preventDefault() {} })));
+    // As in a browser, a click on a submit button submits its form.
+    if (type === 'click' && this.tagName === 'BUTTON' && this.getAttribute('type') === 'submit') await this.closest('form').fire('submit');
     await flush();
   }
   focus() { this.focused = true; }
@@ -123,9 +129,9 @@ async function openOptions({
   sync = { provider: 'openai' }, run = null, usage = {},
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
-  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null,
+  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null, localGetHook = null,
   realRules = null, confirmAnswer = true, confirmPrompts = [], commands = undefined,
-  bootFails = false
+  bootFails = false, privateAccess = undefined
 } = {}) {
   scrollLog.length = 0;
   const root = parseOptions();
@@ -137,6 +143,7 @@ async function openOptions({
   const location = { hash: initialHash, pathname: '/options/options.html', search: '' };
   const requests = [];
   const catalogRequests = [];
+  const openedTabs = [];
   let settingsReads = 0;
   const warnings = [];
   let summary = usage;
@@ -147,6 +154,7 @@ async function openOptions({
   const makeArea = (store, areaName) => ({
     async get(keys) {
       if (areaName === 'sync') await syncGetHook?.(keys);
+      else await localGetHook?.([].concat(keys));
       return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter(key => key in store).map(key => [key, store[key]]));
     },
     async set(values) { if (areaName === 'sync') await syncSetHook?.(values); Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
@@ -154,11 +162,11 @@ async function openOptions({
   });
   const syncArea = makeArea(sync, 'sync');
   const context = vm.createContext({
-    ...ai,
+    ...imported(ai),
     hasOpenaiProfile,
     describeCommand,
     describeQualityCode, normaliseQuality,
-    ...behaviour,
+    ...imported(behaviour),
     URL, Blob,
     isLocalOllama,
     // The page's own chrome lives in this context, not in the test's realm.
@@ -190,12 +198,14 @@ async function openOptions({
       if (catalogError) throw new Error(catalogError);
       return models;
     },
-    LearningCache: realRules ? RealLearningCache : Object.create(RealLearningCache, { getRules: { value: async () => rules } }),
+    LearningCache: realRules ? RealLearningCache : Object.create(RealLearningCache, { getStoredRules: { value: async () => rules } }),
     ExactResultCache: realRules ? ExactResultCache : { clear: async () => {} },
     chrome: {
       storage: { sync: syncArea, local: makeArea(local, 'local'), onChanged: { addListener: listener => storageListeners.push(listener) } },
       runtime: { getManifest: () => ({ version: '0.0.0', commands: MANIFEST_COMMANDS }) },
       ...(commands === undefined ? {} : { commands: { async getAll() { if (commands instanceof Error) throw commands; return commands; } } }),
+      tabs: { async create(details) { openedTabs.push(details.url); } },
+      ...(privateAccess === undefined ? {} : { extension: { isAllowedIncognitoAccess: async () => privateAccess } }),
       ...(permissions ? { permissions } : {})
     },
     document: {
@@ -229,7 +239,7 @@ async function openOptions({
   if (bootFails) assert.equal(warnings.length, 1, 'the failed first read is logged');
   else assert.deepEqual(warnings, [], 'settings initialization should succeed');
   return {
-    root, sync, local, requests, scrollLog, catalogRequests,
+    root, sync, local, requests, scrollLog, catalogRequests, openedTabs,
     byId: id => context.document.getElementById(id),
     async navigateHash(hash) {
       if (location.hash === hash) return;
@@ -240,6 +250,7 @@ async function openOptions({
     },
     async externalRules(rules) { local[RULES_KEY] = rules; await emitStorage(RULES_KEY, rules, 'local'); },
     async updateSync(values) { await syncArea.set(values); },
+    async updateLocal(values) { await context.chrome.storage.local.set(values); },
     async updateRun(value) { local.foldnex_last_run = value; await emitStorage('foldnex_last_run', value, 'local'); },
     async updateUsage(value) { summary = value; await emitStorage(PROVIDER_USAGE_KEY, value, 'local'); },
     async selectProvider(provider) {
@@ -264,78 +275,57 @@ test('the OpenAI connection test honours the current Priority switch, including 
   assert.equal(options.requests[1].settings.openaiPriority, true);
 });
 
-test('cached labels with a paid refinement request report cloud usage and reasoning', async () => {
-  const run = {
-    provider: 'openai', source: 'label-cache', strategy: 'task', model: 'gpt-6',
-    modelCalls: { label: 0, naming: 0, consolidation: 1 },
-    promptTokens: 120, completionTokens: 25, reasoningTokens: 15, reasoningEffort: 'low'
-  };
-  const options = await openOptions({ run });
-  assert.match(options.byId('diagSource').textContent, /label cache · 1 cloud request/);
-  assert.match(options.byId('diagTokens').textContent, /120 in · 25 out/);
-  assert.equal(options.byId('diagReasoning').textContent, 'Low');
-  assert.equal(options.byId('diagReasoningTokens').textContent, '15');
-  await options.updateRun({ ...run, promptTokens: 0, completionTokens: 0, reasoningTokens: null });
-  assert.equal(options.byId('diagTokens').textContent, 'Provider usage not reported');
-  assert.equal(options.byId('diagReasoningTokens').textContent, 'Not reported');
-  await options.updateRun({ provider: 'openai', source: 'label-cache', strategy: 'task', modelCalls: { label: 0, naming: 0, consolidation: 0 } });
-  assert.equal(options.byId('diagReasoning').textContent, 'Not used · cached result');
-  assert.equal(options.byId('diagReasoningTokens').textContent, 'Not used');
+test('records of removed engines and pipelines are not explained, and only their own numbers show', async () => {
+  const older = { provider: 'gemini_nano', source: 'nano', strategy: 'task', tabsGrouped: 23, groupsCreated: 8, modelCalls: { label: 1, naming: 0, consolidation: 0 } };
+  const options = await openOptions({ run: older });
+  const read = () => ['diagSource', 'diagTokens', 'diagReasoning', 'diagReasoningTokens'].map(id => options.byId(id).textContent);
+  assert.equal(options.byId('diagEngine').textContent, 'An engine Foldnex no longer offers');
+  assert.equal(options.byId('diagOutcome').textContent, '23 tabs in 8 groups');
+  assert.deepEqual(read(), ['Older record: details not shown', 'Not recorded', 'Not recorded', 'Not recorded']);
+  await options.updateRun({ ...older, provider: 'openai', source: 'cloud', model: 'gpt-6', promptTokens: 1200, completionTokens: 25, reasoningTokens: 15, reasoningEffort: 'low' });
+  assert.equal(options.byId('diagEngine').textContent, 'OpenAI · gpt-6');
+  assert.deepEqual(read(), ['Older record: details not shown', '1,200 in · 25 out · 0 cached', 'Low', '15']);
 });
 
-test('minor 2: diagnostics count plan requests and show a plan run as a model run', async () => {
+test('minor 2: diagnostics show a plan run as a model run', async () => {
   const run = {
     provider: 'openai', source: 'cloud-plan', strategy: 'task', model: 'gpt-6-luna',
-    modelCalls: { label: 0, naming: 0, consolidation: 0, plan: 1 },
-    promptTokens: 900, completionTokens: 140, reasoningTokens: 0, reasoningEffort: 'none'
+    modelCalls: { plan: 1 },
+    promptTokens: 9000, completionTokens: 140, reasoningTokens: 0, reasoningEffort: 'none', latencyMs: 2340
   };
   const options = await openOptions({ run });
-  assert.match(options.byId('diagSource').textContent, /cloud plan · 1 cloud plan/);
-  assert.match(options.byId('diagTokens').textContent, /900 in · 140 out/);
+  assert.equal(options.byId('diagSource').textContent, 'New plan from the engine');
+  assert.equal(options.byId('diagTokens').textContent, '9,000 in · 140 out · 0 cached');
+  assert.equal(options.byId('diagLatency').textContent, '2.3 s');
   assert.equal(options.byId('diagReasoning').textContent, 'None');
   // A late plan: the request went out, its usage arrives with the answer.
   await options.updateRun({ ...run, source: 'plan-pending', promptTokens: 0, completionTokens: 0, reasoningTokens: null });
-  assert.match(options.byId('diagSource').textContent, /plan pending · 1 cloud plan/);
-  assert.doesNotMatch(options.byId('diagTokens').textContent, /Local or cache result/);
+  assert.match(options.byId('diagSource').textContent, /engine’s plan is late/);
+  assert.match(options.byId('diagTokens').textContent, /^Not reported yet/);
+  // It ended without a plan: the record says so, with the reason.
+  await options.updateRun({ ...run, source: 'plan-failed', promptTokens: 0, completionTokens: 0, reasoningTokens: null, fallbackCode: 'quota' });
+  assert.equal(options.byId('diagSource').textContent, 'Local grouping, because the late plan failed');
+  assert.equal(options.byId('diagTokens').textContent, 'Not reported by the provider');
+  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider quota or rate limit was reached');
+  await options.updateRun({ ...run, source: 'plan-failed', fallbackCode: null });
+  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The reason was not recorded');
 });
 
-test('task diagnostics describe the preferred group target without treating it as a hard ceiling', async () => {
-  const options = await openOptions({ run: {
-    provider: 'openai', strategy: 'task', source: 'cloud', tabsGrouped: 23,
-    groupsCreated: 8, groupCeiling: 6, modelCalls: { label: 1, naming: 0, consolidation: 0 }
-  } });
-  assert.equal(options.byId('diagOutcome').textContent, '23 tabs · 8 groups · 0 duplicates · preferred target 6');
-  assert.doesNotMatch(options.byId('diagOutcome').textContent, /ceiling/);
-});
-
-test('shared cloud results record zero new requests while legacy unknown counts remain unknown', async () => {
-  const run = {
-    provider: 'openai', strategy: 'task', source: 'cloud',
-    modelCalls: { label: 0, naming: 0, consolidation: 0 },
-    promptTokens: null, completionTokens: null, reasoningTokens: null, reasoningEffort: 'low'
-  };
+test('a cleanup that Chrome applied in part or refused does not read as a normal result', async () => {
+  const run = { provider: 'offline', strategy: 'task', source: 'offline', outcome: 'complete', tabsGrouped: 1200, groupsCreated: 5, groupsAttempted: 5, duplicateTabsClosed: 1, groupLimit: 30 };
   const options = await openOptions({ run });
-  assert.equal(options.byId('diagSource').textContent, 'cloud · shared result · 0 new requests');
-  assert.doesNotMatch(options.byId('diagSource').textContent, /cloud request/);
-  assert.equal(options.byId('diagTokens').textContent, 'No new request tokens · shared result');
-  assert.equal(options.byId('diagReasoning').textContent, 'Low · shared result');
-  assert.equal(options.byId('diagReasoningTokens').textContent, 'No new request tokens');
-  await options.updateRun({ ...run, reasoningEffort: null });
-  assert.equal(options.byId('diagReasoning').textContent, 'Shared result · no new request');
-
-  for (const modelCalls of [undefined, { label: 0 }]) {
-    await options.updateRun({ ...run, modelCalls });
-    assert.equal(options.byId('diagSource').textContent, 'cloud · request count not recorded');
-    assert.equal(options.byId('diagTokens').textContent, 'Provider usage not reported');
-    assert.equal(options.byId('diagReasoning').textContent, 'Low');
-    assert.equal(options.byId('diagReasoningTokens').textContent, 'Not reported');
-  }
-  await options.updateRun({ ...run, modelCalls: { label: 1, naming: 0, consolidation: 0 },
-    promptTokens: 120, completionTokens: 25, reasoningTokens: 15 });
-  assert.equal(options.byId('diagSource').textContent, 'cloud · 1 cloud request');
-  assert.equal(options.byId('diagTokens').textContent, '120 in · 25 out · 0 cached');
-  assert.equal(options.byId('diagReasoning').textContent, 'Low');
-  assert.equal(options.byId('diagReasoningTokens').textContent, '15');
+  const outcome = async values => { await options.updateRun({ ...run, ...values }); return options.byId('diagOutcome').textContent; };
+  assert.equal(options.byId('diagOutcome').textContent, '1,200 tabs in 5 groups · 1 duplicate closed');
+  assert.equal(await outcome({ outcome: 'partial', tabsGrouped: 12, groupsCreated: 2, duplicateTabsClosed: 0 }), 'Chrome applied 2 of 5 groups · 12 tabs in 2 groups');
+  assert.equal(await outcome({ outcome: 'partial', tabsGrouped: 12 }), 'Chrome applied only part of the changes · 12 tabs in 5 groups · 1 duplicate closed',
+    'every group is there, but a name or an ungrouping was refused');
+  assert.equal(await outcome({ outcome: 'failed', tabsGrouped: 0, groupsCreated: 0 }), 'Chrome applied none of 5 groups · 1 duplicate closed');
+  assert.equal(await outcome({ source: 'plan-offer', outcome: 'failed', tabsGrouped: 0, groupsCreated: 0, duplicateTabsClosed: 0 }), 'Chrome applied none of 5 groups');
+  assert.equal(options.byId('diagSource').textContent, 'A late plan that you chose to apply');
+  assert.equal(await outcome({ source: 'kept-changes', outcome: 'unchanged', groupsCreated: 0, tabsUnplaced: 2, duplicateTabsClosed: 0 }), 'No changes to the groups · 2 tabs left ungrouped');
+  assert.equal(await outcome({ source: 'duplicates-only', groupsCreated: 0, tabsGrouped: 0, duplicateTabsClosed: 3 }), '3 duplicates closed');
+  assert.equal(options.byId('diagEngine').textContent, 'Not used');
+  assert.equal(options.byId('diagSource').textContent, 'Closed duplicates only');
 });
 
 test('provider usage updates after late replies independently of Last cleanup and clears separately', async () => {
@@ -421,7 +411,7 @@ test('Settings offers no Gemini Nano engine, describes Offline smart mode plainl
 test('model catalog and connection test errors never render echoed API credentials', async () => {
   const secret = 'synthetic-provider-echoed-key';
   const error = `HTTP 401: Incorrect API key provided: ${secret}`;
-  const openai = await openOptions({ catalogError: error, connectionError: error });
+  const openai = await openOptions({ catalogError: error, connectionError: error, storedLocal: { openaiApiKey: 'synthetic-key' } });
   assert.equal(openai.byId('compatibleModelsStatus').textContent, 'API key missing or rejected. Check the key.');
   assert.doesNotMatch(openai.byId('compatibleModelsStatus').textContent, /synthetic-provider-echoed-key/);
   openai.byId('compatibleApiKey').value = secret;
@@ -429,14 +419,14 @@ test('model catalog and connection test errors never render echoed API credentia
   assert.equal(openai.byId('toast').textContent, 'API key missing or rejected. Check the key.');
   assert.doesNotMatch(openai.byId('toast').textContent, /synthetic-provider-echoed-key/);
 
-  const gemini = await openOptions({ sync: { provider: 'gemini_api' }, catalogError: `Provider body: ${secret}` });
+  const gemini = await openOptions({ sync: { provider: 'gemini_api' }, catalogError: `Provider body: ${secret}`, storedLocal: { geminiApiKey: 'synthetic-key' } });
   assert.equal(gemini.byId('geminiModelsStatus').textContent, 'Model catalogue request failed. Check the model and provider status.');
   assert.doesNotMatch(gemini.byId('geminiModelsStatus').textContent, /synthetic-provider-echoed-key/);
 });
 
 test('full catalog selects show every model independently of the configured text and keep custom models', async () => {
   const models = ['gpt-6-luna', 'gpt-6.1-sol', 'gpt-6-astra', 'another-account-model'];
-  const options = await openOptions({ sync: { provider: 'openai', openaiModel: 'gpt-6-luna' }, models });
+  const options = await openOptions({ sync: { provider: 'openai', openaiModel: 'gpt-6-luna' }, models, storedLocal: { openaiApiKey: 'synthetic-key' } });
   const picker = options.byId('compatibleModelOptions');
   assert.equal(picker.tagName, 'SELECT');
   assert.deepEqual(picker.children.map(option => option.value), ['', ...models]);
@@ -458,7 +448,7 @@ test('full catalog selects show every model independently of the configured text
   assert.equal(options.byId('compatibleModel').value, 'private-deployment-model');
   assert.equal(picker.value, '');
 
-  const gemini = await openOptions({ sync: { provider: 'gemini_api', geminiModel: 'custom-gemini-deployment' }, models: ['gemini-flash-a', 'gemini-pro-b'] });
+  const gemini = await openOptions({ sync: { provider: 'gemini_api', geminiModel: 'custom-gemini-deployment' }, models: ['gemini-flash-a', 'gemini-pro-b'], storedLocal: { geminiApiKey: 'synthetic-key' } });
   assert.equal(gemini.byId('geminiModelOptions').tagName, 'SELECT');
   assert.deepEqual(gemini.byId('geminiModelOptions').children.map(option => option.value), ['', 'gemini-flash-a', 'gemini-pro-b']);
   assert.equal(gemini.byId('geminiModel').value, 'custom-gemini-deployment');
@@ -469,7 +459,7 @@ test('full catalog selects show every model independently of the configured text
   }
 });
 
-test('committed credential and endpoint edits fetch fresh catalogs without trusting old account caches', async () => {
+test('committed credential edits fetch fresh catalogs without trusting old account caches', async () => {
   const options = await openOptions({
     storedLocal: { openaiApiKey: 'synthetic-old-account', openaiModelCatalog: { models: ['stale-account-model'], fetchedAt: Date.now() } },
     catalogResponse: async request => request.apiKey === 'synthetic-new-account' ? ['new-account-model'] : ['fresh-old-account-model']
@@ -483,19 +473,14 @@ test('committed credential and endpoint edits fetch fresh catalogs without trust
   await options.byId('compatibleApiKey').fire('change');
   assert.equal(options.catalogRequests.length, 2);
   assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['', 'new-account-model']);
-  options.byId('compatibleBaseUrl').value = 'https://another-gateway.example/v1';
-  await options.byId('compatibleBaseUrl').fire('input');
-  assert.equal(options.catalogRequests.length, 2);
-  await options.byId('compatibleBaseUrl').fire('change');
-  assert.equal(options.catalogRequests.length, 3);
-  assert.equal(options.catalogRequests[2].baseUrl, 'https://api.openai.com/v1', 'a fixed provider keeps its own endpoint');
+  assert.deepEqual(options.catalogRequests.map(request => request.baseUrl), Array(2).fill('https://api.openai.com/v1'), 'a fixed provider keeps its own endpoint');
   assert.equal(options.local.openaiApiKey, 'synthetic-old-account', 'fetching does not save a draft key');
   assert.deepEqual(options.local.openaiModelCatalog.models, ['stale-account-model'], 'catalog results are page-only');
   assert.equal(options.byId('compatibleModel').value, 'gpt-6-luna', 'refreshing does not select another model');
 });
 
 test('successful connection tests refresh catalogs and distinguish a catalog failure from grouping success', async () => {
-  const options = await openOptions({ catalogResponse: async (_request, number) => {
+  const options = await openOptions({ storedLocal: { openaiApiKey: 'synthetic-stored-key' }, catalogResponse: async (_request, number) => {
     if (number === 2) throw new Error('HTTP 503: synthetic-private-provider-body');
     return number === 1 ? ['initial-model'] : ['refreshed-model', 'another-model'];
   } });
@@ -511,7 +496,7 @@ test('successful connection tests refresh catalogs and distinguish a catalog fai
   assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['', 'refreshed-model', 'another-model']);
   assert.equal(options.byId('compatibleModel').value, 'gpt-6-luna');
 
-  const gemini = await openOptions({ sync: { provider: 'gemini_api' } });
+  const gemini = await openOptions({ sync: { provider: 'gemini_api' }, storedLocal: { geminiApiKey: 'synthetic-stored-key' } });
   gemini.byId('geminiApiKey').value = 'synthetic-gemini-key';
   await gemini.byId('geminiApiKey').fire('change');
   assert.equal(gemini.catalogRequests.length, 2);
@@ -535,14 +520,14 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-test('late catalogs cannot populate a changed account, endpoint, or provider', async () => {
-  for (const change of ['key', 'endpoint', 'provider']) {
+test('late catalogs cannot populate a changed account or provider', async () => {
+  for (const change of ['key', 'provider']) {
     const old = deferred();
-    const options = await openOptions({ catalogResponse: async (_request, number) => number === 1 ? old.promise : ['current-scope-model'] });
+    const options = await openOptions({ storedLocal: { openaiApiKey: 'synthetic-key', xaiApiKey: 'synthetic-xai-key' }, catalogResponse: async (_request, number) => number === 1 ? old.promise : ['current-scope-model'] });
     if (change === 'provider') await options.selectProvider('xai');
     else {
-      const field = options.byId(change === 'key' ? 'compatibleApiKey' : 'compatibleBaseUrl');
-      field.value = change === 'key' ? 'synthetic-new-key' : 'https://changed-endpoint.example/v1';
+      const field = options.byId('compatibleApiKey');
+      field.value = 'synthetic-new-key';
       await field.fire('input');
       await field.fire('change');
     }
@@ -602,7 +587,8 @@ test('Test and Save results name the tested model and go when the settings they 
     edit(options.byId(id));
     await options.byId(id).fire(event);
     assert.equal(options.byId('compatibleTestStatus').textContent, '', id);
-    assert.equal(options.byId('compatibleSaveStatus').textContent, '', id);
+    // The Priority switch is stored at once; the other fields wait for Save.
+    assert.equal(options.byId('compatibleSaveStatus').textContent, id === 'prefOpenaiPriority' ? '' : 'Not saved.', id);
   }
 });
 
@@ -631,7 +617,7 @@ test('a key edited while Save still stores the previous one is not reported as s
 test('provider fields are unavailable during a pending saved-settings load', async () => {
   const saved = deferred();
   const options = await openOptions({ savedSettingsResponse: async (number, values) => number === 2 ? saved.promise : values });
-  for (const id of ['compatibleApiKey', 'compatibleModel', 'compatibleModelOptions', 'compatibleBaseUrl', 'compatibleReasoningEffort', 'prefOpenaiPriority',
+  for (const id of ['compatibleApiKey', 'compatibleModel', 'compatibleModelOptions', 'prefOpenaiPriority',
     'btnSaveCompatible', 'btnTestCompatible']) {
     assert.equal(options.byId(id).disabled, true, id);
   }
@@ -641,23 +627,20 @@ test('provider fields are unavailable during a pending saved-settings load', asy
   assert.equal(options.byId('compatibleModel').value, 'saved-model');
 });
 
-test('a provider switch during Save cannot pair the original API key with the new provider endpoint or effort', async () => {
+test('a provider switch during Save cannot pair the original API key with the new provider', async () => {
   const gate = deferred();
   const options = await openOptions({ saveSecretsResponse: () => gate.promise });
   options.byId('compatibleApiKey').value = 'synthetic-openai-key';
-  options.byId('compatibleBaseUrl').value = 'https://original-openai-gateway.example/v1';
-  options.byId('compatibleReasoningEffort').value = 'low';
   const saving = options.byId('btnSaveCompatible').fire('click');
   await flush();
   await options.selectProvider('xai');
   options.byId('compatibleApiKey').value = 'synthetic-xai-key';
-  options.byId('compatibleBaseUrl').value = 'https://different-xai-gateway.example/v1';
-  options.byId('compatibleReasoningEffort').value = 'high';
   gate.resolve();
   await saving;
   assert.equal(options.local.openaiApiKey, 'synthetic-openai-key');
   assert.equal(options.sync.openaiBaseUrl, undefined, 'a fixed provider endpoint is never stored');
-  assert.equal(options.sync.openaiReasoningEffort, 'low');
+  assert.equal(options.local.xaiApiKey, undefined, 'the other draft is not saved with it');
+  assert.equal(options.byId('compatibleApiKey').value, 'synthetic-xai-key');
   assert.equal(options.sync.openaiModel, 'gpt-6-luna');
   assert.equal(options.sync.provider, 'openai', 'xAI has no saved key, so it is only a draft');
   assert.equal(options.byId('providerSelectorName').textContent, PROVIDER_NAME_XAI);
@@ -699,7 +682,7 @@ test('Save ends when the settings are stored, and a form that is still loading s
 });
 
 test('a synced endpoint override for a fixed provider is never shown, used or saved again', async () => {
-  const options = await openOptions({ sync: { provider: 'openai', openaiBaseUrl: 'https://stale-override.example/v1' } });
+  const options = await openOptions({ sync: { provider: 'openai', openaiBaseUrl: 'https://stale-override.example/v1' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
   assert.equal(options.byId('compatibleBaseUrl').value, 'https://api.openai.com/v1');
   assert.equal(options.catalogRequests[0].baseUrl, 'https://api.openai.com/v1');
   options.byId('compatibleApiKey').value = 'synthetic-test-key';
@@ -883,7 +866,7 @@ test('Rules deep link selects the Rules and memory section', async () => {
   assert.equal(options.byId('nav-providers').getAttribute('aria-selected'), 'false');
 });
 
-test('clearing run history removes the latest and retained runs but leaves provider usage', async () => {
+test('clearing the last run also removes the list earlier versions kept but leaves provider usage', async () => {
   const options = await openOptions({
     run: { source: 'offline', strategy: 'task' },
     storedLocal: {
@@ -898,7 +881,7 @@ test('clearing run history removes the latest and retained runs but leaves provi
   assert.equal(options.local.foldnex_provider_usage_v1.calls, 2);
   assert.equal(options.local.foldnex_learned_rules.length, 1);
   // Cleared is not the same as never recorded, and rules and usage stay.
-  assert.equal(options.byId('diagEngine').textContent, 'History cleared');
+  assert.equal(options.byId('diagEngine').textContent, 'Cleared');
   assert.equal(options.byId('diagQuality').textContent, 'Cleared');
   assert.equal(options.byId('figBehaviourLastRun').textContent, 'Cleared');
 });
@@ -916,6 +899,9 @@ test('quality codes render as plain descriptions and older free text is never sh
   } });
   assert.equal(options.byId('diagQuality').textContent,
     'A group was too broad at 24 tabs · 12 groups exceeded the maximum · The model plan arrived too late for this click');
+
+  await options.updateRun({ provider: 'offline', strategy: 'task', source: 'offline', qualityFlags: ['table_unavailable'] });
+  assert.match(options.byId('diagQuality').textContent, /word table could not be read/);
 
   // Older records: known sentences map to a code, others are withheld.
   await options.updateRun({ provider: 'offline', strategy: 'task', source: 'offline', qualityFlags: [
@@ -1422,7 +1408,7 @@ test('a mixed import shows one persistent summary that a later toast does not re
     { pattern: 'new3.example/*', category: 'C' }
   ]));
   const summary = noticeText(options);
-  assert.match(summary, /2 rules added, 1 rule updated/);
+  assert.match(summary, /2 rules added\./);
   assert.match(summary, /2 invalid, 1 repeated in the file, 1 not processed because the limit of 300 rules is full/);
   assert.match(summary, /300 rules saved/);
   assert.equal(options.byId('rulesNotice').classList.contains('hidden'), false);
@@ -1430,6 +1416,8 @@ test('a mixed import shows one persistent summary that a later toast does not re
   await options.byId('searchRulesInput').fire('input');
   await options.byId('btnExportRules').fire('click');
   assert.equal(noticeText(options), summary);
+  assert.match(summary, /1 rule in the file differs from yours/);
+  assert.equal(options.local[RULES_KEY][1].category, 'Group 1', 'a saved rule waits for the choice');
   // The register, the summary figure and storage agree.
   assert.equal(options.local[RULES_KEY].length, 300);
   assert.equal(visibleRows(options), 300);
@@ -1447,8 +1435,10 @@ test('an import says which names it shortened and which colours it replaced, and
     { pattern: 'new1.example/*', category: long, color: 'teal' },
     { pattern: 'new2.example/*', category: long, color: 'teal' }
   ]));
-  assert.match(noticeText(options), /Changed: 2 names shortened to 40 characters, 1 unknown colour set to blue\./, 'the refused rule is not counted');
+  assert.match(noticeText(options), /Changed: 1 name shortened to 40 characters, 1 unknown colour replaced\./, 'the refused rule is not counted');
   assert.equal(options.byId('rulesNotice').dataset.type, 'warning');
+  await options.byId('btnUseFile').fire('click');
+  assert.match(noticeText(options), /2 rules taken from the file\. Changed: 1 name shortened to 40 characters\.$/);
   assert.equal(options.local[RULES_KEY][1].color, 'grey');
 });
 
@@ -1483,8 +1473,77 @@ test('importing into an over-limit store neither grows nor truncates it', async 
     { pattern: 'new.example/*', category: 'N' }, { pattern: 'site2.example/*', category: 'Swap' }
   ]));
   assert.equal(options.local[RULES_KEY].length, 305);
-  assert.match(noticeText(options), /1 rule updated.*1 not processed/);
+  assert.match(noticeText(options), /1 not processed/);
+  await options.byId('btnUseFile').fire('click');
+  assert.match(noticeText(options), /1 rule taken from the file/);
+  assert.equal(options.local[RULES_KEY].length, 305);
+  assert.equal(options.local[RULES_KEY][2].category, 'Swap');
   assert.equal(options.byId('figRulesSaved').textContent, '305');
+});
+
+test('an import names the rules it would change, and Keep mine, Use the file and Undo do what they say', async () => {
+  const before = [savedRule(0), savedRule(1, { color: 'red' }), savedRule(2), savedRule(3)];
+  const file = JSON.stringify([
+    { pattern: 'site0.example/*', category: 'Group 0' },
+    { pattern: 'site1.example/*', category: 'Older name' },
+    { pattern: 'site2.example/*', category: 'Group 2', color: 'green', confidence: 0.4 },
+    { pattern: 'SITE3.example/*', category: 'Group 3', color: 'blue', confidence: 1 },
+    { pattern: 'new.example/*', category: 'Group 1', color: 'pink' }
+  ]);
+  const shown = (options, id) => !options.byId(id).classList.contains('hidden');
+  const openImport = async () => {
+    const options = await openOptions({ realRules: structuredClone(before) });
+    await importFile(options, file);
+    return options;
+  };
+
+  const kept = await openImport();
+  assert.match(noticeText(kept), /1 rule added\. 2 rules already the same\./);
+  assert.match(noticeText(kept), /1 rule took the colour your group already has/);
+  assert.match(noticeText(kept), /2 rules in the file differ from yours/);
+  assert.deepEqual(kept.byId('rulesNoticeList').children.map(item => item.textContent), [
+    'site1.example/*: “Group 1” becomes “Older name”',
+    'site2.example/*: blue becomes green, confidence 100% becomes 40%'
+  ]);
+  assert.deepEqual(kept.local[RULES_KEY].slice(0, 4), before);
+  assert.equal(kept.local[RULES_KEY][4].color, 'red', 'a new rule does not recolour the group it joins');
+  await kept.byId('btnKeepMine').fire('click');
+  assert.equal(shown(kept, 'btnUseFile'), false);
+  assert.match(noticeText(kept), /2 rules of yours kept/);
+  await kept.byId('btnUndoRules').fire('click');
+  assert.deepEqual(kept.local[RULES_KEY], before);
+
+  const replaced = await openImport();
+  await replaced.byId('btnUseFile').fire('click');
+  assert.deepEqual(replaced.local[RULES_KEY].map(rule => [rule.category, rule.color, rule.confidence]), [
+    ['Group 0', 'blue', 1], ['Older name', 'red', 1], ['Group 2', 'green', 0.4], ['Group 3', 'blue', 1], ['Group 1', 'red', 1]
+  ], 'a colour the file leaves out stays');
+  await replaced.byId('btnUndoRules').fire('click');
+  assert.deepEqual(replaced.local[RULES_KEY], before, 'one Undo takes back the whole import');
+  assert.equal(shown(replaced, 'btnUndoRules'), false);
+
+  // A change made elsewhere is not undone with the import.
+  const changed = await openImport();
+  await changed.byId('btnKeepMine').fire('click');
+  await changed.externalRules([...changed.local[RULES_KEY], savedRule(9)]);
+  const now = structuredClone(changed.local[RULES_KEY]);
+  await changed.byId('btnUndoRules').fire('click');
+  assert.match(noticeText(changed), /^Not undone/);
+  assert.deepEqual(changed.local[RULES_KEY], now);
+});
+
+test('an import says when an added rule can never match, and when a name is reserved', async () => {
+  const options = await openOptions({ realRules: [] });
+  await importFile(options, JSON.stringify([
+    { pattern: 'mail.*.example.com/*', category: 'Mail' }, { pattern: 'example.com:8080/*', category: 'Local' },
+    { pattern: '*.example.com/*', category: 'Example' }, { pattern: 'news.example/*', category: 'Review Later' }
+  ]));
+  assert.match(noticeText(options), /3 rules added/);
+  assert.match(noticeText(options), /2 added rules can never match an address; see Status in the list/);
+  assert.match(noticeText(options), /Not imported: 1 for “Review Later”/);
+  assert.equal(options.byId('rulesNotice').dataset.type, 'warning');
+  assert.equal(options.local[RULES_KEY].length, 3, 'nothing from the file is lost');
+  assert.equal(options.byId('figRulesActive').textContent, '1');
 });
 
 test('manual add at capacity replaces an existing pattern but refuses a new one with a persistent message', async () => {
@@ -1598,14 +1657,6 @@ test('missing key and incompatible model are distinguishable from a usable confi
 
 // Issue #8: stable provider forms.
 test('switching providers starts masked, with matching sections and no stale outcomes', async () => {
-  const options = await openOptions({ sync: { provider: 'openai', openaiApiKey: 'synthetic-key', openaiOAuthToken: 'synthetic-token' } });
-  const toggle = options.byId('btnToggleCompatibleKey');
-  await toggle.fire('click');
-  assert.equal(options.byId('compatibleApiKey').type, 'text');
-  options.byId('compatibleApiKey').value = 'synthetic-key';
-  await options.byId('btnTestCompatible').fire('click');
-  assert.match(options.byId('compatibleTestStatus').textContent, /Test passed/);
-
   const gate = deferred();
   const slow = await openOptions({
     sync: { provider: 'openai' },
@@ -1613,6 +1664,12 @@ test('switching providers starts masked, with matching sections and no stale out
     savedSettingsResponse: async (number, values) => number === 3 ? gate.promise : values
   });
   await slow.byId('btnToggleCompatibleKey').fire('click');
+  assert.equal(slow.byId('compatibleApiKey').type, 'text');
+  slow.byId('compatibleApiKey').value = 'synthetic-key';
+  await slow.byId('btnSaveCompatible').fire('click');
+  await slow.byId('btnTestCompatible').fire('click');
+  assert.match(slow.byId('compatibleTestStatus').textContent, /^Test passed/);
+  assert.equal(slow.byId('compatibleSaveStatus').textContent, 'Saved.');
   await slow.selectProvider('anthropic');
   // The new provider's read is still pending: nothing of OpenAI shows as current.
   assert.equal(slow.byId('compatibleApiKey').type, 'password');
@@ -1623,6 +1680,7 @@ test('switching providers starts masked, with matching sections and no stale out
   assert.equal(slow.byId('compatibleApiKey').value, '');
   assert.equal(slow.byId('compatibleModelOptions').children.length, 1);
   assert.equal(slow.byId('compatibleTestStatus').textContent, '');
+  assert.equal(slow.byId('compatibleSaveStatus').textContent, '');
   gate.resolve({ provider: 'anthropic' });
   await flush();
 
@@ -1677,6 +1735,64 @@ test('a failed first read shows no engine as chosen, so Offline smart mode can s
   await options.selectProvider('offline');
   assert.equal(options.sync.provider, 'offline');
   assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+});
+
+test('settings that cannot be read show one message, no engine or switch as saved, and the rules all the same', async () => {
+  const options = await openOptions({
+    sync: { provider: 'openai', oneClickIconMode: true, setupChoice: 'cloud' }, storedLocal: { openaiApiKey: 'synthetic-key' },
+    realRules: savedRules(2), bootFails: true,
+    savedSettingsResponse: async (number, values) => { if (number === 1) throw new Error('read failed'); return values; }
+  });
+  assert.equal(options.byId('readFailure').classList.contains('hidden'), false);
+  assert.match(options.byId('readFailureText').textContent, /^Saved settings could not be read/);
+  for (const id of ['figEngine', 'figEngineStatus', 'figStrategy', 'figToolbar', 'figAutoGroup']) {
+    assert.equal(options.byId(id).textContent, 'Unavailable', id);
+  }
+  assert.equal(options.byId('prefOneClickMode').disabled, true);
+  assert.doesNotMatch(options.byId('toolbarStatus').textContent, /Off/);
+  const tags = options.byId('providerList').querySelectorAll('.engine-tag').map(tag => tag.textContent);
+  assert.ok(tags.every(text => text === ''), 'no engine is tagged Active');
+  assert.equal(options.byId('rulesTableBody').children.length, 2);
+
+  await options.byId('btnReadAgain').fire('click');
+  assert.equal(options.byId('readFailure').classList.contains('hidden'), true);
+  assert.equal(options.byId('figEngine').textContent, 'OpenAI');
+  assert.equal(options.byId('figEngineStatus').textContent, 'Configured');
+  assert.equal(options.byId('prefOneClickMode').disabled, false);
+  assert.equal(options.byId('figToolbar').textContent, 'On');
+});
+
+test('rules that cannot be read are not shown as an empty list, and leave the settings alone', async () => {
+  let fail = true;
+  const options = await openOptions({
+    sync: { provider: 'offline' }, realRules: savedRules(2), bootFails: true,
+    localGetHook: async keys => { if (fail && keys.includes(RULES_KEY)) throw new Error('read failed'); }
+  });
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.equal(options.byId('figRulesSaved').textContent, 'Unavailable');
+  assert.match(options.byId('readFailureText').textContent, /^Saved rules could not be read/);
+  assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), true);
+  assert.equal(options.byId('rulesTable').classList.contains('hidden'), true);
+  fail = false;
+  await options.byId('btnReadAgain').fire('click');
+  assert.equal(options.byId('figRulesSaved').textContent, '2');
+  assert.equal(options.byId('rulesTable').classList.contains('hidden'), false);
+  assert.equal(options.byId('readFailure').classList.contains('hidden'), true);
+});
+
+test('slow rules hold back nothing else, and are not called unavailable while they load', async () => {
+  const gate = deferred();
+  const options = await openOptions({
+    sync: { provider: 'offline' }, realRules: savedRules(2), usage: { calls: 3 },
+    localGetHook: async keys => { if (keys.includes(RULES_KEY)) await gate.promise; }
+  });
+  assert.equal(options.byId('figEngineStatus').textContent, 'Ready');
+  assert.equal(options.byId('figRequests').textContent, '3');
+  assert.equal(options.byId('figRulesSaved').textContent, '–');
+  assert.doesNotMatch(OPTIONS_HTML, /<(?:dd|span)[^>]*>Unavailable</);
+  gate.resolve();
+  await flush();
+  assert.equal(options.byId('figRulesSaved').textContent, '2');
 });
 
 test('a preference Chrome refuses to save returns to the stored value and says so', async () => {
@@ -1804,7 +1920,7 @@ test('choosing an engine moves focus and scrolls to its settings', async () => {
 test('refreshing the same catalogue keeps the list and selection; empty and failed answers keep a custom entry route', async () => {
   const wait = deferred();
   const options = await openOptions({
-    sync: { provider: 'openai', openaiModel: 'gpt-6' },
+    sync: { provider: 'openai', openaiModel: 'gpt-6' }, storedLocal: { openaiApiKey: 'synthetic-key' },
     catalogResponse: async (_request, number) => {
       if (number === 1) return ['gpt-6', 'gpt-6-mini'];
       if (number === 2) return wait.promise;
@@ -1839,21 +1955,24 @@ test('refreshing the same catalogue keeps the list and selection; empty and fail
 });
 
 test('a refused or failed first catalogue leaves the custom model field open', async () => {
-  const options = await openOptions({ catalogError: 'HTTP 403' });
+  const options = await openOptions({ catalogError: 'HTTP 403', storedLocal: { openaiApiKey: 'synthetic-key' } });
   assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['']);
   assert.equal(options.byId('compatibleCustomModel').classList.contains('hidden'), false);
 });
 
-test('long model IDs are shown in full beside the picker', async () => {
+test('a model ID is written out only where the list cuts it off', async () => {
   const longId = `gpt-6-${'very-long-synthetic-model-name-'.repeat(4)}2026-12-01`;
-  const options = await openOptions({ sync: { provider: 'openai', openaiModel: longId }, models: [longId, 'gpt-6'] });
+  const options = await openOptions({ sync: { provider: 'openai', openaiModel: longId }, models: [longId, 'gpt-6'], storedLocal: { openaiApiKey: 'synthetic-key' } });
   assert.equal(options.byId('compatibleModelFull').textContent, longId);
   assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), false);
   assert.equal(options.byId('compatibleModelOptions').title, longId);
   assert.equal(options.byId('compatibleModelOptions').children[1].title, longId);
-  options.byId('compatibleModel').value = 'typed-model';
+  options.byId('compatibleModelOptions').value = 'gpt-6';
+  await options.byId('compatibleModelOptions').fire('change');
+  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), true, 'a short ID fits');
+  options.byId('compatibleModel').value = `${longId}-typed`;
   await options.byId('compatibleModel').fire('input');
-  assert.equal(options.byId('compatibleModelFull').textContent, 'typed-model');
+  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), true, 'its own field shows a custom ID');
 });
 
 test('Test and Save show distinct busy and outcome states and the form explains both requests', async () => {
@@ -1861,7 +1980,10 @@ test('Test and Save show distinct busy and outcome states and the form explains 
   const save = deferred();
   const options = await openOptions({ connectionResponse: () => test.promise, saveSecretsResponse: () => save.promise });
   assert.match(options.root.descendants().map(e => e.textContent).join(' '), /Test connection sends one grouping request made of two synthetic tabs/);
-  assert.match(options.byId('compatibleApiKey').parent?.textContent ?? 'sent to this provider’s address to list models, even before you save', /even before you save/);
+  for (const panel of ['panel-gemini-details', 'panel-compatible-details']) {
+    const text = options.byId(panel).descendants().map(element => element.textContent).join(' ');
+    assert.match(text, /The key you type is sent to [^.]* to list models, even before you save\./, panel);
+  }
   options.byId('compatibleApiKey').value = 'synthetic-key';
   const testing = options.byId('btnTestCompatible').fire('click');
   await flush();
@@ -1902,11 +2024,11 @@ test('the displayed effort is the one every request sends, and stored preference
   const cases = [['openai', 'gpt-6-luna'], ['openai', 'gpt-5.5'], ['xai', 'grok-4']];
   for (const [provider, model] of cases) {
     const options = await openOptions({ sync: { provider, [`${provider}Model`]: model, [`${provider}ReasoningEffort`]: 'high' } });
-    const select = options.byId('compatibleReasoningEffort');
+    const shown = options.byId('compatibleReasoningEffort');
     const sent = ai.planReasoningEffort(provider, model);
-    assert.equal(select.disabled, true, 'no editable effort affects this workflow');
-    if (sent) assert.match(select.children[0].textContent.toLowerCase(), new RegExp(`^${sent}`));
-    else assert.equal(select.children[0].textContent, 'Provider default');
+    assert.equal(shown.tagName, 'SPAN', 'a line of text, not a control that never reacts');
+    if (sent) assert.match(shown.textContent.toLowerCase(), new RegExp(`^${sent}`));
+    else assert.equal(shown.textContent, 'Provider default');
     options.byId('compatibleApiKey').value = 'synthetic-key';
     await options.byId('btnTestCompatible').fire('click');
     if (options.requests.length) {
@@ -1960,27 +2082,27 @@ test('the register separates active, below-threshold, host-wildcard and overlapp
     savedRule(1, { pattern: 'docs.example/*' }),
     savedRule(2, { pattern: 'docs.example/guide/*' }),
     savedRule(3, { pattern: 'low.example/*', confidence: 0.4 }),
-    savedRule(4, { pattern: '*.wild.example/*' }),
+    savedRule(4, { pattern: 'mail.*.wild.example/*' }),
     savedRule(5, { pattern: 'seen.example/*', source: 'observed' })
   ] });
   const text = [...rowsOf(options)].map(row => cellText(row, 2));
   assert.match(text[0], /Active.*Overlaps 1 other rule/);
   assert.match(text[1], /Active.*Overlaps “docs\.example\/\*”|Active.*Overlaps/);
   assert.match(text[2], /Inactive.*40% is below the 60%/);
-  assert.match(text[3], /Inactive.*Wildcards work in the path only/);
+  assert.match(text[3], /Inactive.*a wildcard works only as/);
   assert.match(text[4], /Inactive.*Only rules you add or import/);
   assert.equal(options.byId('figRulesActive').textContent, '2');
   assert.equal(options.byId('figRulesSaved').textContent, '5');
 });
 
-test('the form refuses a host wildcard and explains it live', async () => {
+test('the form refuses a pattern no address can match and explains it live', async () => {
   const options = await openOptions({ realRules: [] });
-  fill(options, '*.example.com/*');
+  fill(options, 'mail.*.example.com/*');
   await options.byId('newRulePattern').fire('input');
-  assert.match(options.byId('newRulePatternStatus').textContent, /Wildcards work in the path only/);
+  assert.match(options.byId('newRulePatternStatus').textContent, /a wildcard works only as/);
   await options.byId('btnAddRule').fire('click');
   assert.deepEqual(options.local[RULES_KEY], []);
-  assert.match(options.byId('addRuleStatus').textContent, /Rule not saved\. Wildcards work in the path only/);
+  assert.match(options.byId('addRuleStatus').textContent, /Rule not saved\. In the host a wildcard works only as/);
   fill(options, 'example.com:8080/*');
   await options.byId('btnAddRule').fire('click');
   assert.deepEqual(options.local[RULES_KEY], []);
@@ -1991,6 +2113,183 @@ test('the form refuses a host wildcard and explains it live', async () => {
   await options.byId('newRulePattern').fire('input');
   assert.equal(options.byId('newRulePatternStatus').textContent,
     'Will be saved as “example.com/docs/*” when you choose Add rule. Foldnex can match this pattern.');
+});
+
+const scopes = options => options.root.querySelectorAll('input[name="ruleScope"]');
+const chooseScope = async (options, value) => {
+  scopes(options).forEach(input => { input.checked = input.value === value; });
+  await scopes(options).find(input => input.value === value).fire('change');
+};
+const chosenScope = options => scopes(options).find(input => input.checked)?.value;
+
+test('a rule covers this site only or also everything below it, and Edit shows which', async () => {
+  const options = await openOptions({ realRules: [] });
+  assert.equal(chosenScope(options), 'only');
+  fill(options, 'https://www.bank.example', 'Bank');
+  await chooseScope(options, 'below');
+  assert.match(options.byId('newRulePatternStatus').textContent, /^Will be saved as “\*\.bank\.example\/\*”/);
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.pattern), ['*.bank.example/*']);
+  assert.equal(chosenScope(options), 'only', 'the next rule starts narrow');
+  assert.match(cellText(rowsOf(options)[0], 2), /^Active/);
+
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  assert.equal(options.byId('newRulePattern').value, 'bank.example/*');
+  assert.equal(chosenScope(options), 'below');
+  await chooseScope(options, 'only');
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.pattern), ['bank.example/*']);
+
+  // Typing the wildcard chooses the wider scope; an ending many sites share is refused.
+  fill(options, '*.co.uk/*');
+  await options.byId('newRulePattern').fire('input');
+  assert.equal(chosenScope(options), 'below');
+  await options.byId('btnAddRule').fire('click');
+  assert.match(options.byId('addRuleStatus').textContent, /Rule not saved\. Many unrelated sites share/);
+  assert.equal(options.local[RULES_KEY].length, 1);
+});
+
+test('the rule form submits with Enter, drops an answered message and shows the colour a group already has', async () => {
+  const options = await openOptions({ realRules: [savedRule(1, { category: 'Work', color: 'red' })] });
+  fill(options, 'docs.example/*', '');
+  await options.byId('ruleForm').fire('submit');
+  assert.equal(options.byId('addRuleStatus').textContent, 'Please enter both a URL pattern and a group name.');
+  options.byId('newRuleCategory').value = 'Work';
+  await options.byId('newRuleCategory').fire('input');
+  assert.equal(options.byId('addRuleStatus').textContent, '');
+  assert.equal(options.byId('newRuleColor').value, 'red');
+  options.byId('newRulePattern').focused = false;
+  await options.byId('ruleForm').fire('submit');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => [rule.pattern, rule.color]), [['site1.example/*', 'red'], ['docs.example/*', 'red']]);
+  assert.equal(options.byId('newRulePattern').focused, true, 'ready for the next rule');
+
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRuleCategory').value = '';
+  await options.byId('btnAddRule').fire('click');
+  assert.notEqual(options.byId('addRuleStatus').textContent, '');
+  await options.byId('btnCancelRuleEdit').fire('click');
+  assert.equal(options.byId('addRuleStatus').textContent, '', 'Cancel removes the message as well');
+});
+
+test('an open edit does not put back values that were changed elsewhere, and keeps the text when its rule is gone', async () => {
+  const options = await openOptions({ realRules: savedRules(2) });
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRuleColor').value = 'green';
+  await options.externalRules([savedRule(0, { category: 'Newer name', updatedAt: 5 }), savedRule(1)]);
+  await options.byId('btnAddRule').fire('click');
+  assert.match(options.byId('ruleReplaceText').textContent, /changed elsewhere.*“Newer name” \(blue\).*“Group 0” \(green\)/);
+  assert.equal(options.local[RULES_KEY][0].category, 'Newer name');
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.deepEqual([options.local[RULES_KEY][0].category, options.local[RULES_KEY][0].color], ['Group 0', 'green']);
+
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRuleCategory').value = 'Half typed';
+  await options.externalRules([savedRule(1)]);
+  assert.equal(options.byId('btnAddRule').textContent, 'Add rule');
+  assert.equal(options.byId('newRulePattern').value, 'site0.example/*');
+  assert.equal(options.byId('newRuleCategory').value, 'Half typed');
+  assert.match(options.byId('addRuleStatus').textContent, /removed or got another pattern elsewhere/);
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.category), ['Group 1', 'Half typed']);
+});
+
+test('Undo puts a removed rule back as it was, also one that was only observed', async () => {
+  const before = [savedRule(0), savedRule(1, { source: 'observed', confidence: 0.7, color: 'pink' }), savedRule(2)];
+  const options = await openOptions({ realRules: structuredClone(before) });
+  await buttonIn(rowsOf(options)[1], 'Remove').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 2);
+  assert.equal(noticeText(options), 'Removed site1.example/* (Group 1).');
+  await options.byId('btnUndoRules').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], before);
+  assert.match(cellText(rowsOf(options)[1], 2), /Inactive.*Only rules you add or import/);
+  assert.equal(options.byId('btnUndoRules').classList.contains('hidden'), true);
+});
+
+test('Undo keeps a rule that was saved elsewhere at the moment of the removal', async () => {
+  const options = await openOptions({ realRules: savedRules(2) });
+  const remove = RealLearningCache.deleteRule;
+  RealLearningCache.deleteRule = async function (...args) {
+    RealLearningCache.deleteRule = remove;
+    await RealLearningCache.applyRules([{ pattern: 'new.example/*', category: 'New' }]);
+    return remove.apply(this, args);
+  };
+  try { await buttonIn(rowsOf(options)[0], 'Remove').fire('click'); } finally { RealLearningCache.deleteRule = remove; }
+  await options.byId('btnUndoRules').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.pattern), ['site0.example/*', 'site1.example/*', 'new.example/*']);
+});
+
+test('rules cleared elsewhere come back neither with Undo nor with Use the file', async () => {
+  const undone = await openOptions({ realRules: savedRules(1) });
+  await buttonIn(rowsOf(undone)[0], 'Remove').fire('click');
+  await RealLearningCache.resetRules();
+  await undone.byId('btnUndoRules').fire('click');
+  assert.match(noticeText(undone), /^Not undone/);
+  assert.equal(undone.local[RULES_KEY]?.length ?? 0, 0);
+
+  const imported = await openOptions({ realRules: savedRules(1) });
+  await importFile(imported, JSON.stringify([{ pattern: 'site0.example/*', category: 'From the file' }]));
+  await RealLearningCache.resetRules();
+  await imported.byId('btnUseFile').fire('click');
+  assert.match(noticeText(imported), /Rules were cleared meanwhile/);
+  assert.equal(imported.local[RULES_KEY]?.length ?? 0, 0);
+});
+
+test('of two records with the same path in two spellings, the opened one changes, and the other only on request', async () => {
+  const before = [savedRule(1, { pattern: 'a.example/café/*', category: 'Older' }), savedRule(2, { pattern: 'a.example/caf%c3%a9/*', category: 'Coffee' })];
+  for (const [opened, other] of [[0, 'Coffee'], [1, 'Older']]) {
+    const options = await openOptions({ realRules: structuredClone(before) });
+    await buttonIn(rowsOf(options)[opened], 'Edit').fire('click');
+    options.byId('newRuleCategory').value = 'New name';
+    await options.byId('btnAddRule').fire('click');
+    assert.match(options.byId('ruleReplaceText').textContent, new RegExp(`^A rule for .* already sends tabs to “${other}”`));
+    assert.deepEqual(options.local[RULES_KEY], before);
+    await options.byId('btnConfirmReplace').fire('click');
+    assert.deepEqual(options.local[RULES_KEY].map(rule => [rule.pattern, rule.category]), [['a.example/café/*', 'New name']]);
+  }
+  // A new pattern leaves the other record alone without a question.
+  const options = await openOptions({ realRules: structuredClone(before) });
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRulePattern').value = 'a.example/tea/*';
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.category), ['Coffee', 'Older']);
+});
+
+test('a rule that is moved to a group by an edit or a file takes the colour of the group, unless one is chosen', async () => {
+  const before = [savedRule(1, { category: 'Work', color: 'blue' }), savedRule(2, { category: 'Work', color: 'green', updatedAt: 5 }), savedRule(3, { category: 'Home' })];
+  const colours = options => options.local[RULES_KEY].map(rule => rule.color);
+  const open = () => openOptions({ realRules: structuredClone(before) });
+
+  const edited = await open();
+  await buttonIn(rowsOf(edited)[0], 'Edit').fire('click');
+  assert.equal(edited.byId('newRuleColor').value, 'green', 'the form shows what will be saved');
+  edited.byId('newRulePattern').value = 'site1.example/x/*';
+  await edited.byId('btnAddRule').fire('click');
+  assert.deepEqual(colours(edited), ['green', 'blue', 'green']);
+
+  const chosen = await open();
+  await buttonIn(rowsOf(chosen)[0], 'Edit').fire('click');
+  chosen.byId('newRuleColor').value = 'red';
+  await chosen.byId('newRuleColor').fire('change');
+  await chosen.byId('btnAddRule').fire('click');
+  assert.deepEqual(colours(chosen), ['red', 'red', 'blue']);
+
+  const imported = await open();
+  await importFile(imported, JSON.stringify([{ pattern: 'site3.example/*', category: 'Work', color: 'blue' }]));
+  assert.deepEqual(imported.byId('rulesNoticeList').children.map(item => item.textContent),
+    ['site3.example/*: “Home” becomes “Work”, blue becomes green']);
+  await imported.byId('btnUseFile').fire('click');
+  assert.deepEqual(colours(imported), ['green', 'green', 'green']);
+});
+
+test('stored records that are no rules are listed as invalid and can only be removed', async () => {
+  const options = await openOptions({ realRules: [null, savedRule(1), { pattern: 7, note: 'hand edited' }] });
+  assert.equal(rowsOf(options).length, 3);
+  assert.equal(options.byId('figRulesActive').textContent, '1');
+  assert.match(cellText(rowsOf(options)[2], 2), /Inactive.*Not a valid rule/);
+  assert.equal(buttonIn(rowsOf(options)[2], 'Edit'), undefined);
+  await buttonIn(rowsOf(options)[2], 'Remove').fire('click');
+  await buttonIn(rowsOf(options)[0], 'Remove').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], [savedRule(1)]);
 });
 
 test('a duplicate needs an explicit replacement choice, and keeping the existing rule changes nothing', async () => {
@@ -2204,7 +2503,7 @@ test('a 300-model catalogue keeps selection and a custom entry across refresh, a
   const first = deferred();
   const second = deferred();
   const options = await openOptions({
-    sync: { provider: 'openai', openaiModel: 'synthetic-model-150' },
+    sync: { provider: 'openai', openaiModel: 'synthetic-model-150' }, storedLocal: { openaiApiKey: 'synthetic-key' },
     catalogResponse: async (_request, number) => {
       if (number === 1) return models;
       if (number === 2) return first.promise;
@@ -2240,7 +2539,7 @@ test('out-of-order catalogue answers: the newer request wins even when the older
   const older = deferred();
   const newer = deferred();
   const options = await openOptions({
-    sync: { provider: 'openai', openaiModel: 'gpt-6' },
+    sync: { provider: 'openai', openaiModel: 'gpt-6' }, storedLocal: { openaiApiKey: 'synthetic-key' },
     catalogResponse: async (_request, number) => number === 1 ? ['gpt-6'] : number === 2 ? older.promise : newer.promise
   });
   const select = options.byId('compatibleModelOptions');
@@ -2269,7 +2568,9 @@ test('Settings shows the shortcuts Chrome has assigned and labels suggested defa
 
   const unreadable = await openOptions({ commands: new Error('synthetic failure') });
   assert.match(unreadable.byId('shortcutTabNote').textContent, /could not be read/);
-  assert.match(OPTIONS_HTML, /href="chrome:\/\/extensions\/shortcuts"/, 'the link to Chrome\'s shortcut settings stays');
+  // Chrome follows no link from a page to chrome://, so the click opens a tab.
+  await unreadable.byId('shortcutsLink').fire('click');
+  assert.deepEqual(unreadable.openedTabs, ['chrome://extensions/shortcuts']);
 });
 
 // ---- #14: effective behaviour beside the saved preference ----
@@ -2304,23 +2605,24 @@ test('direct toolbar mode awaiting setup reads the same in its figure, switch no
 
 test('a site run shows no ceiling, even when an older record stored one', async () => {
   const options = await openOptions({ run: { provider: 'offline', strategy: 'site', source: 'site-category', tabsGrouped: 40, groupsCreated: 5, groupCeiling: 12 } });
-  assert.equal(options.byId('diagOutcome').textContent, '40 tabs · 5 groups · 0 duplicates');
+  assert.equal(options.byId('diagOutcome').textContent, '40 tabs in 5 groups');
   await options.updateRun({ provider: 'offline', strategy: 'site', source: 'site-category', groupCeiling: null, groupLimit: null });
   assert.doesNotMatch(options.byId('diagOutcome').textContent, /ceiling|target|limit/);
 });
 
-test('a target, a limit, an unchecked result and a completed assessment read differently', async () => {
+test('a reached limit, an unchecked result and a completed assessment read differently', async () => {
   const task = { provider: 'offline', strategy: 'task', source: 'offline', tabsGrouped: 20, groupsCreated: 4, groupCeiling: 6, groupLimit: 30 };
   const options = await openOptions({ run: { ...task, qualityAssessed: true, qualityFlags: [] } });
-  assert.equal(options.byId('diagOutcome').textContent, '20 tabs · 4 groups · 0 duplicates · preferred target 6 · limit 30 groups');
-  assert.equal(options.byId('diagQuality').textContent, 'Assessment completed · nothing flagged');
-  await options.updateRun({ ...task, qualityAssessed: false });
-  assert.equal(options.byId('diagQuality').textContent, 'Not checked · no assessment ran');
+  assert.equal(options.byId('diagOutcome').textContent, '20 tabs in 4 groups', 'a target or limit that was not reached is not mentioned');
+  assert.equal(options.byId('diagQuality').textContent, 'Checked · nothing to report');
+  await options.updateRun({ ...task, groupsCreated: 30, tabsGrouped: 90, qualityAssessed: false });
+  assert.equal(options.byId('diagOutcome').textContent, '90 tabs in 30 groups · limit of 30 groups reached');
+  assert.equal(options.byId('diagQuality').textContent, 'Not checked');
   await options.updateRun({ provider: 'offline', strategy: 'site', source: 'site-category', qualityFlags: [] });
-  assert.equal(options.byId('diagQuality').textContent, 'Not checked · site grouping is not assessed');
+  assert.equal(options.byId('diagQuality').textContent, 'Not checked · grouping by site is not assessed');
   // An older task record without the marker is not claimed as passed.
   await options.updateRun({ ...task });
-  assert.equal(options.byId('diagQuality').textContent, 'No flags recorded · older record, not known to be checked');
+  assert.equal(options.byId('diagQuality').textContent, 'Nothing recorded · older record, perhaps not checked');
   await options.updateRun({ ...task, qualityAssessed: true, qualityFlags: ['oversized'], qualityValues: { oversized: 9 } });
   assert.equal(options.byId('diagQuality').textContent, 'A group was too broad at 9 tabs');
 });
@@ -2329,24 +2631,24 @@ test('cached, local, late, upkeep and fallback runs describe model work and unkn
   const base = { provider: 'openai', strategy: 'task', modelCalls: { plan: 0 } };
   const options = await openOptions({ run: { ...base, source: 'exact-cache' } });
   const read = () => ['diagSource', 'diagTokens', 'diagReasoning', 'diagReasoningTokens'].map(id => options.byId(id).textContent);
-  assert.deepEqual(read(), ['exact cache', 'No new request · cached result', 'Not used · cached result', 'Not used']);
+  assert.deepEqual(read(), ['Reused the last result', 'None: nothing was sent', 'Not used', 'Not used']);
   await options.updateRun({ ...base, source: 'plan-upkeep' });
-  assert.deepEqual(read(), ['plan upkeep', 'No new request · earlier plan kept', 'Not used · no new request', 'Not used']);
+  assert.deepEqual(read(), ['Kept the earlier plan and placed new tabs', 'None: nothing was sent', 'Not used', 'Not used']);
   await options.updateRun({ ...base, source: 'plan-offer' });
-  assert.equal(options.byId('diagTokens').textContent, 'No new request · late plan applied');
+  assert.equal(options.byId('diagTokens').textContent, 'None: nothing was sent');
   await options.updateRun({ provider: 'offline', strategy: 'task', source: 'offline', modelCalls: {} });
-  assert.deepEqual(read(), ['offline', 'Local result · nothing sent', 'Not used · local grouping', 'Not used']);
+  assert.deepEqual(read(), ['Grouped on this device', 'None: nothing was sent', 'Not used', 'Not used']);
   // A late plan still running has reported nothing yet.
   await options.updateRun({ ...base, source: 'plan-pending', modelCalls: { plan: 1 }, reasoningEffort: 'low' });
-  assert.equal(options.byId('diagTokens').textContent, 'Not reported yet · the late plan is still running');
+  assert.equal(options.byId('diagTokens').textContent, 'Not reported yet: the late plan is still running');
   // Fallback after a sent request: work happened, usage unknown, effort shown.
   const fell = { ...base, source: 'offline-fallback', modelCalls: { plan: 1 }, reasoningEffort: 'low', fallbackCode: 'timeout', fallbackDetail: 'Provider timed out' };
   await options.updateRun(fell);
-  assert.deepEqual(read(), ['offline fallback · 1 cloud plan', 'Provider usage not reported', 'Low', 'Not reported']);
+  assert.deepEqual(read(), ['Local grouping, because the engine gave no usable plan', 'Not reported by the provider', 'Low', 'Not reported']);
   assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider took too long (Provider timed out)');
   // Fallback where nothing was sent.
   await options.updateRun({ ...base, source: 'offline-fallback', fallbackCode: 'permission', fallbackDetail: 'Host access for this engine is not allowed in Chrome' });
-  assert.equal(options.byId('diagTokens').textContent, 'Local result · nothing sent');
+  assert.equal(options.byId('diagTokens').textContent, 'None: nothing was sent');
   // Reported zero differs from not reported.
   await options.updateRun({ ...base, source: 'cloud-plan', modelCalls: { plan: 1 }, usageReported: true, promptTokens: 0, completionTokens: 0, reasoningTokens: 0 });
   assert.equal(options.byId('diagTokens').textContent, '0 in · 0 out · 0 cached');
@@ -2365,6 +2667,227 @@ test('provider totals show HTTP attempts, known service tiers, and unknown usage
   assert.equal(options.byId('usageTiers').textContent, 'None recorded');
   await options.updateUsage({ calls: 0 });
   assert.equal(options.byId('usageTokens').textContent, '0 in · 0 out · 0 total');
+});
+
+test('a form without a key is an empty form: no request, no warning and an open model field', async () => {
+  for (const [provider, prefix] of [['openai', 'compatible'], ['anthropic', 'compatible'], ['gemini_api', 'gemini']]) {
+    const options = await openOptions({ sync: { provider } });
+    assert.equal(options.catalogRequests.length, 0, provider);
+    assert.equal(options.byId(`${prefix}ModelsStatus`).textContent, 'Add a key to load the provider’s live catalogue.');
+    assert.equal(options.byId(`${prefix}ModelsStatus`).classList.contains('is-warning'), false);
+    assert.equal(options.byId(`${prefix}CustomModel`).classList.contains('hidden'), false);
+    assert.equal(options.byId(`${prefix}ModelFull`).classList.contains('hidden'), true, 'the ID stands in its field already');
+    assert.equal(options.byId(`${prefix}SaveStatus`).textContent, '');
+  }
+  for (const provider of ['openrouter', 'ollama']) {
+    const options = await openOptions({ sync: { provider } });
+    assert.equal(options.catalogRequests.length, 1, `${provider} lists its models without a key`);
+  }
+});
+
+test('a model that needs the Responses API says so beside the model, where Save is refused', async () => {
+  const options = await openOptions({ sync: { provider: 'openai', openaiModel: 'o3-pro' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
+  const hidden = () => options.byId('compatibleModelNote').classList.contains('hidden');
+  assert.equal(hidden(), false);
+  assert.equal(options.byId('btnSaveCompatible').disabled, true);
+  options.byId('compatibleModel').value = 'gpt-6';
+  await options.byId('compatibleModel').fire('input');
+  assert.equal(hidden(), true);
+  assert.equal(options.byId('btnSaveCompatible').disabled, false);
+});
+
+const FORMS = [
+  { provider: 'openai', key: 'compatibleApiKey', model: 'compatibleModel', save: 'btnSaveCompatible', status: 'compatibleSaveStatus', keyName: 'openaiApiKey', modelName: 'openaiModel' },
+  { provider: 'gemini_api', key: 'geminiApiKey', model: 'geminiModel', save: 'btnSaveGemini', status: 'geminiSaveStatus', keyName: 'geminiApiKey', modelName: 'geminiModel' }
+];
+const type = async (options, id, value) => {
+  options.byId(id).value = value;
+  await options.byId(id).fire('input');
+};
+
+test('a model or key stored elsewhere shows in an open form, and Save does not write the old one back', async () => {
+  for (const form of FORMS) {
+    const open = () => openOptions({
+      sync: { provider: form.provider, [form.modelName]: 'old-model' }, storedLocal: { [form.keyName]: 'synthetic-old-key' }
+    });
+    const options = await open();
+    await options.updateSync({ [form.modelName]: 'newer-model' });
+    assert.equal(options.byId(form.model).value, 'newer-model', form.provider);
+    assert.equal(options.byId(form.status).textContent, '');
+    await type(options, form.key, 'synthetic-new-key');
+    await options.byId(form.save).fire('click');
+    assert.equal(options.local[form.keyName], 'synthetic-new-key');
+    assert.equal(options.sync[form.modelName], 'newer-model');
+    assert.equal(options.byId(form.status).textContent, 'Saved.');
+
+    // A key removed in another Settings tab does not come back with a model.
+    const removed = await open();
+    await removed.updateLocal({ [form.keyName]: '' });
+    assert.equal(removed.byId(form.key).value, '');
+    await type(removed, form.model, 'another-model');
+    await removed.byId(form.save).fire('click');
+    assert.equal(removed.local[form.keyName], '');
+    assert.equal(removed.sync[form.modelName], 'another-model');
+
+    // An edited field keeps its text, the form says what happened, and Save writes the edit.
+    const edited = await open();
+    await type(edited, form.model, 'typed-model');
+    await edited.updateSync({ [form.modelName]: 'newer-model' });
+    assert.equal(edited.byId(form.model).value, 'typed-model');
+    assert.match(edited.byId(form.status).textContent, /^Not saved\. The saved value was changed elsewhere/);
+    await edited.byId(form.save).fire('click');
+    assert.equal(edited.sync[form.modelName], 'typed-model');
+    assert.equal(edited.byId(form.status).textContent, 'Saved.');
+  }
+});
+
+test('a key that another device still syncs does not reach the key field', async () => {
+  for (const form of FORMS) {
+    const options = await openOptions({ sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-local-key' } });
+    await options.updateSync({ [form.keyName]: 'synthetic-key-elsewhere' });
+    assert.equal(options.byId(form.key).value, 'synthetic-local-key', form.provider);
+    await options.updateSync({ [form.keyName]: undefined });
+    assert.equal(options.byId(form.key).value, 'synthetic-local-key', form.provider);
+  }
+});
+
+test('a change that lands while a form is being read is shown, and Save does not replace it with the default model', async () => {
+  for (const form of FORMS) {
+    const options = await openOptions({
+      sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-key' }, realRules: [],
+      // Another page stores a model after this read and before its answer is used.
+      savedSettingsResponse: async (_, { [form.modelName]: later, ...earlier }) => {
+        if (!later) await chrome.storage.sync.set({ [form.modelName]: 'newer-model' });
+        return earlier;
+      }
+    });
+    assert.equal(options.byId(form.model).value, 'newer-model', form.provider);
+    await options.byId(form.save).fire('click');
+    assert.equal(options.sync[form.modelName], 'newer-model', form.provider);
+  }
+});
+
+test('Save writes only what was edited', async () => {
+  for (const form of FORMS) {
+    const synced = [];
+    const secrets = [];
+    const options = await openOptions({
+      sync: { provider: form.provider, [form.modelName]: 'old-model' }, storedLocal: { [form.keyName]: 'synthetic-old-key' },
+      syncSetHook: values => { synced.push(...Object.keys(values)); }, saveSecretsResponse: values => { secrets.push(...Object.keys(values)); }
+    });
+    await type(options, form.key, 'synthetic-new-key');
+    await options.byId(form.save).fire('click');
+    assert.deepEqual([secrets, synced], [[form.keyName], []], form.provider);
+    await type(options, form.model, 'new-model');
+    await options.byId(form.save).fire('click');
+    assert.deepEqual([secrets, synced], [[form.keyName], [form.modelName]], form.provider);
+  }
+});
+
+test('unsaved edits wait, marked as not saved, while another engine is shown', async () => {
+  for (const form of FORMS) {
+    const options = await openOptions({
+      sync: { provider: form.provider, [form.modelName]: 'old-model' },
+      storedLocal: { [form.keyName]: 'synthetic-old-key', xaiApiKey: 'synthetic-xai-key' }
+    });
+    await type(options, form.key, 'synthetic-typed-key');
+    await type(options, form.model, 'typed-model');
+    assert.equal(options.byId(form.status).textContent, 'Not saved.', form.provider);
+    await options.selectProvider('xai');
+    assert.equal(options.byId('compatibleApiKey').value, 'synthetic-xai-key', 'no other engine shows the typed key');
+    assert.equal(options.byId('compatibleSaveStatus').textContent, '');
+    await options.selectProvider(form.provider);
+    assert.equal(options.byId(form.key).value, 'synthetic-typed-key');
+    assert.equal(options.byId(form.model).value, 'typed-model');
+    assert.equal(options.byId(form.status).textContent, 'Not saved.');
+    assert.equal(options.local[form.keyName], 'synthetic-old-key');
+    await options.byId(form.save).fire('click');
+    assert.equal(options.local[form.keyName], 'synthetic-typed-key');
+    assert.equal(options.sync[form.modelName], 'typed-model');
+    // Typing the stored value again leaves nothing to save.
+    await type(options, form.model, 'other-model');
+    await type(options, form.model, 'typed-model');
+    assert.equal(options.byId(form.status).textContent, '');
+  }
+});
+
+test('a key that cannot stand in a request header is refused before it is saved, tested or sent', async () => {
+  const refused = /character that a key cannot have/;
+  for (const key of ['synthetic-key\u200b1', 'synthetic\u2026key', 'synthetic key']) {
+    for (const form of FORMS) {
+      const prefix = form.provider === 'openai' ? 'compatible' : 'gemini';
+      const options = await openOptions({ sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-old-key' } });
+      const before = options.catalogRequests.length;
+      await type(options, form.key, key);
+      await options.byId(form.key).fire('change');
+      assert.match(options.byId(`${prefix}ModelsStatus`).textContent, refused);
+      await options.byId(form.save).fire('click');
+      assert.match(options.byId(form.status).textContent, refused);
+      await options.byId(prefix === 'gemini' ? 'btnTestGemini' : 'btnTestCompatible').fire('click');
+      assert.match(options.byId(`${prefix}TestStatus`).textContent, refused);
+      assert.equal(options.local[form.keyName], 'synthetic-old-key');
+      assert.deepEqual([options.requests.length, options.catalogRequests.length], [0, before]);
+      // Clearing the field and saving still removes the key.
+      await type(options, form.key, '');
+      await options.byId(form.save).fire('click');
+      assert.equal(options.local[form.keyName], '');
+    }
+  }
+  const token = await openOptions();
+  await type(token, 'openaiOAuthToken', 'synthetic\u200btoken');
+  await token.byId('btnSaveCompatible').fire('click');
+  assert.match(token.byId('compatibleSaveStatus').textContent, refused);
+  assert.equal(Object.hasOwn(token.local, 'openaiOAuthToken'), false);
+});
+
+test('Settings says how Chrome lets Foldnex into private windows and whether it does', async () => {
+  const status = async privateAccess => (await openOptions({ privateAccess })).byId('privateAccessStatus').textContent;
+  assert.match(await status(false), /^Now: Not allowed/);
+  assert.match(await status(true), /^Now: Allowed/);
+  assert.equal(await status(undefined), '', 'nothing is claimed when Chrome does not say');
+  assert.match(OPTIONS_HTML, /open chrome:\/\/extensions, choose Details for Foldnex and switch on Allow in Incognito/);
+});
+
+test('every control on Behaviour stores its own setting', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  for (const [id, key] of [['prefAutoGroup', 'autoGroupNewTabs'], ['prefCollapseGroups', 'collapseGroupsOnCreation'], ['prefOneClickMode', 'oneClickIconMode']]) {
+    for (const value of [true, false]) {
+      options.byId(id).checked = value;
+      await options.byId(id).fire('change');
+      assert.equal(options.sync[key], value, id);
+    }
+  }
+  const strategies = options.root.querySelectorAll('input[name="groupingStrategy"]');
+  for (const value of ['site', 'task']) {
+    strategies.forEach(input => { input.checked = input.value === value; });
+    await strategies.find(input => input.value === value).fire('change');
+    assert.equal(options.sync.groupingStrategy, value);
+  }
+  for (const value of ['immediately', '60m', 'never']) {
+    options.byId('prefModelUnloadAfter').value = value;
+    await options.byId('prefModelUnloadAfter').fire('change');
+    assert.equal(options.sync.modelUnloadAfter, value);
+  }
+});
+
+test('an exported file brings back every rule after all of them were cleared', async () => {
+  const options = await openOptions({ realRules: [
+    savedRule(1, { category: 'Work', color: 'red' }), savedRule(2, { pattern: '*.docs.example/guide/*', category: 'Übersicht', color: 'grey' }),
+    savedRule(3, { category: 'Reading', color: 'pink' })
+  ] });
+  const list = () => (options.local[RULES_KEY] || []).map(({ pattern, category, color }) => [pattern, category, color]);
+  const before = list();
+  let exported = null;
+  const create = URL.createObjectURL;
+  URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  await options.byId('btnClearRules').fire('click');
+  await flush();
+  assert.deepEqual(list(), []);
+  assert.equal(visibleRows(options), 0);
+  await importFile(options, await exported.text());
+  assert.deepEqual(list(), before);
+  assert.match(noticeText(options), /^Import finished: 3 rules added\. 3 rules saved\.$/);
 });
 
 test('each clear action touches only its own records', async () => {
@@ -2437,4 +2960,65 @@ test('layout: forms stack by their own width, Rules gets spare width and the toa
   // The label carries the colon, so it stands before its value.
   assert.match(OPTIONS_CSS, /\.fig dt::after \{ content: ":"/);
   assert.doesNotMatch(OPTIONS_CSS, /\.fig \{[^}]*reverse/);
+});
+
+test('the page loads as the module Chrome runs, together with the real settings store', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const root = parseOptions();
+  const listeners = {};
+  const sync = { provider: 'openai', openaiModel: 'gpt-6' };
+  const local = { openaiApiKey: 'synthetic-key' };
+  const area = store => ({
+    async get(keys) {
+      return keys === undefined ? { ...store } : Object.fromEntries([].concat(keys).filter(key => key in store).map(key => [key, store[key]]));
+    },
+    async set(values) { Object.assign(store, values); },
+    async remove(keys) { for (const key of [].concat(keys)) delete store[key]; }
+  });
+  const asked = [];
+  const stands = {
+    document: {
+      getElementById: id => root.descendants().find(element => element.id === id) || null,
+      querySelectorAll: selector => root.querySelectorAll(selector),
+      querySelector: selector => root.querySelector(selector),
+      createElement: tag => new FakeElement(tag),
+      createDocumentFragment: () => new FakeElement('fragment'),
+      addEventListener(type, listener) { listeners[type] = listener; }
+    },
+    window: { matchMedia: () => ({ matches: true }), addEventListener() {}, scrollTo() {} },
+    location: { hash: '', pathname: '/options/options.html', search: '' },
+    history: { replaceState() {} },
+    requestAnimationFrame: callback => callback(),
+    fetch: async url => { asked.push(String(url)); return { ok: true, status: 200, json: async () => ({ data: [{ id: 'gpt-6' }] }) }; },
+    chrome: {
+      storage: { sync: area(sync), local: area(local), onChanged: { addListener() {} } },
+      runtime: { getManifest: () => ({ version: '0.0.0', commands: MANIFEST_COMMANDS }) },
+      commands: { getAll: async () => [] }
+    }
+  };
+  const replaced = Object.keys(stands).map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  for (const [name, value] of Object.entries(stands)) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  // Storage, locks and requests answer over several turns.
+  const settle = async () => { for (let turn = 0; turn < 20; turn++) await flush(); };
+  try {
+    await import('../options/options.js?instance=1');
+    await listeners.DOMContentLoaded();
+    await settle();
+    const byId = id => stands.document.getElementById(id);
+    assert.equal(byId('figEngine').textContent, 'OpenAI');
+    assert.equal(byId('figRulesSaved').textContent, '0');
+    assert.deepEqual(asked, ['https://api.openai.com/v1/models']);
+    assert.equal(byId('compatibleModelOptions').value, 'gpt-6');
+    byId('compatibleModel').value = 'gpt-6-luna';
+    await byId('compatibleModel').fire('input');
+    await byId('btnSaveCompatible').fire('click');
+    await settle();
+    assert.equal(byId('compatibleSaveStatus').textContent, 'Saved.');
+    assert.equal(sync.openaiModel, 'gpt-6-luna');
+    assert.equal(local.openaiApiKey, 'synthetic-key');
+  } finally {
+    for (const [name, descriptor] of replaced) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
+    }
+  }
 });

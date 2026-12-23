@@ -53,14 +53,14 @@ test('describeRules agrees with classifyExplicit for exact hosts, path wildcards
     rule('www.www-prefixed.example/*', 'Www')
   ];
   const states = LearningCache.describeRules(records);
-  assert.deepEqual(states.map(state => state.active), [true, true, true, false, false, false, false]);
-  assert.deepEqual(states.map(state => state.code), ['active', 'active', 'active', 'host-wildcard', 'threshold', 'host-form', 'host-form']);
+  assert.deepEqual(states.map(state => state.active), [true, true, true, true, false, false, false]);
+  assert.deepEqual(states.map(state => state.code), ['active', 'active', 'active', 'active', 'threshold', 'host-form', 'host-form']);
 
   // Every record the register calls inactive matches no tab; every active one does.
   assert.equal(await groupOf(records, 1), 'Exact');
   assert.equal(await groupOf(records, 2), 'Exact');
   assert.equal(await groupOf(records, 4), 'Docs');
-  assert.equal(await groupOf(records, 5), null);
+  assert.equal(await groupOf(records, 5), 'Wild');
   assert.equal(await groupOf(records, 6), null);
   assert.equal(await groupOf(records, 7), null);
   assert.equal(await groupOf(records, 8), null);
@@ -144,8 +144,16 @@ test('assessPattern probes the real matcher', () => {
   for (const good of ['exact.example', 'docs.example/*', 'docs.example/a/*/c', 'docs.example/file*.pdf']) {
     assert.equal(LearningCache.assessPattern(good).ok, true, good);
   }
-  assert.equal(LearningCache.assessPattern('*.example.com/*').code, 'host-wildcard');
-  assert.equal(LearningCache.assessPattern('ex*.com').code, 'host-wildcard');
+  for (const good of ['*.example.com/*', '*.example.co.uk/*', '*.mail.example.com/inbox/*']) {
+    assert.equal(LearningCache.assessPattern(good).ok, true, good);
+  }
+  for (const wildcard of ['ex*.com', '*.*.example.com/*', 'mail.*.example.com/*', '*example.com/*']) {
+    assert.equal(LearningCache.assessPattern(wildcard).code, 'host-wildcard', wildcard);
+  }
+  for (const shared of ['*.com/*', '*.co.uk/*', '*.github.io/*']) {
+    assert.equal(LearningCache.assessPattern(shared).code, 'public-ending', shared);
+  }
+  assert.match(LearningCache.assessPattern('*.www.example.com/*').message, /try "\*\.example\.com"/);
   assert.equal(LearningCache.assessPattern('example.com:8080/*').code, 'host-form');
   assert.match(LearningCache.assessPattern('bücher.example/*').message, /xn--bcher-kva\.example/);
   assert.equal(LearningCache.assessPattern('/docs/*').code, 'host');
@@ -160,14 +168,107 @@ test('a pattern accepted by assessPattern matches its own sample through classif
   }
 });
 
-test('replacePattern swaps a record in place and keeps the rest, even at capacity', async () => {
+test('an edited record gives its place to the new one and the rest stays, even at capacity', async () => {
   const records = Array.from({ length: LearningCache.MAX_RULES }, (_, i) => rule(`s${i}.example/*`, `G${i}`));
   const local = installStorage(structuredClone(records));
-  const result = await LearningCache.applyRules([{ pattern: 'moved.example/*', category: 'Moved' }], { replacePattern: 's3.example/*' });
+  const result = await LearningCache.applyRules([{ pattern: 'moved.example/*', category: 'Moved' }], { replaces: [records[3]] });
   assert.deepEqual([result.added, result.unprocessed, result.total], [1, 0, LearningCache.MAX_RULES]);
   assert.ok(!local[KEY].some(r => r.pattern === 's3.example/*'));
   assert.deepEqual(local[KEY].filter(r => r.pattern !== 'moved.example/*'), records.filter(r => r.pattern !== 's3.example/*'));
   // Renaming to the same pattern only updates it.
-  await LearningCache.applyRules([{ pattern: 'S5.example/*', category: 'Same' }], { replacePattern: 's5.example/*' });
+  await LearningCache.applyRules([{ pattern: 'S5.example/*', category: 'Same' }], { replaces: [records[5]] });
   assert.equal(local[KEY].filter(r => r.pattern === 's5.example/*').length, 1);
+});
+
+test('a saved rule keeps a capital letter whose small form is another letter', async () => {
+  for (const letter of ['İ', 'ẞ', 'Ω', 'Å', 'ᾈ', 'É', 'Σ']) {
+    installStorage([]);
+    const url = `https://wiki.example/${encodeURIComponent(letter)}zmir`;
+    await LearningCache.applyRules([{ pattern: url, category: 'Trip' }]);
+    assert.equal((await LearningCache.classifyExplicit([{ id: 1, url }])).matchedTabIds.size, 1, letter);
+  }
+});
+
+test('a host written with its final dot is the same site, in the address and in the rule', async () => {
+  installStorage([rule('*.bank.example/*', 'Bank'), rule('shop.example./*', 'Shop'), rule('*.example./*', 'Everything', { confidence: 0.1 })]);
+  const { matchedTabIds } = await LearningCache.classifyExplicit([
+    'https://bank.example./account', 'https://www.bank.example./', 'https://my.bank.example./x',
+    'https://shop.example./basket', 'https://shop.example/basket', 'https://other.example./'
+  ].map((url, id) => ({ id, url })));
+  assert.deepEqual([...matchedTabIds].sort(), [0, 1, 2, 3, 4]);
+});
+
+test('a rule for a site and everything below it covers the site, the hosts below it and nothing else', async () => {
+  installStorage([rule('*.bank.example/*', 'Bank'), rule('*.co.uk/*', 'Everything')]);
+  const { matchedGroups } = await LearningCache.classifyExplicit([
+    { id: 1, url: 'https://bank.example/' },
+    { id: 2, url: 'https://www.bank.example/login?id=4' },
+    { id: 3, url: 'https://online.bank.example/accounts' },
+    { id: 4, url: 'https://eu.online.bank.example/accounts' },
+    { id: 5, url: 'https://notbank.example/' },
+    { id: 6, url: 'https://bank.example.org/' },
+    { id: 7, url: 'https://example/' },
+    { id: 8, url: 'https://shop.co.uk/' },
+    { id: 9, url: 'ftp://files.bank.example/' }
+  ]);
+  assert.deepEqual(matchedGroups.map(group => [group.name, group.tabs.map(tab => tab.id)]), [['Bank', [1, 2, 3, 4]]]);
+  assert.equal(LearningCache.normaliseRule({ pattern: 'https://*.Bank.example', category: 'Bank' }).rule.pattern, '*.bank.example/*');
+});
+
+test('the exact host wins over the site above it, and a nearer site over a farther one', async () => {
+  const records = [
+    rule('*.corp.example/*', 'Company', { updatedAt: 9 }),
+    rule('*.dev.corp.example/*', 'Development'),
+    rule('ci.dev.corp.example', 'Builds'),
+    rule('wiki.corp.example/teams/*', 'Teams')
+  ];
+  installStorage(records);
+  const { matchedGroups } = await LearningCache.classifyExplicit([
+    { id: 1, url: 'https://ci.dev.corp.example/run' },
+    { id: 2, url: 'https://git.dev.corp.example/run' },
+    { id: 3, url: 'https://mail.corp.example/' },
+    { id: 4, url: 'https://wiki.corp.example/teams/one' },
+    { id: 5, url: 'https://wiki.corp.example/other' }
+  ]);
+  assert.deepEqual(matchedGroups.map(group => [group.name, group.tabs.map(tab => tab.id)]),
+    [['Builds', [1]], ['Development', [2]], ['Company', [3, 5]], ['Teams', [4]]]);
+
+  const states = LearningCache.describeRules(records);
+  assert.ok(states.every(state => state.active && state.shadowedBy === null));
+  assert.deepEqual(states.map(state => [...state.overlaps].sort()), [
+    ['*.dev.corp.example/*', 'ci.dev.corp.example', 'wiki.corp.example/teams/*'],
+    ['*.corp.example/*', 'ci.dev.corp.example'],
+    ['*.corp.example/*', '*.dev.corp.example/*'],
+    ['*.corp.example/*']
+  ]);
+});
+
+test('older rules with one group name and two colours give the newest colour, whatever the tab order', async () => {
+  const records = [
+    rule('tracker.example/*', 'Work', { color: 'red', updatedAt: 2 }),
+    rule('wiki.example/*', 'Work', { color: 'blue', updatedAt: 1 }),
+    rule('low.example/*', 'Work', { color: 'green', updatedAt: 3, confidence: 0.2 })
+  ];
+  const open = [{ id: 1, url: 'https://wiki.example/' }, { id: 2, url: 'https://tracker.example/' }];
+  for (const order of [open, [...open].reverse()]) {
+    installStorage(records);
+    const { matchedGroups } = await LearningCache.classifyExplicit(order);
+    assert.deepEqual(matchedGroups.map(group => [group.name, group.color, group.tabs.length]), [['Work', 'red', 2]]);
+  }
+});
+
+test('describing many rules of one host prepares each rule a fixed number of times', () => {
+  const records = Array.from({ length: 100 }, (_, i) => rule(`git.example/team/project-${i}/*`, `Project ${i}`));
+  const build = LearningCache.buildDomainIndex;
+  let builds = 0;
+  LearningCache.buildDomainIndex = function (rules) { builds++; return build.call(this, rules); };
+  try {
+    const states = LearningCache.describeRules([...records, rule('git.example/*', 'Git')]);
+    assert.ok(states.every(state => state.active));
+    assert.equal(states.at(-1).overlaps.length, 100);
+    assert.deepEqual(states[0].overlaps, ['git.example/*']);
+  } finally {
+    LearningCache.buildDomainIndex = build;
+  }
+  assert.ok(builds <= 2 * (records.length + 1), `${builds} index builds`);
 });

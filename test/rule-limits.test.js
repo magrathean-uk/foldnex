@@ -86,7 +86,7 @@ test('an exactly full final batch reports no unprocessed entries', async () => {
   assert.deepEqual([result.added, result.unprocessed, result.total], [3, 0, MAX]);
 });
 
-test('manual, import and correction paths share one normalisation', () => {
+test('manual additions and imports share one normalisation', () => {
   const messy = { pattern: ' HTTPS://WWW.Example.COM/**path ', category: ` ${'x'.repeat(60)} `, color: 'PURPLE' };
   const { rule } = LearningCache.normaliseRule(messy);
   assert.deepEqual(rule, { pattern: 'example.com/*path', category: 'x'.repeat(40), color: 'purple' });
@@ -95,47 +95,63 @@ test('manual, import and correction paths share one normalisation', () => {
   assert.equal(LearningCache.normaliseRule({ pattern: 'x.example/*', category: 'T', color: 'nope' }).rule.color, 'blue');
 });
 
-test('learnUserCorrections at capacity keeps every record and refuses only the new pattern', async () => {
-  const local = installStorage(stored(MAX));
-  const refused = await LearningCache.learnUserCorrections(['https://brand-new.example/page'], 'Fresh', 'red');
-  assert.equal(refused.unprocessed, 1);
-  assert.deepEqual(local[KEY], stored(MAX));
+test('deleting a rule leaves records that cannot be read, and such a record can be deleted by itself', async () => {
+  const odd = [{ pattern: 'x'.repeat(300), category: 'Long' }, { pattern: 7, note: 'hand edited' }, null];
+  const local = installStorage([odd[0], ...stored(2), odd[1], odd[2]]);
+  assert.ok(await LearningCache.deleteRule('SITE0.example/*'));
+  assert.deepEqual(local[KEY], [odd[0], stored(2)[1], odd[1], odd[2]]);
 
-  const updated = await LearningCache.learnUserCorrections(['https://site7.example/'], 'Moved', 'red');
-  assert.equal(updated.updated, 1);
-  assert.equal(local[KEY].length, MAX);
-  assert.equal(local[KEY][7].category, 'Moved');
-  assert.equal(local[KEY][7].matchCount, 2);
+  assert.deepEqual(await LearningCache.getStoredRules(), local[KEY], 'the list for Settings holds every record');
+  assert.equal((await LearningCache.getRules()).length, 1, 'grouping reads valid rules only');
+  assert.deepEqual(LearningCache.describeRules(await LearningCache.getStoredRules()).map(state => state.code),
+    ['invalid', 'active', 'invalid', 'invalid']);
+
+  assert.ok(await LearningCache.deleteRule((await LearningCache.getStoredRules())[2]));
+  assert.ok(await LearningCache.deleteRule(null));
+  assert.deepEqual(local[KEY], [odd[0], stored(2)[1]]);
+  assert.equal(await LearningCache.deleteRule('absent.example/*'), null);
 });
 
-test('learnUserCorrections never shrinks storage that is already over the limit', async () => {
-  const local = installStorage(stored(MAX + 5));
-  await LearningCache.learnUserCorrections(['https://site1.example/'], 'Moved', 'red');
-  assert.equal(local[KEY].length, MAX + 5);
+test('a deleted rule comes back as the record it was, unless the rules changed since', async () => {
+  const observed = { ...stored(1)[0], source: 'ai_observation', confidence: 0.4 };
+  const local = installStorage([...stored(3).slice(1), observed]);
+  const before = await LearningCache.getStoredRules();
+  const removed = await LearningCache.deleteRule(observed.pattern);
+  assert.equal(removed.after.length, 2);
+  assert.equal(await LearningCache.restoreRules(removed), true);
+  assert.deepEqual(local[KEY], before);
+
+  const undo = await LearningCache.deleteRule(observed.pattern);
+  await LearningCache.applyRules([entry('later')]);
+  const changed = structuredClone(local[KEY]);
+  assert.equal(await LearningCache.restoreRules(undo), false);
+  assert.deepEqual(local[KEY], changed);
 });
 
-test('corrections at 299 fill the last slot as the newest rule, not drop it', async () => {
-  const local = installStorage(stored(MAX - 1));
-  await LearningCache.learnUserCorrections(['https://last.example/'], 'Last', 'red');
-  assert.equal(local[KEY].length, MAX);
-  assert.equal(local[KEY].at(-1).category, 'Last');
+test('rules of one group share the colour chosen last, and an entry without a colour takes it', async () => {
+  const local = installStorage([...stored(1), { ...stored(2)[1], category: 'Work', color: 'red' }]);
+  const colours = () => local[KEY].map(rule => [rule.category, rule.color]);
+  await LearningCache.applyRules([{ pattern: 'wiki.example/*', category: 'work', color: 'green' }]);
+  assert.deepEqual(colours(), [['Group 0', 'blue'], ['Work', 'green'], ['work', 'green']]);
+  assert.equal(local[KEY][1].updatedAt, 1, 'a new colour is not a new rule');
+
+  await LearningCache.applyRules([
+    { pattern: 'tracker.example/*', category: 'Work' },
+    { pattern: 'other.example/*', category: 'Work', color: 'teal' }
+  ]);
+  assert.deepEqual(colours().slice(1), [['Work', 'green'], ['work', 'green'], ['Work', 'green'], ['Work', 'green']]);
+  assert.equal(LearningCache.groupColour(local[KEY], ' WORK '), 'green');
+  assert.equal(LearningCache.groupColour(local[KEY], 'Unknown'), null);
 });
 
-test('learning from groups prunes observed rules but never a user rule', async () => {
-  const observed = stored(5, { userOverride: undefined, source: 'ai_observation', confidence: 0.5 })
-    .map((r, i) => ({ ...r, pattern: `seen${i}.example/*` }));
-  const local = installStorage([...stored(MAX), ...observed]);
-  const before = local[KEY].length;
-  assert.equal(typeof LearningCache.learnFromGroupings, 'function');
-  await LearningCache.learnFromGroupings([{ name: 'Fresh', color: 'red', tabs: [{ url: 'https://another.example/x' }] }]);
-  const after = local[KEY];
-  assert.ok(before > MAX);
-  assert.equal(after.filter(r => r.userOverride).length, MAX, 'all user rules kept');
-  assert.equal(after.length, MAX, 'observed rules pruned to the cap');
-});
-
-test('user rules beyond the cap are not dropped by learning', async () => {
-  const local = installStorage(stored(MAX + 10));
-  await LearningCache.learnFromGroupings([{ name: 'Fresh', color: 'red', tabs: [{ url: 'https://another.example/x' }] }]);
-  assert.equal(local[KEY].filter(r => r.userOverride).length, MAX + 10);
+test('a rule cannot send tabs to Review Later, and an import counts why', async () => {
+  const local = installStorage(stored(1, { category: 'Review Later' }));
+  for (const category of ['Review Later', ' review  LATER ']) {
+    const refused = LearningCache.normaliseRule({ pattern: 'news.example/*', category });
+    assert.equal(refused.code, 'reserved-name');
+    assert.match(refused.error, /Review Later/);
+  }
+  const result = await LearningCache.applyRules([{ pattern: 'news.example/*', category: 'Review Later' }, { pattern: '*', category: 'Bad' }, entry('good')]);
+  assert.deepEqual([result.added, result.invalid, result.reserved], [1, 2, 1]);
+  assert.equal(local[KEY][0].category, 'Review Later', 'a rule saved earlier stays as it is');
 });

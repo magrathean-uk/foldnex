@@ -1,6 +1,6 @@
 # Documentation
 
-Foldnex's documentation complements the [README](../README.md). Use the [changelog](../CHANGELOG.md) to find source changes and the published Store version.
+Foldnex's documentation complements the [README](../README.md). Use the [changelog](../CHANGELOG.md) to find source changes. The [Chrome Web Store item](https://chromewebstore.google.com/detail/foldnex-tab-organizer/iidmcfmbpmklepkklmjiaknjjjjajfjf?hl=en-GB) shows the published version.
 
 ## Using Foldnex
 

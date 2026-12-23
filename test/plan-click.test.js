@@ -146,6 +146,48 @@ test('a second click while the late plan is in flight sends nothing, applies not
   }
 });
 
+test('a repeated click after a tab was moved by hand keeps the pending request, and its answer fits the strip as it now is', async () => {
+  const W = 309;
+  const tabs = makeTabs(W, 30900);
+  installBrowser(tabs);
+  let release;
+  const provider = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
+  try {
+    assert.equal((await executeTabGrouping(W, OPENAI, { budgetMs: 300 })).source, 'plan-pending');
+    tabs[0].groupId = 42;
+    const repeat = await executeTabGrouping(W, OPENAI);
+    assert.equal(repeat.source, 'plan-pending');
+    assert.equal(tabs[0].groupId, 42, 'the strip is left as it is');
+    release();
+    assert.ok(await waitFor(async () => Boolean(await getPlanOffer(W, { verify: true, settings: OPENAI }))), 'the answer is offered');
+    assert.equal(provider.requests.length, 1);
+    assert.equal((await applyPlanOffer(W, OPENAI)).success, true);
+  } finally {
+    release();
+    provider.restore();
+  }
+});
+
+test('closing duplicates takes no time from the model', async () => {
+  const W = 310;
+  const tabs = makeTabs(W, 31000);
+  tabs.push({ ...tabs[0], id: 31090, index: 8, active: false });
+  installBrowser(tabs);
+  // The close alone takes longer than the budget leaves for the answer.
+  chrome.tabs.remove = async id => {
+    await sleep(1200);
+    tabs.splice(tabs.findIndex(tab => tab.id === id), 1);
+  };
+  const provider = installProvider();
+  try {
+    const result = await executeTabGrouping(W, OPENAI, { budgetMs: 1600 });
+    assert.equal(result.duplicateTabsClosed, 1);
+    assert.equal(result.source, 'cloud-plan');
+  } finally {
+    provider.restore();
+  }
+});
+
 test('a provider failure or an unusable answer falls back locally with no offer and no cache', async () => {
   // A valid Review Later-only answer is not a failure: test/plan-fix.test.js covers it.
   for (const [options, code] of [[{ status: 500 }, 'provider_error'], [{ status: 401 }, 'auth'], [{ raw: 'not json at all' }, 'provider_error'],

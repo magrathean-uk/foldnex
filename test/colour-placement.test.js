@@ -98,3 +98,17 @@ test('Review Later keeps grey beside another grey group, and batches stay consis
   assert.equal(merged[0].color, 'grey');
   assert.deepEqual(merged[0].tabIds, [1, 2]);
 });
+
+test('By site category: a rule that names a category\'s group gives it the rule\'s colour, but Review Later stays grey', async () => {
+  const tabs = makeTabs(1, 300, { count: 6 });
+  tabs[0].url = 'https://mail.google.com/mail/first';
+  tabs[1].url = 'https://mail.google.com/mail/second';
+  tabs[2].url = 'https://wiki.example.com/mail';
+  tabs[3].url = 'https://notes.example.com/later';
+  const { local, calls } = installBrowser(tabs);
+  addRule(local, 'wiki.example.com', 'Email', 'red');
+  addRule(local, 'notes.example.com', 'Review Later', 'red');
+  const result = await executeTabGrouping(1, { provider: 'offline', groupingStrategy: 'site' });
+  assert.deepEqual(result.groups.map(group => [group.name, group.tabIds.length]), [['Email', 3], ['Review Later', 3]]);
+  assert.deepEqual(colourByTitle(calls), { Email: 'red', 'Review Later': 'grey' });
+});

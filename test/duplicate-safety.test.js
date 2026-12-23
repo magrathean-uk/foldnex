@@ -11,6 +11,9 @@ function fixture(extra = []) {
   ];
   const initial = tabs.map(tab => ({ ...tab }));
   globalThis.chrome = { tabs: {
+    async query({ windowId }) {
+      return tabs.filter(tab => tab.windowId === windowId && !tab.missing).map(tab => ({ ...tab }));
+    },
     async get(id) {
       const tab = tabs.find(item => item.id === id);
       if (!tab) throw new Error('tab missing');
@@ -41,6 +44,46 @@ test('rechecks the survivor before each removal', async () => {
   };
   assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 0 });
   assert.deepEqual(tabs.map(tab => tab.id), [1, 3]);
+});
+
+test('a copy that is pinned, played or shown between two reads is not closed', async () => {
+  for (const change of [{ pinned: true }, { audible: true }, { active: true }, { splitViewId: 4 }]) {
+    const { tabs, initial } = fixture();
+    tabs.pop();
+    initial.pop();
+    const [survivor, copy] = tabs;
+    const { get, query, remove } = chrome.tabs;
+    let reads = 0;
+    // The person acts just before the second read.
+    const before = read => async argument => {
+      if (++reads === 2) {
+        if (change.active) survivor.active = false;
+        Object.assign(copy, change);
+      }
+      return read(argument);
+    };
+    Object.assign(chrome.tabs, { get: before(get), query: before(query) });
+    const closedAs = [];
+    chrome.tabs.remove = async id => {
+      closedAs.push({ ...copy });
+      return remove(id);
+    };
+    await eliminateDuplicateTabs(initial, 7);
+    const [key] = Object.keys(change);
+    assert.ok(closedAs.every(tab => tab[key] !== change[key]), key);
+  }
+});
+
+test('a drag that hides the tabs for a moment does not keep a copy open', async () => {
+  const { tabs, initial } = fixture();
+  const { query } = chrome.tabs;
+  let tries = 0;
+  chrome.tabs.query = async options => {
+    if (++tries < 3) throw new Error('Tabs cannot be queried right now (user may be dragging a tab).');
+    return query(options);
+  };
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 2, refused: 0 });
+  assert.deepEqual(tabs.map(tab => tab.id), [1]);
 });
 
 test('leaves candidates with a pending navigation or different privacy state', async () => {
@@ -163,6 +206,7 @@ function groupedFixture(values, onGroup = () => {}) {
     for (const id of tabIds) Object.assign(tabs.find(tab => tab.id === id), { groupId, index: 9 });
     return groupId;
   };
+  chrome.tabs.ungroup = async ids => { for (const id of ids) tabs.find(tab => tab.id === id).groupId = -1; };
   return { tabs, initial, joins };
 }
 
@@ -185,15 +229,68 @@ test('a survivor that is grouped or pinned joins nothing, nor does one whose cop
   }
 });
 
-test('a copy that changes while the survivor joins its group stays open, and so does one whose group refuses the survivor', async () => {
-  for (const change of [
-    tabs => { tabs[1].active = true; },
-    tabs => { tabs[1].url = 'https://elsewhere.test/'; },
-    tabs => { tabs[0].pendingUrl = 'https://elsewhere.test/'; },
-    () => { throw new Error('Tabs cannot be edited right now (user may be dragging a tab).'); }
+const THIRD_PAGE = { url: 'https://example.test/third' };
+const refuseDrag = () => { throw new Error('Tabs cannot be edited right now (user may be dragging a tab).'); };
+
+test('a copy that changes while the survivor joins its group stays open, and so does one whose group refuses the survivor', { timeout: 20000 }, async () => {
+  for (const [change, refused] of [
+    [tabs => { tabs[1].active = true; }, 0],
+    [tabs => { tabs[1].url = 'https://elsewhere.test/'; }, 0],
+    [tabs => { tabs[0].pendingUrl = 'https://elsewhere.test/'; }, 0],
+    [refuseDrag, 1]
   ]) {
-    const { tabs, initial } = groupedFixture([{}, { groupId: 5 }, { url: 'https://example.test/third' }], change);
-    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
+    const { tabs, initial } = groupedFixture([{}, { groupId: 5 }, THIRD_PAGE], change);
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused });
     assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+    assert.equal(tabs[0].groupId, -1, 'the survivor is in no group, as before');
   }
+});
+
+test('a short drag delays the survivor joining the group, and both copies are read again after it', async () => {
+  let tries = 0;
+  const waiting = groupedFixture([{}, { groupId: 5 }, THIRD_PAGE], () => { if (++tries < 3) refuseDrag(); });
+  assert.deepEqual(await eliminateDuplicateTabs(waiting.initial, 7), { closed: 1, refused: 0 });
+  assert.deepEqual(waiting.tabs.map(tab => [tab.id, tab.groupId]), [[1, 5], [3, -1]]);
+
+  const changed = groupedFixture([{}, { groupId: 5 }, THIRD_PAGE], tabs => {
+    tabs[1].url = 'https://elsewhere.test/';
+    refuseDrag();
+  });
+  assert.deepEqual(await eliminateDuplicateTabs(changed.initial, 7), { closed: 0, refused: 0 });
+  assert.equal(changed.joins.length, 1, 'a pair that no longer matches is not tried again');
+  assert.equal(changed.tabs[0].groupId, -1);
+});
+
+test('a survivor leaves the group again when its copy stays open, but not when it was grouped before', async () => {
+  for (const [before, after] of [[-1, -1], [5, 5]]) {
+    const { tabs, initial } = groupedFixture([{ groupId: before }, { groupId: 5 }, THIRD_PAGE]);
+    chrome.tabs.remove = async () => {};
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 1 });
+    assert.deepEqual(tabs.map(tab => tab.groupId), [after, 5, -1]);
+  }
+});
+
+test('a tab in a split view is never closed, and is the copy that stays', async () => {
+  const split = fixture();
+  for (const list of [split.tabs, split.initial]) {
+    list[1].splitViewId = 4;
+    list[2].splitViewId = -1;
+  }
+  assert.deepEqual(await eliminateDuplicateTabs(split.initial, 7), { closed: 1, refused: 0 });
+  assert.deepEqual(split.tabs.map(tab => tab.id), [1, 2]);
+
+  // Put into a split view after the window was read.
+  const late = fixture();
+  late.tabs[1].splitViewId = 4;
+  assert.deepEqual(await eliminateDuplicateTabs(late.initial, 7), { closed: 1, refused: 0 });
+  assert.deepEqual(late.tabs.map(tab => tab.id), [1, 2]);
+
+  const inactive = fixture();
+  for (const list of [inactive.tabs, inactive.initial]) {
+    list[0].active = false;
+    list[0].lastAccessed = 9;
+    list[1].splitViewId = 4;
+  }
+  assert.deepEqual(await eliminateDuplicateTabs(inactive.initial, 7), { closed: 2, refused: 0 });
+  assert.deepEqual(inactive.tabs.map(tab => tab.id), [2]);
 });

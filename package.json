@@ -5,8 +5,12 @@
   "license": "MIT",
   "author": "MAGRATHEAN UK LTD <contact@magrathean.uk>",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test",
+    "check": "for file in background.js popup.js options/options.js src/*.js; do node --check \"$file\" || exit 1; done",
     "package:store": "bash scripts/package-store.sh"
   }
 }

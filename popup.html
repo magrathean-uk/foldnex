@@ -12,7 +12,7 @@
   <main class="container">
     <header class="band">
       <div class="brand">
-        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><path class="brand-mark-tile" d="M7.5 0h17A7.5 7.5 0 0 1 32 7.5v17a7.5 7.5 0 0 1-7.5 7.5h-17A7.5 7.5 0 0 1 0 24.5v-17A7.5 7.5 0 0 1 7.5 0Z"/><path class="brand-mark-lines" d="M8 10.7h16M8 16h11.3M8 21.3h6.7"/></svg>
+        <img class="brand-mark" src="icons/icon48.png" alt="">
         <span class="brand-title">Foldnex</span>
       </div>
       <button id="btnOptions" class="icon-btn" type="button" aria-label="Open settings" title="Open settings">
@@ -24,27 +24,37 @@
       <p id="windowKicker" class="kicker">This window</p>
       <p id="tabCountLabel" class="tab-count">Scanning tabs</p>
       <div class="facts">
-        <p id="idleFacts" class="facts-line"><span id="statDuplicates" class="hidden"></span><span id="factsDot" class="dot hidden" aria-hidden="true">·</span><span id="statLastGrouped">No cleanup yet</span></p>
         <div id="statusBox" class="status-box hidden" role="status" aria-live="polite">
           <span id="statusWord" class="status-word"></span><span class="dot" aria-hidden="true">·</span><span id="statusMessage" class="status-msg"></span>
         </div>
+        <!-- Beside a result that was reused: plan this window anew. -->
+        <button id="btnFreshPlan" class="link-btn fresh-btn hidden" type="button">Group again from scratch</button>
       </div>
     </section>
     <div id="activityMeter" class="meter hidden" aria-hidden="true"><i></i></div>
 
     <div class="act">
-      <!-- One compact block of what the action will do and where tab data may go. -->
+      <!-- What the action will do, then the pages it will close. -->
       <div id="decision" class="decision" role="status" aria-live="polite">
         <p id="decisionWindow" class="decision-line">Reading this window</p>
-        <p id="decisionDestination" class="decision-line hidden"></p>
         <button id="btnRetryScan" class="link-btn decision-retry hidden" type="button">Retry</button>
+      </div>
+      <div id="closing" class="closing hidden">
+        <button id="btnClosing" class="link-btn closing-toggle" type="button" aria-expanded="false" aria-controls="closingList">
+          Which tabs will close
+          <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+        <ul id="closingList" class="register-list hidden"></ul>
       </div>
       <button id="btnGroupTabs" class="primary-btn" type="button" disabled>
         <span class="btn-text">Clean up and group</span>
         <kbd id="tabShortcut" class="shortcut hidden"></kbd>
         <svg class="ico btn-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </button>
-      <p id="actionNote" class="action-note">Only tabs with the same address and title close. Foldnex cannot see what you typed into a page. Ungrouping does not reopen closed tabs.</p>
+      <!-- Where tab data may go. -->
+      <p id="decisionDestination" class="action-note hidden" role="status" aria-live="polite"></p>
+      <!-- Shown when the action would close a tab. -->
+      <p id="actionNote" class="action-note hidden">Only tabs with the same address and title close. Foldnex cannot see what you typed into a page. Ungrouping does not reopen closed tabs.</p>
     </div>
 
     <!-- A model plan that arrived after its cleanup; applied only on Apply. -->
@@ -84,26 +94,20 @@
         </fieldset>
         <div class="engine-field">
           <label class="field-label" for="providerSelect">Task engine</label>
-          <select id="providerSelect" class="select-input" aria-label="Grouping engine">
-            <option value="offline">Offline smart mode · local</option>
-            <option value="gemini_api">Google Gemini</option>
-            <option value="openai">OpenAI</option>
-            <option value="xai">xAI · Grok</option>
-            <option value="groq">Groq</option>
-            <option value="openrouter">OpenRouter</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="cerebras">Cerebras</option>
-            <option value="ollama">Ollama</option>
-          </select>
+          <select id="providerSelect" class="select-input" aria-label="Grouping engine"></select>
         </div>
         <p id="modelReasoningSummary" class="engine-meta hidden"></p>
         <button id="btnEngineSettings" class="link-btn" type="button">Engine settings</button>
       </div>
     </section>
 
-    <!-- Engine problems, and a private window, as one washed note. -->
+    <!-- An engine problem with its reason first, or what a private window does, as one washed note. -->
     <div id="engineNote" class="note hidden">
-      <b id="engineNoteWord"></b> <span id="engineNoteAction" class="hidden"></span> <span id="engineHint" class="engine-hint hidden"></span>
+      <b id="engineNoteWord"></b> <span id="engineNoteAction" class="hidden"></span> <span id="engineHint" class="hidden"></span>
+      <span id="engineNoteActions" class="note-actions hidden">
+        <button id="btnNoteSettings" class="link-btn" type="button">Open engine settings</button>
+        <button id="btnUseOffline" class="link-btn" type="button">Use Offline smart mode</button>
+      </span>
     </div>
 
     <div class="row toggle-row">
@@ -118,7 +122,7 @@
     </div>
 
     <div class="act act-quiet">
-      <button id="btnUngroup" class="link-btn quiet-btn" type="button">Ungroup this window</button>
+      <button id="btnUngroup" class="link-btn" type="button">Ungroup this window</button>
     </div>
 
     <!-- First-run choice, shown until setupChoice is saved. Clean up stays usable. -->
@@ -160,7 +164,7 @@
       <button id="btnGroupRegister" class="row register-toggle" type="button" aria-expanded="false" aria-controls="groupList">
         <span class="row-k">
           <b id="groupSummary">Groups</b>
-          <span id="groupCreated" class="hidden"></span>
+          <span id="statLastGrouped">No cleanup yet</span>
         </span>
         <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 6l6 6-6 6"/></svg>
       </button>

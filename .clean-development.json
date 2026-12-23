@@ -11,22 +11,22 @@
     "unit-tests": {
       "host": "linux",
       "cmd": "npm test",
-      "reason": "node --test; chrome APIs are mocked, no browser needed; proven on Hostman 2 Dec 2026 (416 pass)"
+      "reason": "node --test; Chrome is replaced by stand-ins, no browser needed"
     },
     "syntax-check": {
       "host": "linux",
-      "cmd": "for file in background.js popup.js options/options.js src/*.js; do node --check \"$file\" || exit 1; done",
+      "cmd": "npm run check",
       "reason": "pure node syntax check"
     },
     "diff-check": {
       "host": "mac",
-      "cmd": "git diff --check",
-      "reason": "needs the local .git index; hostman-run and win-run copy the tree without .git, so the check would see nothing"
+      "cmd": "git diff --check --merge-base origin/main",
+      "reason": "needs the .git folder, which the copy on the worker does not have"
     },
     "package-store": {
-      "host": "linux",
+      "host": "mac",
       "cmd": "npm run package:store",
-      "reason": "bash zip packaging of the Chrome Web Store archive"
+      "reason": "packages the tagged commit, so it needs the .git folder, which the copy on the worker does not have"
     }
   }
 }

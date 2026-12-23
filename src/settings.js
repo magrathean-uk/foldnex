@@ -1,6 +1,6 @@
-import { ANTHROPIC_PROFILE_KEY, registerAnthropicModelProfile } from './ai-engine.js';
+import { ANTHROPIC_PROFILE_KEY, PROVIDER_CATALOG, registerAnthropicModelProfile } from './ai-engine.js';
 
-/** Shared settings reads, engine-choice writes, atomic legacy credential migration and the moves off Gemini Nano and the label pipeline. */
+/** Shared settings reads, engine-choice writes, atomic legacy credential migration and the moves off Gemini Nano, the label pipeline and an own OpenAI address. */
 export const PROVIDER_SECRET_KEYS = Object.freeze([
   'geminiApiKey', 'anthropicApiKey', 'openaiApiKey', 'openaiOAuthToken', 'xaiApiKey',
   'groqApiKey', 'openrouterApiKey', 'deepseekApiKey', 'cerebrasApiKey', 'ollamaApiKey'
@@ -59,6 +59,51 @@ async function retireNano(preferences, localRetired) {
   await removeBestEffort(chrome.storage.local, localRetired);
 }
 
+// Version 1.0.0 let a person point the OpenAI engine at any server, their own
+// computer included. The address is fixed now, so titles meant for that server
+// would go to OpenAI. Such an engine becomes Offline smart mode once, and this
+// Sync flag lets the popup say why until the person has read it.
+const RETIRED_OPENAI_ADDRESS = 'openaiBaseUrl';
+export const OPENAI_ADDRESS_NOTICE_KEY = 'openaiAddressNotice';
+
+/** Whether a saved address leads to another server than the OpenAI engine's own. */
+function isOtherServer(address) {
+  const saved = String(address || '').trim();
+  if (!saved) return false;
+  try {
+    return new URL(saved).origin !== new URL(PROVIDER_CATALOG.openai.baseUrl).origin;
+  } catch {
+    // Not an address of OpenAI either, such as one without its scheme.
+    return true;
+  }
+}
+
+async function retireOpenaiAddress(preferences) {
+  if (!Object.hasOwn(preferences, RETIRED_OPENAI_ADDRESS)) return;
+  if (preferences.provider === 'openai' && isOtherServer(preferences[RETIRED_OPENAI_ADDRESS])) {
+    // Re-read just before the write, as above: a choice saved meanwhile is kept.
+    const keys = ['provider', 'setupChoice'];
+    const fresh = await chrome.storage.sync.get(keys);
+    for (const key of keys) {
+      if (Object.hasOwn(fresh, key)) preferences[key] = fresh[key]; else delete preferences[key];
+    }
+    if (preferences.provider === 'openai') {
+      const update = {
+        provider: 'offline',
+        [OPENAI_ADDRESS_NOTICE_KEY]: true,
+        // Emptied in the same write, so a failed removal below cannot undo a
+        // later, deliberate choice of OpenAI.
+        [RETIRED_OPENAI_ADDRESS]: '',
+        ...(preferences.setupChoice === 'cloud' ? { setupChoice: 'offline' } : {})
+      };
+      await chrome.storage.sync.set(update);
+      Object.assign(preferences, update);
+    }
+  }
+  delete preferences[RETIRED_OPENAI_ADDRESS];
+  await removeBestEffort(chrome.storage.sync, [RETIRED_OPENAI_ADDRESS]);
+}
+
 async function removeBestEffort(area, keys) {
   if (!keys.length) return;
   try {
@@ -83,6 +128,7 @@ export function loadSettings() {
     const localRetired = RETIRED_LOCAL_KEYS.filter(key => Object.hasOwn(local, key));
     for (const key of localRetired) delete local[key];
     await retireNano(preferences, localRetired);
+    await retireOpenaiAddress(preferences);
     const legacyKeys = PROVIDER_SECRET_KEYS.filter(key => Object.hasOwn(preferences, key));
     const migrated = {};
     for (const key of legacyKeys) {

@@ -1,6 +1,5 @@
 /**
- * Foldnex - Cache & Fast Learning Engine
- * Provides instant 0ms local classification using learned URL pattern memory.
+ * Foldnex - rules, stored results, remembered group names, plans and offers.
  */
 
 import { CATEGORY_KEYS, GROUP_NAME_LIMIT, REVIEW_GROUP_NAME } from './label-vocabulary.js';
@@ -30,15 +29,9 @@ const TAB_LABELS_KEY = 'foldnex_tab_labels_v1';
 const PLAN_MEMORY_KEY = 'foldnex_plan_memory_v1';
 const PLAN_MEMORY_VERSION = 1;
 const USER_NAME_TTL_MS = 90 * DAY_MS;
-const MODEL_NAME_TTL_MS = 14 * DAY_MS;
 const MAX_NAME_RECORDS = 120;
-const MAX_ADVICE_PAIRS = 200;
-const MAX_ADVICE_SCOPES = 12;
-const MAX_NAME_TOKEN_HASHES = 8;
 const MAX_NAME_FINGERPRINTS = 60;
 const MAX_NAME_KEYS = 32;
-const MAX_STORED_NAME_LENGTH = 40;
-const MODEL_NAME_SOURCES = new Set(['cloud', 'nano']);
 const RESET_EPOCH_KEY = 'foldnex_reset_epoch';
 const WINDOW_PLAN_PREFIX = 'foldnex_window_plan_v1:';
 const WINDOW_PLAN_VERSION = 1;
@@ -49,9 +42,23 @@ const CHROME_COLORS = new Set(['grey', 'blue', 'red', 'yellow', 'green', 'pink',
 const CATEGORY_KEY_SET = new Set(CATEGORY_KEYS);
 export const MAX_RULE_PATTERN_LENGTH = 200;
 /** Records below this confidence are left out of the matching index. */
-export const RULE_MATCH_THRESHOLD = 0.6;
+const RULE_MATCH_THRESHOLD = 0.6;
 /** Longest group name a rule keeps; normaliseRule shortens anything longer. */
-export const MAX_RULE_CATEGORY_LENGTH = 40;
+const MAX_RULE_CATEGORY_LENGTH = 40;
+
+// Endings under which unrelated sites live, so no rule may cover all of one.
+// Close to the lists in site-clusterer.js, kept here because importing that
+// module would create an import cycle.
+const REGISTRY_LABELS = new Set([
+  'com', 'co', 'org', 'or', 'net', 'ne', 'edu', 'ac', 'sch', 'mil',
+  'gov', 'govt', 'gob', 'gub', 'gouv', 'go'
+]);
+const SHARED_HOST_ENDINGS = new Set([
+  'github.io', 'gitlab.io', 'blogspot.com', 'vercel.app', 'netlify.app',
+  'pages.dev', 'workers.dev', 'web.app', 'firebaseapp.com', 'herokuapp.com',
+  'onrender.com', 'fly.dev', 'azurewebsites.net', 'cloudfront.net',
+  'amazonaws.com', 'me.uk', 'ltd.uk', 'plc.uk', 'id.au', 'uk.com', 'eu.org'
+]);
 
 /**
  * Read-modify-write caches share one chain in each extension context to stop
@@ -138,7 +145,8 @@ export function sanitizeUrl(rawUrl, { maxPath = 80 } = {}) {
       }
     }
 
-    let host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    // A final dot names the same host.
+    let host = parsed.hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase();
     let pathname = parsed.pathname.replace(/\/+$/, ''); // strip trailing slashes
     if (pathname.length > maxPath) {
       pathname = pathname.slice(0, maxPath) + '…';
@@ -155,22 +163,6 @@ export function sanitizeUrl(rawUrl, { maxPath = 80 } = {}) {
       .replace(/^www\./i, '')
       .slice(0, 80);
   }
-}
-
-/** Preserve a route-like hash path without retaining hash query values. */
-export function sanitizeSemanticUrl(rawUrl) {
-  const base = sanitizeUrl(rawUrl);
-  try {
-    const parsed = new URL(rawUrl);
-    const fragment = parsed.hash.slice(1);
-    if (fragment.startsWith('/') || fragment.startsWith('!')) {
-      const route = fragment.split(/[?&=]/, 1)[0].slice(0, 80);
-      return `${base}#${route}`;
-    }
-  } catch {
-    // sanitizeUrl already supplied the conservative fallback.
-  }
-  return base;
 }
 
 /**
@@ -373,11 +365,155 @@ function isValidRule(rule) {
 }
 
 /**
+ * Show percent-encoded characters outside ASCII as themselves, as the address
+ * bar does, so a path typed there and one copied from there compare equal.
+ * Every other code keeps its meaning, and spaces and controls stay encoded.
+ */
+function decodeLetters(text) {
+  return text.replace(/(?:%[89a-f][0-9a-f])+/gi, run => {
+    try {
+      return decodeURIComponent(run).replace(/[\s\u0080-\u009F]/g, char => encodeURIComponent(char));
+    } catch {
+      return run;
+    }
+  });
+}
+
+/**
+ * Rules are compared under this key: the readable form in lower case. A letter
+ * that the matcher does not take for its small form, such as the Turkish İ,
+ * stays as it is, or the saved rule would no longer match its own address.
+ */
+function patternKey(pattern) {
+  return decodeLetters(pattern).replace(/[A-Z\u0080-\uFFFF]/g, char => {
+    const lower = char.toLowerCase();
+    return lower.length === 1 && foldRuleCase(lower) === foldRuleCase(char) ? lower : char;
+  });
+}
+
+/** Top-level names, registry endings such as co.uk, and hosts shared by many sites. */
+function isPublicEnding(host) {
+  const labels = host.split('.');
+  if (labels.length < 2 || SHARED_HOST_ENDINGS.has(host)) return true;
+  return labels.length === 2 && labels[1].length === 2 && REGISTRY_LABELS.has(labels[0]);
+}
+
+/**
+ * The host part of a pattern: { base, below }, where `below` means that
+ * "*.example.com" covers example.com and every host below it. A host that no
+ * address can have, or that covers unrelated sites, gives { code, message }.
+ */
+function readPatternHost(pattern) {
+  const host = pattern.split('/')[0].toLowerCase();
+  const below = host.startsWith('*.');
+  const base = below ? host.slice(2) : host;
+  if (!base) return { code: 'host', message: 'Start with the host, for example "example.com/*".' };
+  if (base.includes('*')) {
+    return { code: 'host-wildcard',
+      message: 'In the host a wildcard works only as "*." at the start: "*.example.com/*" covers example.com and everything below it. Other wildcards belong in the path.' };
+  }
+  let canonical = '';
+  try { canonical = new URL(`https://${base}/`).hostname.replace(/^www\./, ''); } catch { /* handled below */ }
+  if (canonical !== base) {
+    return { code: 'host-form',
+      message: 'The host must be written as the address bar shows it, without a scheme, "www.", port or path-like characters'
+        + (canonical && !canonical.includes('*') ? `; try "${below ? '*.' : ''}${canonical}".` : '.') };
+  }
+  if (below && isPublicEnding(base)) {
+    return { code: 'public-ending',
+      message: `Many unrelated sites share the ending "${base}", so a rule cannot cover everything below it. Name the site, for example "*.example.${base}/*".` };
+  }
+  return { base, below };
+}
+
+/** A rule prepared for matching, or null when it never matches. */
+function compileRule(rule) {
+  if (!isValidRule(rule) || (rule.confidence ?? 1.0) < RULE_MATCH_THRESHOLD) return null;
+  // As in readPage, the final dot of a host does not count.
+  const pattern = decodeLetters(rule.pattern.trim().replace(/\*+/g, '*')).replace(/^([^/]*)\.(?=\/|$)/, '$1');
+  const { base, below } = readPatternHost(pattern);
+  if (!base) return null;
+  // A rule for a site and everything below it is compared as if every address
+  // were on the site itself.
+  const local = below ? pattern.slice(2) : pattern;
+  const page = local.replace(/\/\*$/, '');
+  const wildcardPage = page.includes('*');
+  return {
+    ...rule,
+    prefix: foldRuleCase(page),
+    _base: base,
+    _below: below,
+    // "path" and "path/*" mean the same, so both rank as "path/*".
+    _rank: wildcardPage ? local.length : page.length + 2,
+    _regex: safeGlobToRegExp(local),
+    // "a/*/b/*" covers the page "a/x/b" itself as well as the pages below it.
+    _pageRegex: wildcardPage && page !== local ? safeGlobToRegExp(page) : null
+  };
+}
+
+/** A tab's host and the rest of its address, with and without the query. */
+function readPage(url) {
+  if (!url) return null;
+  const pageUrl = String(url).replace(/^view-source:/i, '');
+  let host;
+  try {
+    host = new URL(pageUrl).hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase();
+  } catch {
+    return null; // a non-standard URL
+  }
+  const address = sanitizeUrl(pageUrl, { maxPath: Infinity });
+  if (!host || !address.startsWith(host)) return null;
+  const rest = foldRuleCase(decodeLetters(address.slice(host.length)));
+  return { host, rests: [rest, rest.split('?', 1)[0]] };
+}
+
+/** Whether a compiled rule covers a page. */
+function ruleCovers(rule, page) {
+  if (page.host !== rule._base && !(rule._below && page.host.endsWith(`.${rule._base}`))) return false;
+  const base = foldRuleCase(rule._base);
+  return page.rests.some(rest => {
+    const address = base + rest;
+    return address === rule.prefix || address.startsWith(rule.prefix + '/')
+      || rule._regex?.test(address) || rule._pageRegex?.test(address);
+  });
+}
+
+function indexKey(rule) {
+  return rule._below ? `*.${rule._base}` : rule._base;
+}
+
+/** The index keys that can hold a rule for a host, the most specific first. */
+function hostKeys(host) {
+  const labels = host.split('.');
+  return [host, ...labels.map((_, position) => `*.${labels.slice(position).join('.')}`)];
+}
+
+/** The rule for a page: the nearest host with a match, then the index order. */
+function matchPage(page, domainIndex) {
+  for (const key of hostKeys(page.host)) {
+    const rule = domainIndex.get(key)?.find(candidate => ruleCovers(candidate, page));
+    if (rule) return rule;
+  }
+  return null;
+}
+
+function savedAt(rule) {
+  return Number(rule.updatedAt ?? rule.createdAt) || 0;
+}
+
+/** A stored record as text, whatever the order of its fields. */
+function recordText(record) {
+  return JSON.stringify(record && typeof record === 'object'
+    ? Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1)) : record);
+}
+
+/**
  * Cache & Learning Storage Manager
  */
 export class LearningCache {
   static STORAGE_KEY = 'foldnex_learned_rules';
   static MAX_RULES = 300;
+  static MAX_RULE_CATEGORY_LENGTH = MAX_RULE_CATEGORY_LENGTH;
 
   static async ensureSchema() {
     const data = await chrome.storage.local.get([LEARNING_SCHEMA_KEY, this.STORAGE_KEY, RESET_EPOCH_KEY]);
@@ -398,109 +534,73 @@ export class LearningCache {
   }
 
   /**
-   * Fetch all learned pattern rules from storage
+   * The stored rules that grouping can read
    * @returns {Promise<Array<{ pattern: string, category: string, color: string, confidence: number, matchCount: number }>>}
    */
   static async getRules() {
-    return (await this.readRules()).rules;
-  }
-
-  /** Rules plus the reset epoch they were read at, for read-modify-write. */
-  static async readRules() {
-    await this.ensureSchema();
-    const data = await chrome.storage.local.get([this.STORAGE_KEY, RESET_EPOCH_KEY]);
-    const stored = Array.isArray(data[this.STORAGE_KEY]) ? data[this.STORAGE_KEY] : [];
-    return { rules: stored.filter(isValidRule), epoch: resetEpochOf(data) };
+    return (await this.readStored()).stored.filter(isValidRule);
   }
 
   /**
-   * Build in-memory domain index for O(1) candidate lookup
+   * Every stored record, including those that are not valid rules, for the list
+   * in Settings. describeRules says why such a record never matches.
+   */
+  static async getStoredRules() {
+    return (await this.readStored()).stored;
+  }
+
+  /** The stored list plus the reset epoch it was read at, for read-modify-write. */
+  static async readStored() {
+    await this.ensureSchema();
+    const data = await chrome.storage.local.get([this.STORAGE_KEY, RESET_EPOCH_KEY]);
+    return { stored: Array.isArray(data[this.STORAGE_KEY]) ? data[this.STORAGE_KEY] : [], epoch: resetEpochOf(data) };
+  }
+
+  /**
+   * Index the rules by host, or by "*.host" for a rule that also covers the
+   * hosts below it. Each list is in the order in which its rules win: the
+   * longer pattern, then the rule saved last, then the later one.
    */
   static buildDomainIndex(rules) {
     const domainMap = new Map();
     for (const rule of Array.isArray(rules) ? rules : []) {
-      if (!isValidRule(rule)) continue;
-      if ((rule.confidence ?? 1.0) < RULE_MATCH_THRESHOLD) continue;
-      const pattern = rule.pattern.trim().replace(/\*+/g, '*');
-      const host = pattern.split('/')[0].toLowerCase();
-      if (!domainMap.has(host)) {
-        domainMap.set(host, []);
-      }
-      const page = pattern.replace(/\/\*$/, '');
-      const wildcardPage = page.includes('*');
-      domainMap.get(host).push({
-        ...rule,
-        prefix: foldRuleCase(page),
-        // "path" and "path/*" mean the same, so both rank as "path/*".
-        _rank: wildcardPage ? pattern.length : page.length + 2,
-        _regex: safeGlobToRegExp(pattern),
-        // "a/*/b/*" covers the page "a/x/b" itself as well as the pages below it.
-        _pageRegex: wildcardPage && page !== pattern ? safeGlobToRegExp(page) : null
-      });
+      const compiled = compileRule(rule);
+      if (!compiled) continue;
+      const key = indexKey(compiled);
+      if (domainMap.has(key)) domainMap.get(key).unshift(compiled);
+      else domainMap.set(key, [compiled]);
+    }
+    for (const candidates of domainMap.values()) {
+      candidates.sort((a, b) => b._rank - a._rank || savedAt(b) - savedAt(a));
     }
     return domainMap;
   }
 
   /**
-   * Find matching rule for a tab using domain-indexed matching. A rule matches
-   * the address with its kept query values or without any query, so a rule for a
-   * site or path holds whatever the query. The longer pattern wins, then the
-   * rule saved last. A view-source: tab is matched by the page it shows.
+   * Find the rule for a tab. A rule matches the address with its kept query
+   * values or without any query, so a rule for a site or path holds whatever
+   * the query. A rule for the exact host wins over one for a site above it, and
+   * a nearer site over a farther one; on the same host the longer pattern wins,
+   * then the rule saved last. A view-source: tab is matched by the page it shows.
    */
   static matchUrl(url, domainIndex) {
-    if (!url || !domainIndex) return null;
-    const pageUrl = String(url).replace(/^view-source:/i, '');
-    const sanitized = foldRuleCase(sanitizeUrl(pageUrl, { maxPath: Infinity }));
-    const addresses = [sanitized, sanitized.split('?', 1)[0]];
-
-    try {
-      const host = new URL(pageUrl).hostname.replace(/^www\./, '').toLowerCase();
-      const candidates = domainIndex.get(host);
-      if (!candidates || candidates.length === 0) return null;
-
-      const savedAt = rule => Number(rule.updatedAt ?? rule.createdAt) || 0;
-      const ranked = candidates
-        .map((rule, position) => ({ rule, position }))
-        .sort((a, b) => b.rule._rank - a.rule._rank || savedAt(b.rule) - savedAt(a.rule) || b.position - a.position);
-      for (const { rule } of ranked) {
-        if (addresses.some(address => address === rule.prefix || address.startsWith(rule.prefix + '/')
-          || rule._regex?.test(address) || rule._pageRegex?.test(address))) {
-          return rule;
-        }
-      }
-    } catch {
-      // Ignored for non-standard URLs
-    }
-    return null;
+    const page = domainIndex ? readPage(url) : null;
+    return page ? matchPage(page, domainIndex) : null;
   }
 
   /**
-   * Categorize tabs against local learned rules in 0ms using indexed prefix matching.
-   * Returns: { matchedGroups: Array, unmatched: Array }
+   * The colour of a group that rules name: the one of the rule saved last, or
+   * null when no rule names the group. The rule form fills it in for a known name.
    */
-  static async classifyLocal(tabs) {
-    const rules = await this.getRules();
-    const domainIndex = this.buildDomainIndex(rules);
-    const matchedGroups = new Map();
-    const unmatched = [];
-
-    for (const tab of tabs) {
-      const match = this.matchUrl(tab.url, domainIndex);
-      if (match) {
-        if (!matchedGroups.has(match.category)) {
-          matchedGroups.set(match.category, {
-            name: match.category,
-            color: match.color || 'blue',
-            tabs: []
-          });
-        }
-        matchedGroups.get(match.category).tabs.push(tab);
-      } else {
-        unmatched.push(tab);
-      }
+  static groupColour(rules, name) {
+    const wanted = String(name ?? '').trim().toLowerCase();
+    let newest = null;
+    for (const rule of Array.isArray(rules) ? rules : []) {
+      if (!isValidRule(rule) || rule.source !== 'manual_rule' || !CHROME_COLORS.has(rule.color)) continue;
+      if (rule.category.trim().toLowerCase() !== wanted) continue;
+      if (!newest || savedAt(rule) >= savedAt(newest)) newest = rule;
     }
-
-    return { matchedGroups: Array.from(matchedGroups.values()), unmatched };
+    return newest?.color ?? null;
   }
 
   /**
@@ -508,7 +608,8 @@ export class LearningCache {
    * AI observations and group renames are deliberately excluded.
    */
   static async classifyExplicit(tabs) {
-    const rules = (await this.getRules()).filter(rule => rule.source === 'manual_rule');
+    const rules = (await this.getRules()).filter(rule => rule.source === 'manual_rule'
+      && (rule.confidence ?? 1.0) >= RULE_MATCH_THRESHOLD);
     const domainIndex = this.buildDomainIndex(rules);
     const matchedGroups = new Map();
     const matchedTabIds = new Set();
@@ -519,7 +620,9 @@ export class LearningCache {
       if (!matchedGroups.has(match.category)) {
         matchedGroups.set(match.category, {
           name: match.category,
-          color: match.color || 'blue',
+          // Not the matching rule's own colour: older rules with this name can
+          // differ, and then the order of the tabs would choose.
+          color: this.groupColour(rules, match.category) || 'blue',
           tabs: []
         });
       }
@@ -531,79 +634,8 @@ export class LearningCache {
   }
 
   /**
-   * Reinforce / learn from successful AI groupings
-   */
-  static async learnFromGroupings(groups, options) {
-    const origin = await writeOrigin(options);
-    await serializeWrite(async () => {
-      const { rules: existingRules, epoch } = await this.readRules();
-      if (epoch !== origin) return;
-      const ruleMap = new Map(existingRules.map(r => [r.pattern.toLowerCase(), r]));
-
-      for (const group of groups) {
-        if (!group.tabs || group.tabs.length === 0) continue;
-
-        // Group tabs by pattern key
-        const patternCounts = new Map();
-        for (const tab of group.tabs) {
-          if (!tab.url) continue;
-          const key = extractPatternKey(tab.url);
-          if (key && safeGlobToRegExp(key)) {
-            patternCounts.set(key, (patternCounts.get(key) || 0) + 1);
-          }
-        }
-
-        for (const [pattern, count] of patternCounts.entries()) {
-          const lowerKey = pattern.toLowerCase();
-          const existing = ruleMap.get(lowerKey);
-          if (existing) {
-            if (existing.category.toLowerCase() === group.name.toLowerCase()) {
-              existing.confidence = Math.min(1.0, (existing.confidence || 0.8) + 0.1);
-              existing.matchCount = (existing.matchCount || 0) + count;
-              // matchUrl breaks ties by the rule saved last; an observation is
-              // not a save, so it leaves the date of the user's own rule alone.
-              if (!existing.userOverride) existing.updatedAt = Date.now();
-            }
-          } else if (count >= 1) {
-            // Learn new pattern
-            ruleMap.set(lowerKey, {
-              pattern,
-              category: group.name,
-              color: group.color || 'blue',
-              confidence: 0.85,
-              matchCount: count,
-              source: 'ai_observation',
-              schemaVersion: LEARNING_SCHEMA_VERSION,
-              createdAt: Date.now(),
-              updatedAt: Date.now()
-            });
-          }
-        }
-      }
-
-      let ruleArray = Array.from(ruleMap.values());
-
-      // Enforce the cap by confidence and recency, but never drop a rule the
-      // user made (manual, imported or corrected). Those are kept even when
-      // they alone exceed the cap; only observed rules are pruned.
-      if (ruleArray.length > this.MAX_RULES) {
-        const kept = ruleArray.filter(rule => rule.userOverride);
-        const room = Math.max(0, this.MAX_RULES - kept.length);
-        const observed = ruleArray.filter(rule => !rule.userOverride).sort((a, b) =>
-          ((b.confidence || 0) * 1000 + (b.updatedAt || 0)) - ((a.confidence || 0) * 1000 + (a.updatedAt || 0)));
-        const keepSet = new Set([...kept, ...observed.slice(0, room)]);
-        ruleArray = ruleArray.filter(rule => keepSet.has(rule));
-      }
-
-      await setUnlessReset(epoch, {
-        [this.STORAGE_KEY]: ruleArray
-      });
-    });
-  }
-
-  /**
-   * Shared normalisation and validation for a rule typed, imported or
-   * corrected. Returns { rule } or { error }.
+   * Shared normalisation and validation for a rule typed or imported. Returns
+   * { rule } or { error }, with code 'reserved-name' for the name Review Later.
    */
   static normaliseRule(input) {
     if (!input || typeof input !== 'object') return { error: 'Each rule must be an object.' };
@@ -611,8 +643,10 @@ export class LearningCache {
       || !input.pattern.trim() || !input.category.trim()) {
       return { error: 'Please enter both a URL pattern and a category name.' };
     }
-    const pattern = input.pattern.trim().toLowerCase()
-      .replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\*{2,}/g, '*');
+    const pattern = patternKey(input.pattern.trim())
+      .replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\*{2,}/g, '*')
+      // One spelling for a site and everything below it.
+      .replace(/^\*\.[^/]+$/, '$&/*');
     if (!pattern || pattern === '*' || pattern === '/*') {
       return { error: 'Wildcard-only patterns ("*") are not allowed as they match all URLs.' };
     }
@@ -622,6 +656,11 @@ export class LearningCache {
     }
     if (!safeGlobToRegExp(pattern)) return { error: 'Invalid pattern syntax. Please check wildcards.' };
     const category = input.category.trim().slice(0, MAX_RULE_CATEGORY_LENGTH);
+    // A rule's group is locked, so it would stand beside the real Review Later.
+    if (category.replace(/\s+/g, ' ').toLowerCase() === REVIEW_GROUP_NAME.toLowerCase()) {
+      return { code: 'reserved-name',
+        error: `Foldnex uses the name "${REVIEW_GROUP_NAME}" for tabs that fit no group, so a rule cannot use it. Choose another group name.` };
+    }
     const color = typeof input.color === 'string' && CHROME_COLORS.has(input.color.toLowerCase())
       ? input.color.toLowerCase() : 'blue';
     return { rule: { pattern, category, color } };
@@ -629,31 +668,17 @@ export class LearningCache {
 
   /**
    * Whether a pattern can ever reach the matcher, judged by the matcher's own
-   * rules: an exact, lower-case host as Chrome writes it (no scheme, "www.",
-   * port or wildcard) is indexed, and the path is tested against the sanitised
-   * address (trailing slashes, fragments and most query values are removed
-   * first). Returns { ok: true } or { ok: false, code, message }.
+   * rules: the host is one that readPatternHost accepts, and the path is tested
+   * against the sanitised address (trailing slashes, fragments and most query
+   * values are removed first). Returns { ok: true } or { ok: false, code, message }.
    */
   static assessPattern(pattern) {
     if (!safeGlobToRegExp(pattern)) {
       return { ok: false, code: 'invalid', message: 'This is not a usable pattern. Check the length, spaces and wildcards.' };
     }
     const collapsed = pattern.trim().replace(/\*+/g, '*');
-    const host = collapsed.split('/')[0].toLowerCase();
-    if (!host) {
-      return { ok: false, code: 'host', message: 'Start with the host, for example "example.com/*".' };
-    }
-    if (host.includes('*')) {
-      return { ok: false, code: 'host-wildcard',
-        message: 'Wildcards work in the path only. Write the exact host, for example "example.com/*"; "*.example.com" never matches.' };
-    }
-    let canonical = '';
-    try { canonical = new URL(`https://${host}/`).hostname.replace(/^www\./, ''); } catch { /* handled below */ }
-    if (canonical !== host) {
-      return { ok: false, code: 'host-form',
-        message: 'The host must be written as the address bar shows it, without a scheme, "www.", port or path-like characters'
-          + (canonical && !canonical.includes('*') ? `; try "${canonical}".` : '.') };
-    }
+    const { code, message } = readPatternHost(collapsed);
+    if (code) return { ok: false, code, message };
     const index = this.buildDomainIndex([{ pattern: collapsed, category: 'probe', confidence: 1 }]);
     if (!this.matchUrl(this.sampleUrl(collapsed), index)) {
       return { ok: false, code: 'path',
@@ -671,8 +696,8 @@ export class LearningCache {
    * The register's state for every stored record, from the real index rules:
    * { active, code, detail, shadowedBy, overlaps }. Only manual or imported
    * rules at or above the threshold ever reach grouping (classifyExplicit).
-   * Overlaps are decided by matchUrl itself, so the longer pattern wins here
-   * exactly as it does for a tab.
+   * The winner is decided as for a tab: the exact host, then the nearest site
+   * above it, then the longer pattern. Each pair is compared once.
    */
   static describeRules(rules) {
     const list = Array.isArray(rules) ? rules : [];
@@ -695,90 +720,109 @@ export class LearningCache {
 
     const activeIndexes = states.flatMap((state, i) => (state.active ? [i] : []));
     const index = this.buildDomainIndex(activeIndexes.map(i => list[i]));
-    const hostOf = i => list[i].pattern.trim().replace(/\*+/g, '*').split('/')[0].toLowerCase();
-    const byHost = new Map();
-    for (const i of activeIndexes) {
-      if (!byHost.has(hostOf(i))) byHost.set(hostOf(i), []);
-      byHost.get(hostOf(i)).push(i);
+    const prepared = new Map(activeIndexes.map(i => [i, {
+      rule: compileRule(list[i]),
+      page: readPage(this.sampleUrl(list[i].pattern)),
+      key: foldRuleCase(list[i].pattern.trim().replace(/\*+/g, '*'))
+    }]));
+    const byKey = new Map();
+    for (const [i, { rule }] of prepared) {
+      const key = indexKey(rule);
+      if (byKey.has(key)) byKey.get(key).push(i);
+      else byKey.set(key, [i]);
     }
-    const key = i => foldRuleCase(list[i].pattern.trim().replace(/\*+/g, '*'));
-    for (const group of byHost.values()) {
-      if (group.length < 2) continue;
-      for (const i of group) {
-        const own = this.buildDomainIndex([list[i]]);
-        const winner = this.matchUrl(this.sampleUrl(list[i].pattern), index);
-        const state = states[i];
-        if (winner && foldRuleCase(winner.pattern.trim().replace(/\*+/g, '*')) !== key(i)) {
-          state.shadowedBy = winner.pattern;
-        }
-        for (const j of group) {
-          if (j === i || key(j) === key(i)) continue;
-          const other = this.buildDomainIndex([list[j]]);
-          if (this.matchUrl(this.sampleUrl(list[j].pattern), own) || this.matchUrl(this.sampleUrl(list[i].pattern), other)) {
-            state.overlaps.push(list[j].pattern);
-          }
-        }
+    for (const [i, { rule, page, key }] of prepared) {
+      const winner = matchPage(page, index);
+      if (winner && foldRuleCase(winner.pattern.trim().replace(/\*+/g, '*')) !== key) {
+        states[i].shadowedBy = winner.pattern;
+      }
+      // Only rules of the same host and of the sites above it can overlap.
+      const [own, ...above] = hostKeys(rule._base).slice(rule._below ? 1 : 0);
+      const others = [...byKey.get(own).filter(j => j > i), ...above.flatMap(parent => byKey.get(parent) || [])];
+      for (const j of others) {
+        const other = prepared.get(j);
+        if (other.key === key || !(ruleCovers(rule, other.page) || ruleCovers(other.rule, page))) continue;
+        states[i].overlaps.push(list[j].pattern);
+        states[j].overlaps.push(list[i].pattern);
       }
     }
     return states;
   }
 
   /**
-   * The single write path for manual additions, imports and explicit
-   * corrections. Existing records are never discarded or truncated. A valid
-   * replacement of an existing pattern is always allowed; a new pattern is
-   * refused once storage holds MAX_RULES records (or more), so an over-limit
-   * store is never made larger. Every entry is counted:
-   * added, updated, invalid, repeated (same pattern earlier in this batch)
-   * and unprocessed (new pattern refused for capacity).
+   * The single write path for manual additions and imports. Existing records
+   * are never discarded or truncated. A valid replacement of an existing pattern
+   * is always allowed; a new pattern is refused once storage holds MAX_RULES
+   * records (or more), so an over-limit store is never made larger. Every entry
+   * is counted: added, updated, invalid, repeated (same pattern earlier in this
+   * batch) and unprocessed (new pattern refused for capacity). `reserved` says
+   * how many of the invalid entries used the name Review Later.
    * Entries: { pattern, category, color?, confidence?, matchCount?, createdAt? }.
-   * options.bumpMatches adds one to an existing rule's match count instead of
-   * using the entry's own count.
+   * A group name has one colour: the colour chosen last goes to every rule with
+   * that name. An entry without a known colour takes the one already in use.
+   * `options.replaces` names the stored records, as getStoredRules returned them,
+   * whose place the entry takes. Two older records can share one pattern, so the
+   * pattern does not say which of them is meant. `undo` in the result is what
+   * restoreRules needs to take a write back.
    */
   static async applyRules(entries, options = {}) {
-    const result = { added: 0, updated: 0, invalid: 0, repeated: 0, unprocessed: 0, total: 0, stale: false };
+    const result = { added: 0, updated: 0, invalid: 0, reserved: 0, repeated: 0, unprocessed: 0, total: 0, stale: false };
     const list = Array.isArray(entries) ? entries : [];
     const origin = await writeOrigin(options);
     await serializeWrite(async () => {
-      await this.ensureSchema();
-      const data = await chrome.storage.local.get([this.STORAGE_KEY, RESET_EPOCH_KEY]);
-      const epoch = resetEpochOf(data);
-      const stored = Array.isArray(data[this.STORAGE_KEY]) ? data[this.STORAGE_KEY] : [];
+      const { stored, epoch } = await this.readStored();
       result.total = stored.length;
       if (epoch !== origin) { result.stale = true; return; }
 
       const next = stored.slice();
       const indexByKey = new Map();
       next.forEach((rule, index) => {
-        if (typeof rule?.pattern === 'string') indexByKey.set(rule.pattern.toLowerCase(), index);
+        if (typeof rule?.pattern === 'string') indexByKey.set(patternKey(rule.pattern), index);
       });
       const seen = new Set();
+      const colours = new Map();
       const now = Date.now();
       let changed = false;
-      // An edit that renames the pattern swaps one record for another, so the
-      // old record's slot counts as free for the capacity check.
-      const replaceKey = typeof options.replacePattern === 'string' ? options.replacePattern.toLowerCase() : null;
-      const replaced = replaceKey !== null && indexByKey.has(replaceKey) ? next[indexByKey.get(replaceKey)] : null;
+      const places = [];
+      for (const record of options.replaces || []) {
+        const place = next.findIndex((rule, index) => !places.includes(index) && recordText(rule) === recordText(record));
+        if (place >= 0) places.push(place);
+      }
+      // The first record named keeps its place when several have the new pattern.
+      for (const place of [...places].reverse()) {
+        if (typeof next[place]?.pattern === 'string') indexByKey.set(patternKey(next[place].pattern), place);
+      }
+      // These records go, so their slots count as free for the capacity check.
+      const replaced = new Set(places.map(place => next[place]));
 
       for (const entry of list) {
-        const { rule } = this.normaliseRule(entry);
-        if (!rule) { result.invalid++; continue; }
+        const { rule, code } = this.normaliseRule(entry);
+        if (!rule) {
+          result.invalid++;
+          if (code === 'reserved-name') result.reserved++;
+          continue;
+        }
         if (seen.has(rule.pattern)) { result.repeated++; continue; }
         seen.add(rule.pattern);
 
         const index = indexByKey.get(rule.pattern);
         const previous = index === undefined ? null : next[index];
-        if (previous === null && next.length - (replaced ? 1 : 0) >= this.MAX_RULES) { result.unprocessed++; continue; }
+        if (previous === null && next.length - replaced.size >= this.MAX_RULES) { result.unprocessed++; continue; }
 
         const confidence = typeof entry.confidence === 'number' && entry.confidence >= 0 && entry.confidence <= 1
           ? entry.confidence : 1.0;
         const given = Number.isInteger(entry.matchCount) && entry.matchCount >= 0
           ? Math.min(entry.matchCount, 100000) : null;
         const priorCount = Number.isInteger(previous?.matchCount) ? previous.matchCount : 0;
-        const matchCount = options.bumpMatches ? priorCount + 1
-          : given ?? (previous ? Math.max(priorCount, 1) : 1);
+        const matchCount = given ?? (previous ? Math.max(priorCount, 1) : 1);
+        const name = rule.category.trim().toLowerCase();
+        const chosen = typeof entry.color === 'string' && CHROME_COLORS.has(entry.color.toLowerCase());
+        const color = chosen ? rule.color
+          : colours.get(name) ?? this.groupColour(stored, name) ?? (CHROME_COLORS.has(previous?.color) ? previous.color : 'blue');
+        colours.set(name, color);
         const record = {
           ...rule,
+          color,
           confidence,
           matchCount,
           userOverride: true,
@@ -799,11 +843,16 @@ export class LearningCache {
       }
 
       let written = next;
-      if (replaced && (result.added || result.updated) && !seen.has(replaceKey)) {
-        written = next.filter(rule => rule !== replaced);
-      }
+      if (changed) written = next.filter(rule => !replaced.has(rule));
+      written = written.map(rule => {
+        const color = isValidRule(rule) ? colours.get(rule.category.trim().toLowerCase()) : undefined;
+        return color && rule.color !== color ? { ...rule, color } : rule;
+      });
       result.total = written.length;
-      if (changed && !await setUnlessReset(epoch, { [this.STORAGE_KEY]: written })) {
+      if (!changed) return;
+      if (await setUnlessReset(epoch, { [this.STORAGE_KEY]: written })) {
+        result.undo = { before: stored, after: written, epoch };
+      } else {
         result.stale = true;
         result.total = stored.length;
       }
@@ -812,43 +861,56 @@ export class LearningCache {
   }
 
   /**
-   * Learn from explicit user correction in a single batched write. Uses the
-   * shared policy, so a correction at capacity updates an existing pattern but
-   * never evicts another record; refused patterns are counted in the result.
+   * Delete the rules with this pattern, or one stored record as getStoredRules
+   * returned it, which also removes a record without a usable pattern. Every
+   * other record stays as it is. Returns what restoreRules needs to undo it, or
+   * null when nothing was removed.
    */
-  static async learnUserCorrections(urls, newCategory, color, options) {
-    if (!urls || urls.length === 0 || !newCategory) return null;
-    const entries = [];
-    for (const url of urls) {
-      if (!url) continue;
-      const pattern = extractPatternKey(url);
-      if (!safeGlobToRegExp(pattern)) continue;
-      entries.push({ pattern, category: newCategory, color, confidence: 1.0 });
-    }
-    if (entries.length === 0) return null;
-    return this.applyRules(entries, { ...options, bumpMatches: true });
-  }
-
-  static async learnUserCorrection(url, newCategory, color, options) {
-    return this.learnUserCorrections([url], newCategory, color, options);
+  static async deleteRule(target, options) {
+    const byPattern = typeof target === 'string';
+    const wanted = byPattern ? target.toLowerCase() : recordText(target);
+    return this.rewriteStored(options, stored => {
+      if (byPattern) return stored.filter(rule => typeof rule?.pattern !== 'string' || rule.pattern.toLowerCase() !== wanted);
+      const position = stored.findIndex(rule => recordText(rule) === wanted);
+      return stored.filter((_, index) => index !== position);
+    });
   }
 
   /**
-   * Delete a rule
+   * Undo a change: put `before` back as the stored list, record by record as
+   * it was. Both lists and the epoch come from the write itself, so a rule saved
+   * elsewhere just before it is not lost. Nothing is written, and the answer is
+   * false, when the rules changed or were cleared since.
    */
-  static async deleteRule(pattern, options) {
-    if (typeof pattern !== 'string') return;
+  static async restoreRules({ before, after, epoch }) {
+    return Boolean(await this.rewriteStored({ epoch }, stored => (this.sameRules(stored, after) ? before : stored)));
+  }
+
+  /** Whether two lists hold the same stored records, whatever the order of their fields. */
+  static sameRules(list, other) {
+    return JSON.stringify(list.map(recordText)) === JSON.stringify(other.map(recordText));
+  }
+
+  /**
+   * Write the list that `change` makes of the stored one, unless both are the
+   * same. Returns both lists and their epoch, or null when nothing was written.
+   */
+  static async rewriteStored(options, change) {
     const origin = await writeOrigin(options);
+    let written = null;
     await serializeWrite(async () => {
-      const { rules, epoch } = await this.readRules();
+      const { stored, epoch } = await this.readStored();
       if (epoch !== origin) return;
-      const filtered = rules.filter(r => r.pattern.toLowerCase() !== pattern.toLowerCase());
-      if (!await setUnlessReset(epoch, { [this.STORAGE_KEY]: filtered })) return;
+      const next = change(stored);
+      if (next === stored || (next.length === stored.length && next.every((rule, index) => rule === stored[index]))) return;
+      if (!await setUnlessReset(epoch, { [this.STORAGE_KEY]: next })) return;
+      written = { before: stored, after: next, epoch };
       if (await readResetEpoch() !== epoch) return;
       // Plan memory does not depend on rules: rules are applied as
       // locked groups at plan time, so only whole cached results go stale.
       await chrome.storage.local.remove(EXACT_RESULTS_KEY);
     });
+    return written;
   }
 
   /**
@@ -1016,12 +1078,6 @@ export class ExactResultCache {
   }
 }
 
-function semanticScope(value) {
-  return typeof value === 'string' && value.length > 0 && value.length <= 128 ? value : null;
-}
-
-const TOKEN_HASH_PATTERN = /^[0-9a-f]{8}$/;
-
 function toList(values) {
   return Array.isArray(values) || values instanceof Set ? [...values] : [];
 }
@@ -1088,78 +1144,37 @@ export function normalizeUserGroupName(raw) {
   return clamped;
 }
 
-function normalizeStoredName(raw) {
-  if (typeof raw !== 'string') return '';
-  return raw
-    .replace(/[\u0000-\u001F\u007F-\u009F]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, MAX_STORED_NAME_LENGTH)
-    .trim();
-}
-
 /**
- * Shape a name record for storage. Token hashes must look like hashToken
- * output and fingerprints are kept for user records only, so no title word
- * can reach the store.
+ * Shape a user rename for storage. Records of another source are names a model
+ * chose in earlier versions; nothing uses them, so they are left out.
  */
 function normalizeNameRecord(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const user = raw.s === 'user';
-  const n = user ? normalizeUserGroupName(raw.n) : normalizeStoredName(raw.n);
+  if (!raw || typeof raw !== 'object' || raw.s !== 'user') return null;
+  const n = normalizeUserGroupName(raw.n);
   if (!n) return null;
-  const record = {
+  return {
     k: planKeyList(raw.k, MAX_NAME_KEYS),
-    w: uniqueStrings(raw.w, MAX_NAME_TOKEN_HASHES, value => TOKEN_HASH_PATTERN.test(value)),
-    f: user ? uniqueStrings(raw.f, MAX_NAME_FINGERPRINTS, value => value.length <= 80) : [],
+    f: uniqueStrings(raw.f, MAX_NAME_FINGERPRINTS, value => value.length <= 80),
     n,
     c: CHROME_COLORS.has(raw.c) ? raw.c : null,
-    s: user ? 'user' : (MODEL_NAME_SOURCES.has(raw.s) ? raw.s : 'cloud'),
+    s: 'user',
     t: Number(raw.t) || 0
   };
-  const scope = user ? null : semanticScope(raw.p);
-  if (scope) record.p = scope;
-  return record;
-}
-
-function isFreshNameRecord(record, now) {
-  return now - record.t <= (record.s === 'user' ? USER_NAME_TTL_MS : MODEL_NAME_TTL_MS);
-}
-
-/** A newer rename of the same tabs replaces the older one (the transfer rule's 50% overlap). */
-function sameUserCohort(a, b) {
-  if (a.f.length === 0 || b.f.length === 0) return false;
-  const other = new Set(b.f);
-  const shared = a.f.filter(fingerprint => other.has(fingerprint)).length;
-  return shared >= 0.5 * Math.min(a.f.length, b.f.length);
 }
 
 /**
- * Newest first. Past the cap, model names go before user renames: renames are
- * explicit choices, rarer, and cannot be regenerated by a model call.
+ * What stays of an older rename beside a newer one. Two sets that share more
+ * than half of all their tabs are the same group, so the newer name replaces
+ * the older one. Otherwise tabs were taken out of the older group: it keeps its
+ * name for the tabs the new name does not cover, and null means none are left.
  */
-function capNameRecords(records) {
-  const sorted = [...records].sort((a, b) => b.t - a.t);
-  if (sorted.length <= MAX_NAME_RECORDS) return sorted;
-  const users = sorted.filter(record => record.s === 'user').slice(0, MAX_NAME_RECORDS);
-  const models = sorted.filter(record => record.s !== 'user').slice(0, MAX_NAME_RECORDS - users.length);
-  return [...users, ...models].sort((a, b) => b.t - a.t);
-}
-
-function adviceEntries(pairs) {
-  let list = [];
-  if (pairs instanceof Map || Array.isArray(pairs)) list = [...pairs];
-  else if (pairs && typeof pairs === 'object') list = Object.entries(pairs);
-  const entries = new Map();
-  for (const pair of list) {
-    const [candidate, anchor] = Array.isArray(pair) ? pair : [];
-    if (isPlanKey(candidate) && isPlanKey(anchor)) entries.set(candidate, anchor);
-  }
-  return entries;
-}
-
-function emptyPlanMemory() {
-  return { v: PLAN_MEMORY_VERSION, names: [], advice: { cloud: {}, t: 0 } };
+function withoutRenamedTabs(old, fingerprints) {
+  const renamed = new Set(fingerprints);
+  const left = old.f.filter(fingerprint => !renamed.has(fingerprint));
+  const shared = old.f.length - left.length;
+  if (shared === 0) return old;
+  if (left.length === 0 || shared > 0.5 * (renamed.size + left.length)) return null;
+  return { ...old, f: left };
 }
 
 /** Plan memory and the reset epoch it was read at. */
@@ -1170,71 +1185,32 @@ async function readPlanMemoryState(now) {
 }
 
 function parsePlanMemory(record, epoch, now) {
-  if (!record || record.v !== PLAN_MEMORY_VERSION || epochOf(record.g) !== epoch) return emptyPlanMemory();
+  if (!record || record.v !== PLAN_MEMORY_VERSION || epochOf(record.g) !== epoch) {
+    return { v: PLAN_MEMORY_VERSION, names: [] };
+  }
   const names = (Array.isArray(record.names) ? record.names : [])
     .map(normalizeNameRecord)
-    .filter(item => item && isFreshNameRecord(item, now))
+    .filter(item => item && now - item.t <= USER_NAME_TTL_MS)
     .sort((a, b) => b.t - a.t);
-  return { v: PLAN_MEMORY_VERSION, names, advice: normalizeAdvice(record.advice, now) };
-}
-
-/** Bound advice across all scopes and expire model decisions with names. */
-function normalizeAdvice(raw, now) {
-  const legacy = { cloud: {}, t: Number(raw?.t) || 0 };
-  const buckets = [];
-  if (now - legacy.t <= MODEL_NAME_TTL_MS) buckets.push({ scope: null, ...legacy, entries: adviceEntries(raw?.cloud) });
-  for (const [scope, bucket] of Object.entries(raw?.scopes || {})) {
-    const t = Number(bucket?.t) || 0;
-    if (!semanticScope(scope) || now - t > MODEL_NAME_TTL_MS) continue;
-    buckets.push({ scope, t, entries: adviceEntries(bucket?.cloud) });
-  }
-  buckets.sort((a, b) => b.t - a.t);
-  let remaining = MAX_ADVICE_PAIRS;
-  const scopes = {};
-  for (const bucket of buckets) {
-    if (remaining === 0) break;
-    if (bucket.scope && Object.keys(scopes).length >= MAX_ADVICE_SCOPES) continue;
-    const pairs = [...bucket.entries].slice(0, remaining);
-    remaining -= pairs.length;
-    if (pairs.length === 0) continue;
-    const value = { cloud: Object.fromEntries(pairs), t: bucket.t };
-    if (bucket.scope) scopes[bucket.scope] = value;
-    else Object.assign(legacy, value);
-  }
-  if (Object.keys(scopes).length > 0) legacy.scopes = scopes;
-  return legacy;
-}
-
-async function writePlanMemory(memory, epoch) {
-  await setUnlessReset(epoch, {
-    [PLAN_MEMORY_KEY]: { v: PLAN_MEMORY_VERSION, g: epoch, names: memory.names, advice: memory.advice }
-  });
+  return { v: PLAN_MEMORY_VERSION, names };
 }
 
 /**
- * Group names and cloud merge advice, keyed by candidate keys and token
- * hashes. Stores no title words or URLs. User renames (s: 'user') carry tab
- * fingerprints and are kept 90 days; model names are kept 14 days.
+ * The names people gave their tab groups, with fingerprints of the tabs, kept
+ * for 90 days. Stores no title words or URLs.
  */
 export class PlanMemory {
   static STORAGE_KEY = PLAN_MEMORY_KEY;
 
-  /** @returns {Promise<{v: number, names: object[], advice: {cloud: Object<string, string>, t: number}}>} */
-  static async read({ scope = null } = {}) {
+  /** @returns {Promise<{v: number, names: object[]}>} newest first */
+  static async read() {
     await settledWrites();
-    const memory = (await readPlanMemoryState(Date.now())).memory;
-    const selected = semanticScope(scope);
-    if (!selected) return memory;
-    return {
-      ...memory,
-      names: memory.names.filter(record => record.s === 'user' || record.p === selected),
-      advice: memory.advice.scopes?.[selected] || { cloud: {}, t: 0 }
-    };
+    return (await readPlanMemoryState(Date.now())).memory;
   }
 
   /**
-   * Remember a user rename for the tabs it covered. The record matches a later
-   * group whose fingerprints overlap it by at least half of the smaller set.
+   * Remember a user rename for the tabs it covered. transferNames in planner.js
+   * decides which later group the name goes to.
    */
   static async recordUserRename({ tabs, name, color, keys } = {}, options) {
     const list = Array.isArray(tabs) ? tabs.filter(Boolean) : [];
@@ -1242,29 +1218,16 @@ export class PlanMemory {
     if (list.length === 0 || list.some(tab => tab.incognito)) return;
     const origin = await writeOrigin(options);
     const fingerprints = await Promise.all(list.map(fingerprintTab));
-    const record = normalizeNameRecord({
-      k: keys,
-      w: [],
-      f: fingerprints,
-      n: name,
-      c: color,
-      s: 'user',
-      t: Date.now()
-    });
+    const record = normalizeNameRecord({ k: keys, f: fingerprints, n: name, c: color, s: 'user', t: Date.now() });
     if (!record || record.f.length === 0) return;
 
     await serializeWrite(async () => {
       const { memory, epoch } = await readPlanMemoryState(record.t);
       if (epoch !== origin) return;
-      const names = memory.names.filter(old => old.s !== 'user' || !sameUserCohort(old, record));
-      names.unshift(record);
-      memory.names = capNameRecords(names);
-      await writePlanMemory(memory, epoch);
+      const older = memory.names.map(old => withoutRenamedTabs(old, fingerprints)).filter(Boolean);
+      const names = [record, ...older].sort((a, b) => b.t - a.t).slice(0, MAX_NAME_RECORDS);
+      await setUnlessReset(epoch, { [PLAN_MEMORY_KEY]: { v: PLAN_MEMORY_VERSION, g: epoch, names } });
     });
-  }
-
-  static async clear() {
-    await serializeWrite(() => chrome.storage.local.remove(PLAN_MEMORY_KEY));
   }
 }
 
@@ -1318,8 +1281,8 @@ function copyPlacements(placements) {
 
 /**
  * The latest plan for each window, in storage.session: tab IDs, names and
- * semantic metadata only, cleared when the browser restarts. Used by auto-grouping, by the
- * rename key lookup and by the background refresh signature check.
+ * semantic metadata only, cleared when the browser restarts. Used to repeat or
+ * extend the plan, by auto-grouping and by the rename key lookup.
  */
 export class WindowPlanStore {
   static KEY_PREFIX = WINDOW_PLAN_PREFIX;
@@ -1328,7 +1291,7 @@ export class WindowPlanStore {
     return `${WINDOW_PLAN_PREFIX}${windowId}`;
   }
 
-  /** @returns {Promise<{v: number, g: number, windowId: number, updatedAt: number, K: number|null, signature: string, groups: object[]}|null>} */
+  /** @returns {Promise<{v: number, g: number, windowId: number, updatedAt: number, groups: object[]}|null>} */
   static async get(windowId) {
     const area = sessionArea();
     const id = toWindowId(windowId);
@@ -1365,8 +1328,6 @@ export class WindowPlanStore {
       g: origin,
       windowId: id,
       updatedAt: Date.now(),
-      K: Number.isFinite(plan.K) ? plan.K : null,
-      signature: typeof plan.signature === 'string' ? plan.signature : '',
       groups: copyWindowPlanGroups(plan.groups)
     };
     const applied = plan.applied;
@@ -1466,7 +1427,8 @@ export class PlanOfferStore {
       v: PLAN_OFFER_VERSION,
       g: origin,
       windowId: id,
-      createdAt: Date.now(),
+      // An offer stored again after a partial Apply is still the same answer.
+      createdAt: Number.isFinite(offer.createdAt) ? offer.createdAt : Date.now(),
       signature: offer.signature,
       scope: typeof offer.scope === 'string' ? offer.scope : '',
       locked: typeof offer.locked === 'string' ? offer.locked : '',
@@ -1475,6 +1437,8 @@ export class PlanOfferStore {
       groups: offer.groups.map(group => ({
         name: typeof group?.name === 'string' ? group.name : '',
         color: CHROME_COLORS.has(group?.color) ? group.color : null,
+        // A colour the user chose is not rotated beside an equal neighbour.
+        ...(typeof group?.colorExplicit === 'boolean' ? { colorExplicit: group.colorExplicit } : {}),
         ...planGroupMetadata(group),
         tabIds: toList(group?.tabIds).filter(Number.isInteger)
       }))

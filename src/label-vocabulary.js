@@ -80,6 +80,8 @@ export function categoryAffinity(a, b) {
 
 // Title words that point at one category in several languages. The planner
 // uses them for offline inference and never promotes them as task tokens.
+// Words with an everyday second meaning are not here: a support ticket is no
+// event, a test fixture no sport and a build job no career.
 export const TITLE_LEXICON = new Map([
   ...[
     'recipe', 'recipes', 'recette', 'recettes', 'rezept', 'rezepte', 'ricetta', 'ricette',
@@ -93,18 +95,18 @@ export const TITLE_LEXICON = new Map([
     .map(word => [word, 'news']),
   ...['documentation', 'api', 'sdk', 'repository', 'repo', 'programming']
     .map(word => [word, 'dev']),
-  ...['course', 'courses', 'tutorial', 'tutorials', 'lesson', 'lessons']
+  ...['courses', 'tutorial', 'tutorials', 'lesson', 'lessons']
     .map(word => [word, 'learn']),
-  ...['shop', 'store', 'cart', 'sale', 'deal', 'deals'].map(word => [word, 'shop']),
+  ...['shop', 'sale', 'deal', 'deals'].map(word => [word, 'shop']),
   ...['bank', 'banking', 'crypto', 'bitcoin', 'tax', 'insurance', 'mortgage']
     .map(word => [word, 'money']),
-  ...['football', 'soccer', 'nba', 'nfl', 'league', 'fixtures'].map(word => [word, 'sport']),
-  ...['movie', 'movies', 'film', 'trailer', 'episode', 'podcast'].map(word => [word, 'video']),
+  ...['football', 'soccer', 'nba', 'nfl'].map(word => [word, 'sport']),
+  ...['movie', 'movies', 'film', 'episode', 'podcast'].map(word => [word, 'video']),
   ...['game', 'games'].map(word => [word, 'games']),
-  ...['job', 'jobs', 'career', 'careers', 'hiring'].map(word => [word, 'jobs']),
+  ...['jobs', 'career', 'careers', 'hiring'].map(word => [word, 'jobs']),
   ...['government', 'passport', 'visa', 'council'].map(word => [word, 'admin']),
   ...['fitness', 'workout', 'symptoms'].map(word => [word, 'health']),
-  ...['ticket', 'tickets', 'concert', 'festival'].map(word => [word, 'events']),
+  ...['concert', 'festival'].map(word => [word, 'events']),
   ...['inbox', 'email'].map(word => [word, 'mail']),
   ...['calendar', 'spreadsheet', 'notes'].map(word => [word, 'office'])
 ]);
@@ -226,7 +228,8 @@ export const GENERIC_TOPIC_TOKENS = new Set([
   'news', 'price', 'prices', 'buy', 'deal', 'deals', 'best', 'video', 'videos',
   'music', 'online', 'account', 'login', 'settings', 'search', 'home', 'blog',
   'article', 'course', 'free', 'official', 'new', 'top', 'page', 'site', 'wiki',
-  'wikipedia', 'www', '2024', '2025', '2026', '2027'
+  'wikipedia', 'www', '2024', '2025', '2026', '2027',
+  'ticket', 'tickets', 'job', 'store', 'cart', 'trailer', 'league', 'fixtures'
 ]);
 
 // A model name made only of these words says nothing about its tabs

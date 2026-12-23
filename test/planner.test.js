@@ -160,6 +160,14 @@ test('planner, validateGroupName: punctuation that names need is kept, the rest 
   // Control, direction and zero-width characters and markup never reach the tab strip.
   assert.equal(validateGroupName('Bad\u0000\u0007\u001bName'), 'BadName');
   assert.equal(validateGroupName('Trip\u202e \u2066Plans\u2069\u200b'), 'Trip Plans');
+  for (const hidden of ['\u0000', '\u001b', '\u0085', '\u00ad', '\u200b', '\u200f', '\u202e', '\u2066', '\u2069', '\ufeff']) {
+    const label = `U+${hidden.codePointAt(0).toString(16)}`;
+    assert.equal(validateGroupName(`${hidden}Trip${hidden} Plans${hidden}`), 'Trip Plans', label);
+    const [group] = enforcePlan({ folders: [{ name: `Trip${hidden} Plans`, ids: [0, 1] }] },
+      [1, 2].map(id => ({ id, title: `Tab ${id}`, url: `https://site-${id}.example/` }))).groups;
+    assert.equal(group.nameSource, 'model', label);
+    assert.doesNotMatch(group.name, /[\p{Cc}\p{Cf}]/u, label);
+  }
   assert.equal(validateGroupName('<b>Trip</b>'), 'bTrip/b');
 });
 
@@ -430,6 +438,24 @@ test('planner, transferNames set match: a record that loses its best group does 
   ] };
   const out = transferNames(groups, memory, { fingerprintById, userMatch: 'set' });
   assert.deepEqual(out.map(group => group.name), ['Side Project', 'Travel']);
+});
+
+test('planner, transferNames: the name of a small group does not move to a much larger one that took its tabs in', () => {
+  const ids = count => Array.from({ length: count }, (_, index) => index + 1);
+  const fingerprintById = new Map(ids(20).map(id => [id, `f${id}`]));
+  const nameOf = (named, planned, userMatch) => {
+    const groups = [{ name: 'Shopping', key: 's', tabIds: ids(planned), nameSource: 'deterministic' }];
+    const memory = { names: [{ k: [], w: [], f: ids(named).map(id => `f${id}`), n: 'Taxes', c: 'red', s: 'user', t: 1 }] };
+    return transferNames(groups, memory, { fingerprintById, userMatch })[0].name;
+  };
+  for (const userMatch of ['order', 'set']) {
+    assert.equal(nameOf(1, 15, userMatch), 'Shopping', `one tab of 15 (${userMatch})`);
+    assert.equal(nameOf(2, 15, userMatch), 'Shopping', `two tabs of 15 (${userMatch})`);
+    assert.equal(nameOf(2, 2, userMatch), 'Taxes', `the same tabs (${userMatch})`);
+    assert.equal(nameOf(6, 12, userMatch), 'Taxes', `a group that doubled (${userMatch})`);
+    assert.equal(nameOf(5, 15, userMatch), 'Taxes', `a group three times its size (${userMatch})`);
+    assert.equal(nameOf(5, 16, userMatch), 'Shopping', `more than three times (${userMatch})`);
+  }
 });
 
 test('planner, transferNames set match: exactly half of the smaller side is not enough', () => {

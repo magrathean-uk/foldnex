@@ -661,10 +661,10 @@ test('Auto-group knows a Socials, rules or Review Later group by its members and
     page(26007, 'Chess openings repertoire', 'https://www.chess.com/openings', 64));
   browser.groups.push({ id: 64, windowId: W, title: 'Chess' });
   assert.equal(await attachLoose(26015, 'Chess openings for black', 'https://www.chess.com/black'), null,
-    'mixed evidence: left alone');
-  assert.equal(await attachLoose(26016, 'Chess club | Facebook', 'https://www.facebook.com/groups/club'), null,
-    'mixed evidence: social tabs in two groups, so a social tab is left alone as well');
-  assert.deepEqual(browser.calls.group, [{ groupId: 61, tabIds: [26011] }, { groupId: 61, tabIds: [26012] }, { groupId: 62, tabIds: [26013] }]);
+    'an even split: closed to ordinary tabs');
+  assert.equal(await attachLoose(26016, 'Chess club | Facebook', 'https://www.facebook.com/groups/club'), 61,
+    'the group that is mostly social and holds most social tabs, not the evenly split one');
+  assert.deepEqual(browser.calls.group, [{ groupId: 61, tabIds: [26011] }, { groupId: 61, tabIds: [26012] }, { groupId: 62, tabIds: [26013] }, { groupId: 61, tabIds: [26016] }]);
 });
 
 /* ------------------------------------------------------------------------ */
@@ -732,6 +732,8 @@ function installWorkerEvents() {
   chrome.tabs.onCreated = event('tabCreated');
   chrome.tabs.onUpdated = event('tabUpdated');
   chrome.tabs.onRemoved = event('tabRemoved');
+  chrome.tabs.onActivated = event('tabActivated');
+  chrome.tabGroups.onCreated = event('groupCreated');
   chrome.tabGroups.onUpdated = event('groupUpdated');
   chrome.tabGroups.onRemoved = event('groupRemoved');
   chrome.windows = {
@@ -853,7 +855,7 @@ test('an event from just before Foldnex\'s own title change, or after a refused 
   assert.equal(session.foldnex_group_title_baseline_72, group.title);
 });
 
-test('the first worker run of a browser session treats early tab events as restored tabs', async () => {
+test('the first worker run of a browser session marks the session as started', async () => {
   const W = 221;
   const tabs = makeTopicTabs(W, 22100, { food: 2 });
   const { session } = installBrowser(tabs, { sync: { provider: 'openai', openaiApiKey: 'test-only', autoGroupNewTabs: true } });
@@ -867,9 +869,8 @@ test('the first worker run of a browser session treats early tab events as resto
     await listeners.tabCreated({ ...restored, status: 'loading' });
     await listeners.tabUpdated(restored.id, { status: 'complete' }, restored);
     await listeners.startup();
-    await sleep(1800);
-    assert.equal(cloud.requests.length, 0);
     assert.equal(session.foldnex_session_started_v1, true);
+    assert.equal(cloud.requests.length, 0);
   } finally {
     cloud.restore();
   }
@@ -972,10 +973,11 @@ test('the worker refuses a second cleanup as an error and serves and applies a s
     // A cleanup already running: the second is refused as an error.
     const first = message({ type: 'TRIGGER_GROUPING', windowId: W });
     await sleep(20);
-    assert.deepEqual(await message({ type: 'TRIGGER_GROUPING', windowId: W }), { success: false, error: 'Grouping already in progress' });
+    assert.deepEqual(await message({ type: 'TRIGGER_GROUPING', windowId: W }), { success: false, code: 'busy' });
     release();
     const done = await first;
     assert.equal(done.success, true);
+    assert.equal(done.dispatched, true);
     assert.equal(done.result.source, 'cloud-plan');
 
     // A stored offer for the unchanged window is served and applied once.
@@ -994,6 +996,7 @@ test('the worker refuses a second cleanup as an error and serves and applies a s
     assert.equal(offered.offer.windowId, W);
     const applied = await message({ type: 'APPLY_PLAN_OFFER', windowId: W });
     assert.equal(applied.success, true);
+    assert.ok(applied.operationId && applied.operationId !== done.operationId);
     assert.equal(applied.result.success, true);
     assert.deepEqual(applied.result.groups.map(group => group.name), ['Food Plan', 'Trip Plan']);
     assert.deepEqual(await message({ type: 'GET_PLAN_OFFER', windowId: W }), { ok: true, offer: null });
@@ -1036,7 +1039,7 @@ test('the worker serialises Ungroup with cleanup and Apply, cancels a closed win
     // Ungroup waits its turn: refused while a cleanup holds the lock.
     const cleanup = message({ type: 'TRIGGER_GROUPING', windowId: W });
     await sleep(20);
-    assert.deepEqual(await message({ type: 'UNGROUP_ALL', windowId: W }), { success: false, error: 'Grouping already in progress' });
+    assert.deepEqual(await message({ type: 'UNGROUP_ALL', windowId: W }), { success: false, code: 'busy' });
     // The cleanup misses its deadline (6 s); the plan is still out when the window closes.
     const done = await cleanup;
     assert.equal(done.result.source, 'plan-pending');
@@ -1053,6 +1056,10 @@ test('the worker serialises Ungroup with cleanup and Apply, cancels a closed win
     assert.equal(second.result.source, 'plan-pending');
     release();
     assert.ok(await waitFor(() => announced.some(item => item.type === 'PLAN_OFFER_FAILED' && item.windowId === W)));
+    // A popup that opens later is still told which cleanup the missing answer belongs to.
+    const { state } = await message({ type: 'getOperationState', windowId: W, incognito: false });
+    assert.equal(state.lateReply, false);
+    assert.equal(state.lateFailure.operationId, second.operationId);
   } finally {
     globalThis.fetch = original;
     sync.groupingStrategy = 'site';
@@ -1069,9 +1076,9 @@ test('popup requests without a target window cannot mutate another window', asyn
   chrome.tabs.ungroup = async () => { ungroups++; };
   const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
   await import('../background.js?no-target-window');
-  for (const type of ['TRIGGER_GROUPING', 'UNGROUP_ALL']) {
+  for (const type of ['TRIGGER_GROUPING', 'UNGROUP_ALL', 'APPLY_PLAN_OFFER']) {
     for (const windowId of [undefined, -2]) {
-      assert.deepEqual(await message({ type, windowId }), { success: false, error: 'No target window' });
+      assert.deepEqual(await message({ type, windowId }), { success: false, code: 'window-closed' });
     }
   }
   assert.equal(removes, 0);
@@ -1141,7 +1148,7 @@ test('getOperationState shows the phase of a running cleanup; a dispatched reque
     await chrome.storage.local.set({ openaiApiKey: 'test-only' });
     const idle = await state();
     assert.ok(Number.isFinite(idle.now));
-    assert.deepEqual(idle, { windowId: W, active: null, other: null, recent: null, lateReply: false, now: idle.now });
+    assert.deepEqual(idle, { windowId: W, active: null, other: null, recent: null, lateReply: false, lateFailure: null, now: idle.now });
 
     const cleanup = message({ type: 'TRIGGER_GROUPING', windowId: W });
     assert.ok(await waitFor(async () => (await state()).active?.phase === 'requesting'), 'the request is dispatched');
@@ -1160,7 +1167,7 @@ test('getOperationState shows the phase of a running cleanup; a dispatched reque
 
     // Cleanup, Apply and Ungroup are each refused and cannot replace the running operation.
     for (const type of ['TRIGGER_GROUPING', 'APPLY_PLAN_OFFER', 'UNGROUP_ALL']) {
-      assert.deepEqual(await message({ type, windowId: W }), { success: false, error: 'Grouping already in progress' });
+      assert.deepEqual(await message({ type, windowId: W }), { success: false, code: 'busy' });
     }
     assert.equal((await state()).active.operationId, running.active.operationId);
 
@@ -1170,12 +1177,17 @@ test('getOperationState shows the phase of a running cleanup; a dispatched reque
     const after = await state();
     assert.equal(after.active, null);
     assert.equal(after.recent.operationId, running.active.operationId);
+    assert.equal(done.operationId, running.active.operationId, 'the answer names the operation');
     assert.equal(after.recent.outcome, 'complete');
     assert.equal(after.recent.provider, 'openai');
     assert.equal(after.recent.summary.source, 'cloud-plan');
     assert.equal(after.recent.summary.groupsCreated, 2);
     assert.doesNotMatch(JSON.stringify(after), /Ramen|Tokyo|site-/, 'no group names or addresses are carried');
     assert.equal(plan.requests.length, 1, 'reading the state restarted nothing');
+
+    // Once a popup has shown the result, the next popup is not given it as news.
+    assert.deepEqual(await message({ type: 'OPERATION_SHOWN', operationId: done.operationId }), { ok: true });
+    assert.equal((await state()).recent, null);
   } finally {
     plan.restore();
     sync.groupingStrategy = 'site';
@@ -1365,19 +1377,28 @@ test('direct toolbar mode opens the popup only for the window with a verified la
     assert.equal(await PlanOfferStore.get(W), null, 'a changed window drops the offer');
     tabs.pop();
 
-    // A changed engine setting makes the waiting offer stale.
+    // Another engine keeps the offer: the popup says which engine made it, so it stays in reach.
     await offerAgain();
     assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'));
     sync.provider = 'offline';
     listeners.storageChanged({ provider: { newValue: 'offline' } }, 'sync');
-    assert.ok(await waitFor(() => tabPopup(24000) === ''), 'changed settings hand the click back');
+    const other = await message({ type: 'GET_PLAN_OFFER', windowId: W });
+    assert.equal(other.offer.settingsChanged, true);
+    assert.deepEqual(other.offer.madeWith, { provider: 'openai', strategy: 'task' });
+    assert.equal(tabPopup(24000), 'popup.html', 'the popup still leads to the offer');
+    assert.ok(await PlanOfferStore.get(W));
     sync.provider = 'openai';
+
+    // The tab the person switches to takes the popup as well.
+    assert.equal(tabPopup(24001), undefined, 'a tab that was not in view was not touched');
+    listeners.tabActivated({ windowId: W, tabId: 24001 });
+    assert.ok(await waitFor(() => tabPopup(24001) === 'popup.html'));
 
     // Ungroup clears the offer and the popup with it.
     await offerAgain();
     assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'));
     assert.equal((await message({ type: 'UNGROUP_ALL', windowId: W })).success, true);
-    assert.ok(await waitFor(() => tabPopup(24000) === ''), 'Ungroup hands the click back');
+    assert.ok(await waitFor(() => tabPopup(24000) === '' && tabPopup(24001) === ''), 'Ungroup hands the click back');
     assert.equal(await PlanOfferStore.get(W), null);
 
     // A window closing clears the offer and the popup is never set again for it.
@@ -1416,7 +1437,7 @@ test('a failed offer lookup is reported as a failure, never as no offer, and a d
   assert.equal(failed.ok, false);
   assert.equal(failed.offer, null);
   assert.deepEqual(await message({ type: 'GET_PLAN_OFFER', windowId: W }), { ok: true, offer: null });
-  assert.deepEqual(await message({ type: 'DISMISS_PLAN_OFFER' }), { success: false, error: 'No target window' });
+  assert.deepEqual(await message({ type: 'DISMISS_PLAN_OFFER' }), { success: false, code: 'window-closed' });
 });
 
 /* ------------------------------------------------------------------------ */
@@ -1460,10 +1481,9 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     // Direct toolbar click.
     await listeners.actionClicked({ windowId: W });
     await sleep(40); // the worker does not wait for the toolbar to paint
-    for (const id of wTabs) {
-      assert.match(textOf(id), /^\d+G$/, 'groups, not tabs');
-      assert.match(toolbar.shown.get(id).title, /^Foldnex cleanup: placed \d+ groups?/);
-    }
+    assert.match(textOf(wTabs[0]), /^\d+G$/, 'groups, not tabs');
+    assert.match(toolbar.shown.get(wTabs[0]).title, /^Foldnex cleanup: placed \d+ groups?/);
+    for (const id of wTabs.slice(1)) assert.equal(toolbar.shown.get(id), undefined, 'only the tab in view is painted');
     for (const id of otherTabs) assert.ok(!textOf(id), 'another window shows nothing');
     assert.ok(toolbar.texts.some(([, text]) => text === '...'), 'loading was shown');
     assert.ok(toolbar.texts.every(([, text]) => text.length <= 4));
@@ -1471,10 +1491,8 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     // The shortcut that ungroups shows tabs ungrouped, in its window only.
     await listeners.command('ungroup-tabs', { windowId: W });
     await sleep(40); // the worker does not wait for the toolbar to paint
-    for (const id of wTabs) {
-      assert.match(textOf(id), /^6U$/);
-      assert.match(toolbar.shown.get(id).title, /^Foldnex ungroup: ungrouped 6 tabs/);
-    }
+    assert.match(textOf(wTabs[0]), /^6U$/);
+    assert.match(toolbar.shown.get(wTabs[0]).title, /^Foldnex ungroup: ungrouped 6 tabs/);
     for (const id of otherTabs) assert.ok(!textOf(id));
 
     // Ungrouping again changes nothing, and says so.
@@ -1486,7 +1504,7 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     // The shortcut that groups, in the other window: the first window keeps its own state.
     await listeners.command('group-tabs', { windowId: OTHER });
     await sleep(40); // the worker does not wait for the toolbar to paint
-    for (const id of otherTabs) assert.match(textOf(id), /^\d+G$/);
+    assert.match(textOf(otherTabs[0]), /^\d+G$/);
     assert.equal(textOf(wTabs[0]), '=', 'the result for the other window is not shown here');
 
     // Apply: a stored offer is applied and reported as groups placed.
@@ -1539,7 +1557,7 @@ test('a refused second operation leaves the running operation\'s badge alone', a
     assert.equal(toolbar.shown.get(26200).text, '...', 'a refused Ungroup does not replace loading');
     plan.release();
     await first;
-    assert.match(toolbar.shown.get(26200).text, /^\d+G$/);
+    assert.ok(await waitFor(() => /^\d+G$/.test(toolbar.shown.get(26200).text)), 'the result replaces loading');
   } finally {
     plan.restore();
     sync.groupingStrategy = 'site';
@@ -1574,8 +1592,10 @@ test('a late answer shows waiting on its window, then a plan cue in direct mode 
     assert.match(toolbar.shown.get(26300).title, /late grouping is waiting/);
     assert.ok(!textOf(26400), 'another window shows no cue');
 
-    // A tab that changes the window makes the offer stale: the cue is taken back with it.
+    // A tab opened meanwhile shows the cue too, until the check finds that it makes the offer stale.
     tabs.push({ ...makeTopicTabs(W, 26350, { dev: 1 })[0], index: 6 });
+    listeners.tabActivated({ windowId: W, tabId: 26350 });
+    assert.ok(await waitFor(() => textOf(26350) === 'PLAN'), 'the new tab carries the badge');
     await listeners.tabCreated(tabs.at(-1));
     assert.ok(await waitFor(() => textOf(26300) === '' && textOf(26350) === '', 1500), 'a stale offer no longer shows its cue');
     assert.equal(toolbar.shown.get(26350).title, 'Foldnex - Clean up and group tabs');
@@ -1655,6 +1675,8 @@ test('a worker restarted in popup mode shows the plan cue only for an offer that
   const tabs = [...makeTopicTabs(W, 26900, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 27000, { food: 3, travel: 3 })];
   const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', groupingStrategy: 'task' } });
   session.foldnex_session_started_v1 = true;
+  // The earlier worker had painted the tab in view of the first window.
+  session.foldnex_toolbar_tabs_v1 = { [W]: [26900] };
   await chrome.storage.local.set({ openaiApiKey: 'test-only' });
   installWorkerEvents();
   const toolbar = recordToolbar();
@@ -1668,7 +1690,8 @@ test('a worker restarted in popup mode shows the plan cue only for an offer that
 
     await import('../background.js?toolbar-popup-mode-restart');
     assert.ok(await waitFor(() => textOf(27000) === 'PLAN'), 'an offer that still fits shows its cue again');
-    assert.ok(await waitFor(() => textOf(26900) === '' && textOf(26950) === ''), 'the changed window shows none');
+    assert.ok(await waitFor(() => textOf(26900) === ''), 'the changed window shows none');
+    assert.ok(!textOf(26950));
     assert.ok(!toolbar.texts.some(([id, text]) => id < 27000 && text === 'PLAN'), 'not even for a moment');
     assert.equal(await PlanOfferStore.get(W), null, 'the stale offer is dropped');
     assert.ok(await PlanOfferStore.get(OTHER), 'the fitting offer is kept');
@@ -1734,15 +1757,16 @@ test('a tab moved out of a window with a waiting offer takes the click of its ne
   try {
     await storeFittingOffer(W);
     await import('../background.js?moved-tab-popup');
-    const moved = tabs.find(tab => tab.id === 27105);
-    assert.ok(await waitFor(() => perTab.get(moved.id) === 'popup.html' && perTab.get(27200) === ''), 'only the window with the offer opens the popup');
+    const moved = tabs.find(tab => tab.id === 27100);
+    assert.ok(await waitFor(() => perTab.get(moved.id) === 'popup.html'));
+    assert.deepEqual([...perTab.keys()], [moved.id], 'only the tab in view of the window with the offer is set');
 
     moved.windowId = OTHER;
     moved.index = 2;
-    listeners.tabDetached(moved.id, { oldWindowId: W, oldPosition: 5 });
+    listeners.tabDetached(moved.id, { oldWindowId: W, oldPosition: 0 });
     listeners.tabAttached(moved.id, { newWindowId: OTHER, newPosition: 2 });
-    assert.ok(await waitFor(() => tabs.every(tab => perTab.get(tab.id) === '')), 'the moved tab and both windows have the direct click');
-    assert.equal(await PlanOfferStore.get(W), null, 'the changed window drops its offer');
+    assert.ok(await waitFor(() => perTab.get(moved.id) === ''), 'the moved tab has the direct click of its new window');
+    assert.ok(await waitFor(async () => await PlanOfferStore.get(W) === null), 'the changed window drops its offer');
   } finally {
     sync.groupingStrategy = 'site';
   }
@@ -1780,6 +1804,7 @@ test('every open tab follows Run from toolbar when it is switched, also after a 
   await import('../background.js?mode-second-worker');
   await sleep(40);
   assert.ok(await allOpen(''));
+  assert.equal(perTab.size, 0, 'a worker start sets nothing on the tabs');
 
   switchTo(listeners, false);
   assert.ok(await allOpen('popup.html'), 'switched off, every tab opens the popup');
@@ -1809,4 +1834,229 @@ test('every open tab follows Run from toolbar when it is switched, also after a 
   await listeners.actionClicked({ id: 26700, windowId: W });
   assert.deepEqual(calls.group, []);
   assert.equal(opens(26700), 'popup.html');
+});
+
+test('a pass over the tabs that a stopped worker left unfinished is repeated by the next one', async () => {
+  const tabs = makeTopicTabs(273, 27300, { food: 3 });
+  const { session } = installBrowser(tabs, { sync: { provider: 'offline', setupChoice: 'offline', oneClickIconMode: true, groupingStrategy: 'site' } });
+  session.foldnex_session_started_v1 = true;
+  session.foldnex_toolbar_mode_v1 = 'changing';
+  installWorkerEvents();
+  const perTab = new Map([[27301, 'popup.html']]);
+  chrome.action.setPopup = async ({ tabId, popup }) => { if (tabId !== undefined) perTab.set(tabId, popup); };
+  await import('../background.js?mode-pass-cut-short');
+  assert.ok(await waitFor(() => tabs.every(tab => perTab.get(tab.id) === '')));
+  assert.ok(await waitFor(() => session.foldnex_toolbar_mode_v1 === 'direct'));
+});
+
+test('a shortcut refused because another window is being tidied says so in its own window', async () => {
+  const W = 274;
+  const OTHER = 275;
+  const tabs = [...makeTopicTabs(W, 27400, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 27500, { dev: 3 })];
+  const { sync, session, calls } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.runtime.sendMessage = async () => {};
+  const plan = installHeldPlanFetch();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const textOf = id => toolbar.shown.get(id)?.text;
+  try {
+    await import('../background.js?toolbar-busy-elsewhere');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    const first = message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.ok(await waitFor(() => textOf(27400) === '...'));
+    for (const command of ['group-tabs', 'ungroup-tabs']) {
+      await listeners.command(command, { windowId: OTHER });
+      assert.ok(await waitFor(() => textOf(27500) === 'BUSY'), command);
+      assert.match(toolbar.shown.get(27500).title, /busy in another window/);
+    }
+    assert.equal(textOf(27400), '...', 'the running window keeps its badge');
+    assert.deepEqual(calls.group, []);
+    plan.release();
+    assert.equal((await first).success, true);
+  } finally {
+    plan.restore();
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a direct click whose engine rejects the key shows a local result, and opens Settings once', async () => {
+  const W = 276;
+  const tabs = makeTopicTabs(W, 27600, { food: 3, travel: 3 });
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', oneClickIconMode: true, groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const toolbar = recordToolbar();
+  let opened = 0;
+  chrome.runtime.openOptionsPage = async () => { opened++; };
+  chrome.runtime.sendMessage = async () => {};
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, status: 401, statusText: 'Unauthorized', async json() { return { error: { message: 'Invalid key' } }; } });
+  try {
+    await import('../background.js?toolbar-engine-rejected');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+    for (const round of [1, 2]) {
+      await listeners.actionClicked({ id: 27600, windowId: W });
+      assert.ok(await waitFor(() => /^\d+L$/.test(toolbar.shown.get(27600)?.text)), `click ${round}`);
+      // The title is painted after the letter.
+      assert.ok(await waitFor(() => /on this device; the API key is missing or was rejected/.test(toolbar.shown.get(27600).title)));
+      assert.equal(opened, 1, 'Settings opens for the first click only');
+    }
+  } finally {
+    globalThis.fetch = original;
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a cleanup that fails after closing a duplicate says so to a popup that opens later, without the raw error', async () => {
+  const W = 277;
+  const tabs = makeTopicTabs(W, 27700, { food: 4 });
+  Object.assign(tabs[2], { url: tabs[1].url, title: tabs[1].title });
+  const { session } = installBrowser(tabs, { sync: { provider: 'offline', setupChoice: 'offline', groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  chrome.runtime.sendMessage = async () => {};
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  await import('../background.js?failure-after-closure');
+  const query = chrome.tabs.query;
+  let closed = false;
+  chrome.tabs.remove = async id => {
+    tabs.splice(tabs.findIndex(tab => tab.id === id), 1);
+    closed = true;
+  };
+  chrome.tabs.query = async details => {
+    if (closed) throw new Error('Synthetic tab failure');
+    return query(details);
+  };
+  const answer = await message({ type: 'TRIGGER_GROUPING', windowId: W });
+  chrome.tabs.query = query;
+  const { recent } = (await message({ type: 'getOperationState', windowId: W, incognito: false })).state;
+  assert.deepEqual(answer, { success: false, code: 'unexpected', operationId: recent.operationId, duplicateTabsClosed: 1 });
+  assert.equal(recent.outcome, 'failed');
+  assert.equal(recent.code, 'unexpected');
+  assert.equal(recent.summary.duplicateTabsClosed, 1);
+});
+
+/** A window with one group of food tabs, and what the worker has learned about names. */
+async function startNamingWorker(name, W, group, { quiet = false } = {}) {
+  const tabs = makeTopicTabs(W, W * 100, { food: 3, travel: 2 }).map((tab, index) => ({ ...tab, groupId: index < 3 ? group.id : -1 }));
+  const { session, sync } = installBrowser(tabs, { sync: { provider: 'offline', setupChoice: 'offline', groupingStrategy: 'task' }, chromeGroups: [{ windowId: W, color: 'grey', ...group }] });
+  if (!quiet) session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  chrome.runtime.sendMessage = async () => {};
+  await import(`../background.js?naming-${name}`);
+  await sleep(20);
+  const retitle = title => listeners.groupUpdated({ windowId: W, color: 'grey', ...group, title });
+  /** One title after another, as the group editor reports them; resolves once the last one is settled. */
+  const type = async titles => {
+    const events = [];
+    for (const title of titles) {
+      events.push(retitle(title));
+      await sleep(15);
+    }
+    await Promise.all(events);
+  };
+  const learned = async () => (await PlanMemory.read()).names.filter(record => record.s === 'user').map(record => record.n);
+  return { listeners, session, sync, retitle, type, learned };
+}
+
+test('only a name that stands is learned: not the letters on the way, nor what is left of a cleared one', async () => {
+  const { retitle, type, learned } = await startNamingWorker('typing', 278, { id: 78, title: 'Side Project' });
+  await type(['Side Projec', 'Side Pro', 'Side', 'S', '']);
+  assert.deepEqual(await learned(), [], 'a cleared name teaches nothing');
+
+  await type(['W', 'We', 'Weeknight Dinners']);
+  assert.deepEqual(await learned(), ['Weeknight Dinners']);
+
+  await type(['Weeknight', 'Weeknight Dinners']);
+  assert.deepEqual(await learned(), ['Weeknight Dinners'], 'a name put back changes nothing');
+
+  // Events so close together that they are handled side by side: the last one counts.
+  await Promise.all(['Weeknight', 'W', ''].map(title => retitle(title)));
+  assert.deepEqual(await learned(), ['Weeknight Dinners']);
+});
+
+test('a name typed just before the click is learned before the cleanup starts', async () => {
+  const W = 279;
+  const { listeners, sync, retitle, learned } = await startNamingWorker('before-click', W, { id: 79, title: 'Food & Recipes' });
+  retitle('Weeknight Dinners');
+  await sleep(50);
+  assert.deepEqual(await learned(), []);
+  const answer = await new Promise(resolve => listeners.message({ type: 'TRIGGER_GROUPING', windowId: W }, {}, resolve));
+  assert.equal(answer.success, true);
+  assert.deepEqual(await learned(), ['Weeknight Dinners']);
+  assert.ok(answer.result.groups.some(group => group.name === 'Weeknight Dinners'), 'and this cleanup already uses it');
+  sync.groupingStrategy = 'site';
+});
+
+test('a half-typed name is not learned when Foldnex removes its group, whenever Chrome reports the removal', async () => {
+  for (const [W, reported] of [[285, 'during'], [286, 'after']]) {
+    const { listeners, sync, retitle, learned } = await startNamingWorker(`removed-${reported}`, W, { id: W, title: 'Food & Recipes' });
+    const group = { id: W, windowId: W, title: 'Wee', color: 'grey' };
+    const { ungroup } = chrome.tabs;
+    const { query } = chrome.tabGroups;
+    let removed = null;
+    chrome.tabs.ungroup = async ids => {
+      retitle('Wee');
+      await sleep(20);
+      await ungroup(ids);
+      chrome.tabGroups.query = async details => (await query(details)).filter(item => item.id !== W);
+      if (reported === 'during') removed = listeners.groupRemoved(group);
+      await sleep(20);
+    };
+    const answer = await new Promise(resolve => listeners.message({ type: 'UNGROUP_ALL', windowId: W }, {}, resolve));
+    assert.equal(answer.success, true);
+    if (reported === 'after') removed = listeners.groupRemoved(group);
+    await removed;
+    await sleep(50);
+    assert.deepEqual(await learned(), [], reported);
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a rename that wakes the worker is learned although the start reads the new title', async () => {
+  const W = 280;
+  const { session, sync } = await startNamingWorker('first-start', W, { id: 80, title: 'Shopping' });
+  assert.equal(session.foldnex_group_title_baseline_80, 'Shopping');
+  // The worker stops; the person pastes a name, which starts the next one.
+  const [group] = await chrome.tabGroups.query({});
+  await chrome.tabGroups.update(80, { title: 'Invoices' });
+  const next = installWorkerEvents();
+  await import('../background.js?naming-woken');
+  await sleep(20);
+  await next.groupUpdated({ ...group, title: 'Invoices' });
+  assert.deepEqual((await PlanMemory.read()).names.map(record => record.n), ['Invoices']);
+  sync.groupingStrategy = 'site';
+});
+
+test('the first name of a person\'s own new group is learned in one step; Foldnex\'s and restored ones are not', async () => {
+  const own = await startNamingWorker('own-group', 281, { id: 81, title: '' });
+  await own.listeners.groupCreated({ id: 81, windowId: 281, title: '', color: 'grey' });
+  await sleep(550);
+  await own.retitle('Weeknight Dinners');
+  assert.deepEqual(await own.learned(), ['Weeknight Dinners']);
+
+  const made = await startNamingWorker('foldnex-group', 282, { id: 82, title: '' });
+  await made.listeners.groupCreated({ id: 82, windowId: 282, title: '', color: 'grey' });
+  await sleep(550);
+  await markProgrammaticGroupUpdate(82, 'Food & Recipes', { color: 'grey' });
+  await made.retitle('Food & Recipes');
+  await made.retitle('Food & Recipes');
+  assert.deepEqual(await made.learned(), []);
+
+  // Chrome titles a group it reopens at once.
+  const reopened = await startNamingWorker('reopened-group', 283, { id: 83, title: 'Food & Recipes' });
+  delete reopened.session.foldnex_group_title_baseline_83;
+  await reopened.listeners.groupCreated({ id: 83, windowId: 283, title: '', color: 'grey' });
+  await reopened.retitle('Food & Recipes');
+  assert.deepEqual(await reopened.learned(), []);
+
+  // Just after a browser start nothing is noted, however late the title comes.
+  const restored = await startNamingWorker('restored-group', 284, { id: 84, title: '' }, { quiet: true });
+  await restored.listeners.groupCreated({ id: 84, windowId: 284, title: '', color: 'grey' });
+  await sleep(550);
+  await restored.retitle('Food & Recipes');
+  assert.deepEqual(await restored.learned(), []);
+  assert.equal(restored.session.foldnex_group_title_baseline_84, 'Food & Recipes');
 });

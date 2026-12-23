@@ -1,10 +1,15 @@
 .DS_Store
 .playwright-cli/
 .impeccable/review/
-.impeccable/surfaces/
 /dist/
 /output/
 __pycache__/
+.venv/
+.claude/settings.local.json
+.claude/worktrees/
+# Downloaded word models; only the converted table in models/ is tracked.
+*.safetensors
+/models/*/
 # --- secrets (clean-development) ---
 .env
 .env.*

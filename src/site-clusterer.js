@@ -2,14 +2,17 @@
  * Deterministic address-first grouping.
  *
  * This mode never calls an AI provider. Known services use a stable taxonomy,
- * large multi-service categories split at site boundaries, repeated unknown
- * sites keep their own name, and one-off unknowns go to a bounded review queue.
+ * large multi-service categories give their busiest services a group of their
+ * own, repeated unknown sites keep their own name, and one-off unknowns go to a
+ * bounded review queue.
  */
 
 import { CHROME_GROUP_COLORS } from './ai-engine.js';
 
 export const SITE_GROUP_SOFT_LIMIT = 15;
 export const REVIEW_GROUP_LIMIT = 8;
+// When a category is split, a service with fewer tabs than this stays in it.
+const OWN_SERVICE_GROUP_SIZE = 3;
 
 // Labels that registries use below a two-letter country ending (com.ar, co.il,
 // or.jp, gov.au): together with the country they are the ending, not a site.
@@ -311,10 +314,53 @@ function baseSiteLabel(host) {
   return parts[Math.max(0, labelIndex)];
 }
 
+/** The text of a Punycode label without its 'xn--' (RFC 3492), or null when it is not valid. */
+function decodePunycode(input) {
+  const delimiter = input.lastIndexOf('-');
+  const output = delimiter > 0 ? [...input.slice(0, delimiter)] : [];
+  let position = delimiter > 0 ? delimiter + 1 : 0;
+  let codePoint = 128;
+  let index = 0;
+  let bias = 72;
+  while (position < input.length) {
+    const start = index;
+    for (let weight = 1, k = 36; ; k += 36) {
+      const digit = 'abcdefghijklmnopqrstuvwxyz0123456789'.indexOf(input.charAt(position++) || '?');
+      if (digit < 0) return null;
+      index += digit * weight;
+      const threshold = Math.min(26, Math.max(1, k - bias));
+      if (digit < threshold) break;
+      weight *= 36 - threshold;
+    }
+    if (!(index <= Number.MAX_SAFE_INTEGER)) return null;
+    const length = output.length + 1;
+    let delta = start === 0 ? Math.floor((index - start) / 700) : Math.floor((index - start) / 2);
+    delta += Math.floor(delta / length);
+    bias = 0;
+    while (delta > 455) {
+      delta = Math.floor(delta / 35);
+      bias += 36;
+    }
+    bias += Math.floor(36 * delta / (delta + 38));
+    codePoint += Math.floor(index / length);
+    if (codePoint > 0x10FFFF) return null;
+    index %= length;
+    output.splice(index++, 0, String.fromCodePoint(codePoint));
+  }
+  return output.join('');
+}
+
+/** A host label as people read it: browsers hand out 'xn--bcher-kva' for 'bücher'. */
+function readableLabel(label) {
+  if (!label.startsWith('xn--')) return label;
+  // Joiners are allowed in such a host, but no invisible character belongs in a group name.
+  return decodePunycode(label.slice(4))?.replace(/[\p{Cc}\p{Cf}]/gu, '') || label;
+}
+
 function titleCaseSite(label) {
   const known = BRAND_OVERRIDES.get(label);
   if (known) return known;
-  return label
+  return readableLabel(label)
     .split(/[-_]+/)
     .filter(Boolean)
     .map(part => part.charAt(0).toUpperCase() + part.slice(1))
@@ -344,7 +390,8 @@ function isPrivateNetworkHost(host) {
 function resolveSite(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    // A final dot names the same host.
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
     if (!host) throw new Error('Missing host');
 
     if (isLocalDevelopmentHost(host)) {
@@ -492,7 +539,15 @@ export function clusterTabsBySite(tabs) {
       continue;
     }
 
+    // Small services stay together: a label over one tab takes more room than
+    // the tab. A single small service left over keeps its own name.
+    const small = [...serviceBuckets.values()].filter(serviceBucket => serviceBucket.length < OWN_SERVICE_GROUP_SIZE);
+    const together = new Set(small.length > 1 ? small.flat() : []);
+    if (together.size > 0) {
+      groups.push(makeGroup(category.name, category.color, bucket.filter(entry => together.has(entry))));
+    }
     for (const serviceBucket of serviceBuckets.values()) {
+      if (together.has(serviceBucket[0])) continue;
       groups.push(makeGroup(
         overflowGroupName(category, serviceBucket[0].category.serviceName),
         category.color,

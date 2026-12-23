@@ -2,9 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { assessGroupingQuality, groupCeiling, labelCacheScope, MAX_GROUPS } from '../src/ai-engine.js';
-import { ExactResultCache, PlanMemory, WindowPlanStore, hashToken } from '../src/cache-engine.js';
-
-const DAY_MS = 24 * 60 * 60 * 1000;
+import { ExactResultCache, WindowPlanStore } from '../src/cache-engine.js';
 
 function installStorage() {
   const local = {};
@@ -81,7 +79,7 @@ test('session plans retain minority categories, locks and user name provenance w
     categories: ['dev', 'ai', 'unknown'], dominant: 'dev', kind: 'folder', locked: true, nameSource: 'memory-user',
     titles: ['raw-title'], url: 'https://secret.test/page', tokens: ['raw-token']
   };
-  await WindowPlanStore.put(1, { K: 6, signature: 'semantic', groups: [group] });
+  await WindowPlanStore.put(1, { groups: [group] });
   const stored = await WindowPlanStore.get(1);
   assert.deepEqual(stored.groups, [{
     name: 'My Folder', color: 'blue', tabIds: [1, 2], key: 'cat:dev', keys: ['cat:ai', 'cat:dev'],
@@ -89,23 +87,4 @@ test('session plans retain minority categories, locks and user name provenance w
   }]);
   assert.ok(!JSON.stringify(stored).includes('raw-'));
   assert.ok(!JSON.stringify(stored).includes('https:'));
-});
-
-test('stored model names follow their scope while user renames remain global', async () => {
-  const local = installStorage();
-  const a = labelCacheScope(openai);
-  const b = labelCacheScope({ provider: 'gemini_api' });
-  const now = Date.now();
-  const record = { k: ['cat:ai'], w: [hashToken('topic')], n: 'Legacy Name', s: 'cloud', t: now };
-  // Model names were written by the retired naming requests; they stay readable.
-  local[PlanMemory.STORAGE_KEY] = {
-    v: 1,
-    names: [record, { ...record, n: 'OpenAI Name', p: a }, { ...record, n: 'Gemini Name', s: 'nano', p: b }],
-    advice: { cloud: {}, t: 0 }
-  };
-  await PlanMemory.recordUserRename({ tabs: [tab], name: 'My Name', keys: ['cat:ai'], color: 'blue' });
-  assert.deepEqual((await PlanMemory.read({ scope: a })).names.map(item => item.n).sort(), ['My Name', 'OpenAI Name']);
-  assert.deepEqual((await PlanMemory.read({ scope: b })).names.map(item => item.n).sort(), ['Gemini Name', 'My Name']);
-  assert.deepEqual((await PlanMemory.read({ scope: 'other' })).names.map(item => item.n), ['My Name']);
-  assert.deepEqual((await PlanMemory.read()).names.map(item => item.n).sort(), ['Gemini Name', 'Legacy Name', 'My Name', 'OpenAI Name']);
 });

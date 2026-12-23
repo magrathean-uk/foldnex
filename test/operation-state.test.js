@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createOperationTracker, OPERATION_STATE_KEY, RECENT_OUTCOME_MS } from '../src/operation-state.js';
+import { classifyFailure, createOperationTracker, OPERATION_STATE_KEY, RECENT_OUTCOME_MS } from '../src/operation-state.js';
 
 // Synthetic windows and results only: the tracker never sees a tab, address or group name.
 
@@ -210,4 +210,94 @@ test('closing a window forgets its outcome, and nothing stored holds content', a
   assert.doesNotMatch(JSON.stringify(session.store), /Secret|example\.invalid|tabIds/);
   tracker.forgetWindow(81);
   assert.equal((await tracker.snapshot(81, { incognito: false })).recent, null);
+});
+
+test('an outcome outlasts any number of worker restarts within its ten minutes', async () => {
+  const session = sessionArea();
+  const clock = { t: 1_000_000 };
+  const first = makeTracker(session, { clock });
+  const op = first.tracker.begin('cleanup', 91);
+  op.phase({ phase: 'duplicates', incognito: false });
+  op.finish({ success: true, groupsCreated: 3 });
+  await settle();
+  for (let restart = 1; restart <= 3; restart++) {
+    clock.t += 60_000;
+    const { tracker } = makeTracker(session, { clock });
+    assert.equal((await tracker.snapshot(91, { incognito: false })).recent?.summary.groupsCreated, 3, `restart ${restart}`);
+    await settle();
+  }
+  clock.t += RECENT_OUTCOME_MS;
+  assert.equal((await makeTracker(session, { clock }).tracker.snapshot(91, { incognito: false })).recent, null);
+});
+
+test('a result that a popup has shown is not given to the next one, also after a restart', async () => {
+  const session = sessionArea();
+  const { tracker, clock, changes } = makeTracker(session);
+  const op = tracker.begin('cleanup', 92);
+  op.phase({ phase: 'duplicates', incognito: false });
+  op.finish({ success: true, groupsCreated: 3 });
+  const told = changes.length;
+  await tracker.markShown('op-of-another-run');
+  assert.ok((await tracker.snapshot(92, { incognito: false })).recent);
+  await tracker.markShown(op.operationId);
+  assert.equal((await tracker.snapshot(92, { incognito: false })).recent, null);
+  assert.equal(changes.length, told, 'the popup that shows it is not asked to draw again');
+  assert.equal((await makeTracker(session, { clock }).tracker.snapshot(92, { incognito: false })).recent, null);
+});
+
+test('why a promised late reply failed is kept for a later popup until it was shown or a new run starts', async () => {
+  const session = sessionArea();
+  const { tracker, clock } = makeTracker(session);
+  const runLate = () => {
+    const op = tracker.begin('cleanup', 93);
+    op.phase({ phase: 'duplicates', incognito: false });
+    return op;
+  };
+  const promise = op => op.finish({ success: true, groupsCreated: 2, planPending: true }, { lateReply: true });
+  const failureNow = async () => (await tracker.snapshot(93, { incognito: false })).lateFailure;
+
+  const first = runLate();
+  promise(first);
+  tracker.lateSettled(93, { code: 'provider_error', httpStatus: 503 });
+  const failure = await failureNow();
+  assert.deepEqual([failure.operationId, failure.code, failure.httpStatus], [first.operationId, 'provider_error', 503]);
+  assert.equal((await tracker.snapshot(93, { incognito: false })).lateReply, false);
+  assert.equal((await tracker.snapshot(93, { incognito: true })).lateFailure, null);
+  await settle();
+  const restarted = makeTracker(session, { clock }).tracker;
+  assert.equal((await restarted.snapshot(93, { incognito: false })).lateFailure.httpStatus, 503);
+  await tracker.markShown(first.operationId);
+  assert.equal(await failureNow(), null);
+
+  // It failed before the click that promised it returned, with nothing known about why.
+  const racing = runLate();
+  tracker.lateSettled(93, { code: 'Raw provider text', httpStatus: null });
+  promise(racing);
+  assert.deepEqual([(await failureNow()).code, (await failureNow()).httpStatus], [null, null]);
+  runLate().finish({ success: true, groupsCreated: 1 });
+  assert.equal(await failureNow(), null, 'a new run supersedes it');
+});
+
+test('a failed run keeps the number of closed duplicates and a fixed code, never the raw error', async () => {
+  const { tracker } = makeTracker(sessionArea());
+  const op = tracker.begin('cleanup', 94);
+  assert.equal(tracker.activeWindow(), 94);
+  op.phase({ phase: 'duplicates', incognito: false });
+  op.finish({ duplicateTabsClosed: 3 }, { error: true, code: 'storage' });
+  assert.equal(tracker.activeWindow(), null);
+  const { recent } = await tracker.snapshot(94, { incognito: false });
+  assert.equal(recent.outcome, 'failed');
+  assert.equal(recent.code, 'storage');
+  assert.equal(recent.summary.duplicateTabsClosed, 3);
+
+  for (const [message, code] of [
+    ['No window with id: 94.', 'window-closed'],
+    ['Tabs cannot be edited right now (user may be dragging a tab).', 'chrome-refused'],
+    ['No tab with id: 7.', 'chrome-refused'],
+    ['Resource::kQuotaBytes quota exceeded', 'storage'],
+    ['Sample engine API key is not configured', 'setup'],
+    ['Illegal invocation', 'unexpected']
+  ]) assert.equal(classifyFailure(new Error(message)), code, message);
+  assert.equal(classifyFailure(Object.assign(new Error('Anything'), { code: 'busy' })), 'busy');
+  assert.equal(classifyFailure(undefined), 'unexpected');
 });

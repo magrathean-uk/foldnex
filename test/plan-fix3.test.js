@@ -94,6 +94,8 @@ test('item 7: Offline with ten locked groups makes no eleventh group and reports
   assert.equal(result.groups.length, 10);
   assert.deepEqual(result.unplacedTabIds, [70310, 70311]);
   assert.deepEqual(tabs.slice(10).map(tab => tab.groupId), [-1, -1]);
+  assert.equal(result.tabsConfirmed, 10);
+  assert.deepEqual([local.foldnex_last_run.tabsGrouped, local.foldnex_last_run.tabsUnplaced], [10, 2], 'the record counts them apart');
 });
 
 const liveTitle = (browser, tab) => browser.groups.get(tab.groupId)?.title;

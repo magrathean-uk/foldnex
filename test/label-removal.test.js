@@ -116,8 +116,9 @@ test('on a repeat click served from the exact cache, a group the user renamed ke
 
 // D34 item 2: a renamed travel group that took in three coding tabs half-overlaps
 // the larger coding group too. The rename belongs to the travel cohort it matches best.
+// Ungroup takes the hand-made arrangement off the strip, so the plan is placed again.
 for (const method of ['exact', 'stored']) {
-  test(`a rename of a group with dragged-in tabs stays on its own cohort on a repeat click (${method})`, async () => {
+  test(`a rename of a group with dragged-in tabs stays on its own cohort when the plan is placed again (${method})`, async () => {
     const W = method === 'exact' ? 9105 : 9106;
     const tabs = makeTabs(W, W * 100, { count: 11 });
     const { local } = installBrowser(tabs, { liveGroups: true });
@@ -136,6 +137,7 @@ for (const method of ['exact', 'stored']) {
         assert.equal(ExactResultCache.STORAGE_KEY in local, false, 'the rename cleared the exact result');
       }
       await PlanMemory.recordUserRename({ tabs: renamed, name: 'Tokyo Itinerary', color: 'pink', keys: travel.keys });
+      await grouper.ungroupAllTabs(W);
       const repeat = await executeTabGrouping(W, OPENAI);
       assert.equal(repeat.source, method === 'exact' ? 'exact-cache' : 'stored-plan');
       assert.equal(provider.requests.length, 1, 'no second request');
@@ -174,7 +176,7 @@ test('the background module only tracks new tabs for Auto-group and its lifecycl
   await classifier.clear({ waitMs: 50 });
 });
 
-test('an update removes the label cache and the retired economy setting once, and old remembered names stay readable', async () => {
+test('an update removes the label cache and the retired economy setting once, and model names it remembered are not used', async () => {
   const now = Date.now();
   const stored = {
     [LABEL_CACHE_KEY]: { v: 'v2', g: 0, entries: { abc: { c: 'food', t: now, e: 'openai' } } },
@@ -215,7 +217,7 @@ test('an update removes the label cache and the retired economy setting once, an
   assert.equal(sync.provider, 'openai');
   assert.equal(sync.autoGroupNewTabs, true);
   const memory = await PlanMemory.read();
-  assert.deepEqual(memory.names.map(record => [record.n, record.s]).sort(), [['Kyoto Trip', 'nano'], ['Weeknight Cooking', 'cloud']]);
+  assert.deepEqual(memory.names, []);
 
   const writes = syncWrites.length;
   await listeners.installed({ reason: 'update' });

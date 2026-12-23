@@ -1,5 +1,6 @@
 // Gemini Nano left grouping (Phase 3): a profile that chose it, or any stale
-// engine value, gets the local engine's result with no request of any kind.
+// engine value, gets the local engine's result with no request of any kind. So
+// does an OpenAI engine that an early version let a person point at their own server.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -75,3 +76,19 @@ for (const stale of ['gemini_nano', 'retired_engine', '', undefined, 42]) {
     }
   });
 }
+
+test('titles meant for an own server are not sent to OpenAI now that its address is fixed', async () => {
+  installBrowser(makeTabs(604, 60400));
+  const sync = { provider: 'openai', openaiBaseUrl: 'http://localhost:11434/v1', groupingStrategy: 'task' };
+  chrome.storage.sync = makeArea(sync);
+  await chrome.storage.local.set({ openaiApiKey: 'synthetic-placeholder' });
+  const watch = watchRequests();
+  try {
+    const result = await executeTabGrouping(604, null);
+    assert.equal(result.source, 'offline');
+    assert.deepEqual(watch.seen.fetches, []);
+    assert.equal(sync.provider, 'offline');
+  } finally {
+    watch.restore();
+  }
+});

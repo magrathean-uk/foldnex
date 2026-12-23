@@ -48,8 +48,9 @@ import { createTrace, noopTrace } from './debug-trace.js';
 import { loadSettings } from './settings.js';
 import { QUALITY_CODES, normaliseQuality } from './run-quality.js';
 
-const RUN_HISTORY_KEY = 'foldnex_run_history_v1';
-const RUN_HISTORY_LIMIT = 20;
+const RUN_KEY = 'foldnex_last_run';
+// Earlier versions kept their last twenty runs here, which nothing showed.
+const OLD_RUN_HISTORY_KEY = 'foldnex_run_history_v1';
 const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
 // Cloud engines and Ollama now plan the window in one request; results
 // cached under the label pipeline are not reused.
@@ -68,12 +69,20 @@ export const PLAN_CLICK_BUDGET_MS = 6000;
 export const UPKEEP_SHARE = 0.1;
 const DIGEST_CHARS = 16;
 export const APPLY_RESERVE_MS = 600;
+// While a plan request is out, the word table is read only this long before the
+// click stops waiting: an answer in time needs no table.
+const TABLE_LEAD_MS = 1000;
 // A change refused while the user drags a tab is tried again this often, up to
 // this many times per operation: about two seconds in total.
 const STRIP_RETRY_MS = 80;
 const STRIP_RETRY_LIMIT = 25;
 // Owner decision pending: By site category keeps its 15-30 group contract.
 export const APPLY_CEILING_TO_SITE_MODE = false;
+
+// The strip as the last finished cleanup of each window left it, in session
+// storage, newest first: this many windows are remembered.
+const STRIPS_KEY = 'foldnex_strips_v1';
+const STRIPS_LIMIT = 20;
 
 // A close that has not finished after this long may be waiting for the page's
 // "Leave site?" dialog: the tab is read again instead of holding the cleanup.
@@ -111,12 +120,50 @@ function duplicateTitle(tab) {
     .replace(/^\([\d.,]+\+?\)\s*/, '');
 }
 
+/** Whether a tab is one half of a split view. Chrome reports splitViewId from version 140. */
+export function inSplitView(tab) {
+  return Number.isInteger(tab?.splitViewId) && tab.splitViewId !== (chrome.tabs?.SPLIT_VIEW_ID_NONE ?? -1);
+}
+
+/** The other half of a tab's split view among these tabs, or null. */
+function otherHalf(tab, tabs) {
+  if (!inSplitView(tab)) return null;
+  return tabs.find(item => item.id !== tab.id && item.windowId === tab.windowId && item.splitViewId === tab.splitViewId) || null;
+}
+
+/**
+ * Chrome keeps both halves of a split view in one tab group, so a plan that
+ * parts them would end the split view. Both go where a rule or Socials puts
+ * one of them, else to the group of the active half, else of the left one.
+ */
+function joinSplitViews(groups, tabs) {
+  const halves = new Map();
+  for (const tab of tabs) {
+    if (inSplitView(tab)) halves.set(tab.splitViewId, [...(halves.get(tab.splitViewId) || []), tab]);
+  }
+  let joined = groups;
+  for (const pair of halves.values()) {
+    pair.sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (a.index ?? 0) - (b.index ?? 0));
+    const ids = pair.map(tab => tab.id);
+    const homes = ids.map(id => joined.findIndex(group => group.tabIds.includes(id))).filter(index => index >= 0);
+    const home = homes.find(index => isLockedPlanGroup(joined[index])) ?? homes[0];
+    if (home === undefined || ids.every(id => joined[home].tabIds.includes(id))) continue;
+    joined = joined.map((group, index) => {
+      const others = group.tabIds.filter(id => !ids.includes(id));
+      return { ...group, tabIds: index === home ? [...others, ...ids] : others };
+    });
+  }
+  return joined === groups ? groups : joined.filter(group => group.tabIds.length > 0);
+}
+
 /**
  * The duplicate pages among these tabs of one window: the same page identity
  * and the same title. Each set names the copy that stays (a pinned or playing
- * one, then the active one, then a loaded one, then the last one used, then
- * the leftmost), the copies to close, and the further pinned, playing or
- * active copies that stay too. The cleanup and the popup's estimate both use it.
+ * one, then the active one, then one in a split view, then a loaded one, then
+ * the last one used, then the leftmost), the copies to close, and the further
+ * pinned, playing, active or split-view copies that stay too: both halves of a
+ * split view can be on screen, and only one of them is the active tab. The
+ * cleanup and the popup's estimate both use it.
  */
 export function findDuplicateTabs(tabs) {
   const byPage = new Map();
@@ -137,6 +184,7 @@ export function findDuplicateTabs(tabs) {
     const [survivor, ...rest] = [...copies].sort((a, b) => {
       if (isProtected(a) !== isProtected(b)) return isProtected(a) ? -1 : 1;
       if (Boolean(a.active) !== Boolean(b.active)) return a.active ? -1 : 1;
+      if (inSplitView(a) !== inSplitView(b)) return inSplitView(a) ? -1 : 1;
       if (isUnloaded(a) !== isUnloaded(b)) return isUnloaded(a) ? 1 : -1;
       // Chrome reports lastAccessed from version 121.
       const used = (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0);
@@ -144,7 +192,7 @@ export function findDuplicateTabs(tabs) {
       return (a.index ?? Infinity) - (b.index ?? Infinity);
     });
     const others = rest.filter(tab => tab.id !== survivor.id);
-    const stays = tab => isProtected(tab) || Boolean(tab.active);
+    const stays = tab => isProtected(tab) || Boolean(tab.active) || inSplitView(tab);
     sets.push({ survivor, closing: others.filter(tab => !stays(tab)), kept: others.filter(stays) });
   }
   return sets;
@@ -171,8 +219,11 @@ function mergeExplicitGroups(groups, explicitGroups) {
   for (const explicit of explicitGroups) {
     const existing = retained.find(group => group.name.toLowerCase() === explicit.name.toLowerCase());
     const ids = explicit.tabs.map(tab => tab.id);
-    if (existing) existing.tabIds.push(...ids);
-    else retained.push({ name: explicit.name, color: explicit.color || 'blue', colorExplicit: true, tabIds: ids });
+    if (existing) {
+      existing.tabIds.push(...ids);
+      // The person chose the rule's colour. Review Later stays grey.
+      if (!isReviewPlanGroup(existing)) Object.assign(existing, { color: explicit.color || 'blue', colorExplicit: true });
+    } else retained.push({ name: explicit.name, color: explicit.color || 'blue', colorExplicit: true, tabIds: ids });
   }
   return retained;
 }
@@ -185,6 +236,20 @@ function mergeExplicitGroups(groups, explicitGroups) {
 export function hasExplicitColor(group) {
   return Boolean(group?.colorExplicit || group?.kind === 'rule' || group?.kind === 'review')
     && CHROME_GROUP_COLORS.includes(group?.color);
+}
+
+/**
+ * The names and colours the person gave to exactly these sets of tabs. A URL
+ * rule states its group's name and colour, so a rename made on the strip does
+ * not change a rule's group. A Socials group keeps its rename.
+ */
+async function applyRenames(groups, tabs) {
+  const before = groups.filter(group => group.kind !== 'rule');
+  const after = await LearningCache.applyGroupPreferences(before, tabs);
+  const renamed = new Map(before.map((group, index) => [
+    group, after[index].name !== group.name ? { ...after[index], nameSource: 'user' } : after[index]
+  ]));
+  return groups.map(group => renamed.get(group) || group);
 }
 
 /**
@@ -215,52 +280,120 @@ export function mergeGroupsByName(groups, { keepUserGroups = false } = {}) {
   return merged;
 }
 
-async function recordRun(run) {
-  const data = await chrome.storage.local.get(RUN_HISTORY_KEY);
-  await chrome.storage.local.remove?.(RUN_CLEARED_KEY);
-  const history = Array.isArray(data[RUN_HISTORY_KEY]) ? data[RUN_HISTORY_KEY] : [];
-  history.unshift(run);
-  await chrome.storage.local.set({
-    foldnex_last_run: run,
-    [RUN_HISTORY_KEY]: history.slice(0, RUN_HISTORY_LIMIT)
+// Changes to the run record read before they write, so they take turns: a late
+// request that ends while a newer cleanup is recorded overwrites nothing.
+let runRecordWrites = Promise.resolve();
+function changeRunRecord(task) {
+  const turn = runRecordWrites.then(task);
+  runRecordWrites = turn.catch(() => {});
+  return turn;
+}
+
+/** Keep the record of the last run, in place of the one before it. */
+function recordRun(run) {
+  return changeRunRecord(async () => {
+    await chrome.storage.local.remove?.([RUN_CLEARED_KEY, OLD_RUN_HISTORY_KEY]);
+    await chrome.storage.local.set({ [RUN_KEY]: run });
   });
 }
 
-/** Remove the group names and quality descriptions that earlier versions kept in run records. Idempotent; writes only on change. */
-export async function scrubRunRecordNames() {
-  const keys = ['foldnex_last_run', RUN_HISTORY_KEY];
-  const data = await chrome.storage.local.get(keys);
-  const strip = record => {
-    if (!record || typeof record !== 'object') return null;
-    let next = null;
-    if (Array.isArray(record.groups) && record.groups.some(group => group && typeof group === 'object' && 'name' in group)) {
-      next = { ...record, groups: record.groups.map(group => {
-        if (!group || typeof group !== 'object' || !('name' in group)) return group;
-        const { name: _name, ...rest } = group;
-        return rest;
-      }) };
+/**
+ * Complete the record of a cleanup whose plan was late, once the request has
+ * ended. Only that cleanup's own record is changed, and only where it still
+ * exists: a newer cleanup, or a record cleared meanwhile, stays as it is.
+ */
+function completeLateRun(timestamp, changesFor) {
+  return changeRunRecord(async () => {
+    const record = (await chrome.storage.local.get(RUN_KEY))[RUN_KEY];
+    if (record?.timestamp !== timestamp || record.source !== 'plan-pending') return;
+    await chrome.storage.local.set({ [RUN_KEY]: { ...record, ...changesFor(record) } });
+  });
+}
+
+/**
+ * The record of one run. Every kind of run is built here, so that none lacks a
+ * field that Settings or the popup reads. Only codes, counts and the engine:
+ * no title, address, group name, prompt or answer. `tabsGrouped` counts the
+ * tabs Chrome confirmed in a group, `tabsUnplaced` those left without one.
+ */
+function runRecord(settings, { meta = null, ...run }) {
+  const { provider, requestedModel, groupingStrategy } = getRunScope(settings);
+  return {
+    timestamp: Date.now(),
+    source: 'unknown',
+    outcome: 'unchanged',
+    strategy: groupingStrategy,
+    provider,
+    model: groupingStrategy === 'task' ? meta?.model || requestedModel : null,
+    reasoningEffort: null,
+    groupsCreated: 0,
+    groupsAttempted: 0,
+    tabsGrouped: 0,
+    tabsUnplaced: 0,
+    duplicateTabsClosed: 0,
+    ...usageFields(meta),
+    latencyMs: 0,
+    modelCalls: {},
+    qualityAssessed: false,
+    qualityFlags: [],
+    qualityValues: {},
+    groupCeiling: null,
+    groupLimit: null,
+    fallbackCode: null,
+    fallbackDetail: null,
+    ...run
+  };
+}
+
+/**
+ * Runs what is stored once the strip is regrouped, one write at a time. By then
+ * a full disk costs only the memory of the result, never the cleanup, so a
+ * failure is noted in `failed` and not thrown.
+ */
+function createRemember() {
+  const remember = async write => {
+    try {
+      await write();
+    } catch (err) {
+      remember.failed = true;
+      console.error('[Foldnex] The tabs are grouped, but the result could not be stored:', err?.message);
     }
+  };
+  remember.failed = false;
+  return remember;
+}
+
+/** What the provider reported for a request, as a run record keeps it. */
+function usageFields(meta) {
+  const usage = meta?.usage || {};
+  return {
+    promptTokens: Number(usage.promptTokens || 0),
+    completionTokens: Number(usage.completionTokens || 0),
+    cachedTokens: Number(usage.cachedTokens || 0),
+    cacheWriteTokens: Number(usage.cacheWriteTokens || 0),
+    reasoningTokens: Number.isFinite(usage.reasoningTokens) ? usage.reasoningTokens : null,
+    providerLatencyMs: Number(meta?.latencyMs || 0),
+    usageReported: Boolean(meta?.usage)
+  };
+}
+
+/** Remove what earlier versions kept in run records: the list of earlier runs, group names and quality descriptions. Idempotent; writes only on change. */
+export function scrubRunRecordNames() {
+  return changeRunRecord(async () => {
+    await chrome.storage.local.remove?.(OLD_RUN_HISTORY_KEY);
+    const record = (await chrome.storage.local.get(RUN_KEY))[RUN_KEY];
+    if (!record || typeof record !== 'object') return;
+    // The list of groups held their names, later only their sizes.
+    const { groups, ...rest } = record;
+    let next = groups === undefined ? null : rest;
     // Older quality entries were descriptions that could name groups: keep fixed codes only.
     const flags = record.qualityFlags;
     if (Array.isArray(flags) && flags.some(flag => typeof flag !== 'string' || !QUALITY_CODES.includes(flag))) {
       const quality = normaliseQuality(flags, record.qualityValues);
       next = { ...(next || record), qualityFlags: quality.codes, qualityValues: quality.values };
     }
-    return next;
-  };
-  const update = {};
-  const last = strip(data.foldnex_last_run);
-  if (last) update.foldnex_last_run = last;
-  if (Array.isArray(data[RUN_HISTORY_KEY])) {
-    let changed = false;
-    const history = data[RUN_HISTORY_KEY].map(record => {
-      const next = strip(record);
-      if (next) changed = true;
-      return next || record;
-    });
-    if (changed) update[RUN_HISTORY_KEY] = history;
-  }
-  if (Object.keys(update).length) await chrome.storage.local.set(update);
+    if (next) await chrome.storage.local.set({ [RUN_KEY]: next });
+  });
 }
 
 // HTTP statuses that mean the provider refused this request as sent (not an outage).
@@ -306,24 +439,47 @@ function inTabGroup(tab) {
 
 /**
  * Close redundant pages before grouping, as findDuplicateTabs chooses them. A
- * survivor in no tab group first joins the group of the copy that closes.
- * `closed` counts the copies that are gone, `refused` those still open after
- * Chrome was asked to close them (a "Leave site?" dialog, a tab being dragged).
+ * survivor in no tab group first joins the group of the copy that closes, and
+ * leaves it again when that copy stays open. `closed` counts the copies that
+ * are gone, `refused` those still open because Chrome refused (a "Leave site?"
+ * dialog, a tab being dragged). `edit` is the operation's createStripEditor().
  */
-export async function eliminateDuplicateTabs(tabs, windowId) {
+export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripEditor()) {
   const incognito = Boolean(tabs.find(tab => tab.windowId === windowId)?.incognito);
   const inWindow = tab => tab.windowId === windowId && Boolean(tab.incognito) === incognito;
   // Both copies as they are now, or null when the candidate must stay open.
   const readPair = async (survivorId, candidateId, joined) => {
-    const liveCandidate = await chrome.tabs.get(candidateId);
-    // Re-read the distinct survivor immediately before each removal.
-    const liveSurvivor = await chrome.tabs.get(survivorId);
+    // One read for both, immediately before each removal: with two, the first
+    // copy could be pinned or start playing during the second.
+    const live = await chrome.tabs.query({ windowId });
+    const liveCandidate = live.find(tab => tab.id === candidateId);
+    const liveSurvivor = live.find(tab => tab.id === survivorId);
+    if (!liveCandidate || !liveSurvivor) return null;
     // The same choice again on the live pair: still one page, and still this
     // copy to close. Joining a group moved the survivor, so its place in the
     // strip no longer counts then.
     const survivor = joined ? { ...liveSurvivor, index: -1 } : liveSurvivor;
-    const [live] = findDuplicateTabs([survivor, liveCandidate].filter(inWindow));
-    return live?.survivor.id === survivorId && live.closing.length > 0 ? { liveCandidate, liveSurvivor } : null;
+    const [found] = findDuplicateTabs([survivor, liveCandidate].filter(inWindow));
+    return found?.survivor.id === survivorId && found.closing.length > 0 ? { liveCandidate, liveSurvivor } : null;
+  };
+
+  // A group closes with its last tab, so the survivor joins it before the close.
+  const needsGroup = pair => inTabGroup(pair.liveCandidate) && !inTabGroup(pair.liveSurvivor) && !pair.liveSurvivor.pinned;
+  // A half of a split view takes the other half along.
+  const withOtherHalf = tab => [tab, otherHalf(tab, tabs)].filter(Boolean).map(item => item.id);
+  const isOpen = id => chrome.tabs.get(id).then(() => true, () => false);
+  const leaveGroup = async (survivorId, candidateId, groupId) => {
+    try {
+      await edit(async () => {
+        // The person closed the copy: the survivor now holds its place.
+        if (!await isOpen(candidateId)) return;
+        const live = await chrome.tabs.get(survivorId);
+        // Another group since then is the person's choice.
+        if (live.groupId === groupId) await chrome.tabs.ungroup(withOtherHalf(live));
+      });
+    } catch (err) {
+      console.warn('[Foldnex] A tab could not leave the group of its open copy:', err?.message);
+    }
   };
 
   let closed = 0;
@@ -331,30 +487,42 @@ export async function eliminateDuplicateTabs(tabs, windowId) {
   for (const { survivor, closing } of findDuplicateTabs(tabs.filter(inWindow))) {
     let joined = false;
     for (const candidate of closing) {
+      // The group the survivor joined for this copy.
+      let joinedGroup = null;
+      let proven = false;
       try {
-        const pair = await readPair(survivor.id, candidate.id, joined);
-        if (!pair) continue;
-        const { liveCandidate, liveSurvivor } = pair;
-        if (inTabGroup(liveCandidate) && !inTabGroup(liveSurvivor) && !liveSurvivor.pinned) {
-          // Before the removal: a group closes with its last tab.
-          await chrome.tabs.group({ groupId: liveCandidate.groupId, tabIds: [survivor.id] });
-          joined = true;
-          if (!await readPair(survivor.id, candidate.id, joined)) continue;
+        // Chrome does not list the tabs either while one is being dragged.
+        let pair = await edit(() => readPair(survivor.id, candidate.id, joined));
+        if (pair && needsGroup(pair)) {
+          await edit(async recheck => {
+            if (recheck) pair = await readPair(survivor.id, candidate.id, joined);
+            if (!pair || !needsGroup(pair)) return;
+            const { groupId } = pair.liveCandidate;
+            await chrome.tabs.group({ groupId, tabIds: withOtherHalf(pair.liveSurvivor) });
+            joinedGroup = groupId;
+            joined = true;
+          });
+          if (pair) pair = await edit(() => readPair(survivor.id, candidate.id, joined));
         }
-      } catch {
-        // A tab can disappear or change while grouping is in progress.
-        continue;
+        proven = Boolean(pair);
+      } catch (err) {
+        // A tab can disappear or change while grouping is in progress. A drag
+        // that outlasts the wait is a refusal by Chrome.
+        if (isDragRefusal(err)) refused++;
       }
-      // Chrome may answer only once the tab is gone, or not at all while the
-      // page asks whether to leave, so the tab itself says what happened.
-      const outcome = await settleWithin(chrome.tabs.remove(candidate.id), CLOSE_SETTLE_MS);
-      const open = await chrome.tabs.get(candidate.id).then(() => true, () => false);
-      if (open) {
-        // The other copies of this page are left alone too.
+      if (proven) {
+        // Chrome may answer only once the tab is gone, or not at all while the
+        // page asks whether to leave, so the tab itself says what happened.
+        const outcome = await settleWithin(chrome.tabs.remove(candidate.id), CLOSE_SETTLE_MS);
+        if (!await isOpen(candidate.id)) {
+          if (outcome.state !== 'rejected') closed++;
+          continue;
+        }
         refused++;
-        break;
       }
-      if (outcome.state !== 'rejected') closed++;
+      if (joinedGroup !== null) await leaveGroup(survivor.id, candidate.id, joinedGroup);
+      // After a refused close the other copies of this page are left alone too.
+      if (proven) break;
     }
   }
   return { closed, refused };
@@ -488,13 +656,14 @@ function settleWithin(promise, ms, { strict = false, cutoffAt = null } = {}) {
 
 /**
  * The embedding table if it is ready within `ms` (0: only if it has already
- * loaded), else null. `tableLoad` is loadTable()'s promise, started when the
- * click started; it never rejects.
+ * loaded), else null. `tableLoad` is loadTable()'s promise, which never
+ * rejects. `unavailable`: the file could not be read, or not within the wait.
  */
 async function tableWithin(tableLoad, ms) {
-  if (!tableLoad) return null;
-  const outcome = await settleWithin(tableLoad, Math.max(0, ms));
-  return outcome.state === 'fulfilled' ? outcome.value || null : null;
+  const wait = Math.max(0, ms);
+  const outcome = await settleWithin(tableLoad, wait);
+  const table = outcome.value || null;
+  return { table, unavailable: !table && (outcome.state !== 'timeout' || wait > 0) };
 }
 
 /**
@@ -509,12 +678,6 @@ function localVectors(table, tabs) {
   } catch {
     return null;
   }
-}
-
-/** Whether a click may show the local engine's result (Offline, or a plan engine's stand-in). */
-function usesLocalEngine(settings) {
-  const { provider, groupingStrategy } = getRunScope(settings);
-  return groupingStrategy === 'task' && (provider === 'offline' || usesPlanRequest(settings));
 }
 
 /**
@@ -567,42 +730,40 @@ async function groupOffline(groupableTabs, locked, settings, {
   budget = null,
   trace = noopTrace,
   windowId = null,
-  incognito = false,
-  // loadTable()'s promise, started with the click; null for title words only.
-  tableLoad = null
+  incognito = false
 } = {}) {
   const scope = labelCacheScope(settings);
   const clickBudget = budget || createClickBudget(CLICK_BUDGET_MS);
   const lockedIds = new Set((locked || []).flatMap(group => group.tabIds || []));
   const pool = groupableTabs.filter(tab => !lockedIds.has(tab.id));
   const tabsById = new Map(groupableTabs.map(tab => [tab.id, tab]));
-  const labelSources = { cache: 0, model: 0, siteAffinity: 0, site: 0, lexicon: 0, tokenAttach: 0, review: 0 };
   const qualityFlags = [];
-
-  // Fingerprints so user renames stick. Incognito reads and keeps nothing.
-  const fingerprintById = incognito ? new Map() : await fingerprintsOf(pool);
-  const memory = incognito ? null : await PlanMemory.read({ scope });
-  const vectors = localVectors(await tableWithin(tableLoad, clickBudget.remaining() - APPLY_RESERVE_MS), pool);
-  const local = planLocally(pool, { locked, tabsById, vectors, memory, fingerprintById });
   // Locked groups fill every slot: as on the plan path, the other tabs get
   // no group and are reported, never an eleventh group.
   const lockedCount = (locked || []).filter(group => (group?.tabIds || []).length > 0).length;
   const noFreeSlot = lockedCount >= MAX_GROUPS && pool.length > 0;
+  // Read while the rest is prepared, and only for a result that uses it.
+  const tableLoad = pool.length >= 2 && !noFreeSlot ? loadTable() : null;
+
+  // Fingerprints so user renames stick. Incognito reads and keeps nothing.
+  const fingerprintById = incognito ? new Map() : await fingerprintsOf(pool);
+  const memory = incognito ? null : await PlanMemory.read({ scope });
+  const loaded = tableLoad ? await tableWithin(tableLoad, clickBudget.remaining() - APPLY_RESERVE_MS) : null;
+  if (loaded?.unavailable) qualityFlags.push('table_unavailable');
+  const vectors = localVectors(loaded?.table, pool);
+  const local = planLocally(pool, { locked, tabsById, vectors, memory, fingerprintById });
   if (noFreeSlot) qualityFlags.push('no_free_slot');
-  labelSources.review = noFreeSlot ? 0 : local.unassigned.length;
   trace.mark('planned', { groups: local.groups.length, local: true });
   return {
     groups: noFreeSlot ? local.groups.filter(isLockedPlanGroup) : local.groups,
     unplacedTabIds: noFreeSlot ? pool.map(tab => tab.id) : [],
     source: 'offline',
     meta: null,
-    labelSources,
     modelCalls: {},
     deadlineHit: false,
     fallbackCode: null,
     fallbackUsed: false,
     fallbackReason: null,
-    plan: null,
     localEngine: true,
     localEmbedding: vectors ? 'table' : 'words',
     qualityFlags,
@@ -620,8 +781,7 @@ function placeLocally(pool, groupableTabs, locked, { fingerprintById, memory, ta
   const tabsById = new Map(groupableTabs.map(tab => [tab.id, tab]));
   const vectors = localVectors(table, pool);
   const local = planLocally(pool, { locked, tabsById, vectors, memory, fingerprintById });
-  const labelSources = { cache: 0, model: 0, siteAffinity: 0, site: 0, lexicon: 0, tokenAttach: 0, review: local.unassigned.length };
-  return { groups: local.groups, plan: null, labelSources, localEmbedding: vectors ? 'table' : 'words' };
+  return { groups: local.groups, localEmbedding: vectors ? 'table' : 'words' };
 }
 
 /** Full title-and-address fingerprints of tabs, by tab id. */
@@ -642,19 +802,22 @@ function withPages(tabGroups, pages) {
 }
 
 /**
- * The model plan that upkeep counts against: each unlocked tab it covers with
- * a short digest of its title and address, and its groups without locked
- * tabs. No title or URL is kept.
+ * The model plan that upkeep counts against: each unlocked tab with a short
+ * digest of its title and address, and the plan's groups without locked tabs.
+ * A tab the person took out of its group, or put in the group of a rule, is in
+ * none of these groups but still known, so upkeep does not take it for a new
+ * one. `waiting` are tabs that still have to be placed. No title or URL is kept.
  */
-function planBase(groups, fingerprints, locked) {
+function planBase(groups, fingerprints, locked, waiting = []) {
   const lockedIds = new Set((locked || []).flatMap(group => group.tabIds || []));
+  const left = new Set([...lockedIds, ...waiting]);
   const baseGroups = groups
     .filter(group => !isLockedPlanGroup(group))
     .map(group => ({ ...group, tabIds: (group.tabIds || []).filter(id => !lockedIds.has(id)) }))
     .filter(group => group.tabIds.length > 0);
-  const tabs = baseGroups.flatMap(group => group.tabIds)
-    .filter(id => fingerprints.has(id))
-    .map(id => [id, fingerprints.get(id).slice(0, DIGEST_CHARS)]);
+  const tabs = [...fingerprints]
+    .filter(([id]) => !left.has(id))
+    .map(([id, fingerprint]) => [id, fingerprint.slice(0, DIGEST_CHARS)]);
   return { tabs, groups: baseGroups };
 }
 
@@ -768,7 +931,9 @@ function createStripEditor() {
  * gone because a rule took all its tabs, for the tabs the rule let go. With no
  * such place a grouped tab stays where it is. `updates` are rules whose name or
  * colour changed, and their live group follows. No other tab moves, no other
- * group is recreated or renamed. Returns null only when the strip has no tab
+ * group is recreated or renamed. A change Chrome refuses is tried once more
+ * with the tabs that still qualify: `refused` in the result are the tabs that
+ * then found no place, `titleFailed` the groups without their name or colour. Returns null only when the strip has no tab
  * group at all; the caller then applies the groups as on any click.
  * `reviewGroupId` and `placements` are the stored plan's (WindowPlanStore),
  * `pages` the tabs' pages now (pagesOf); `stale` in the result are tabs whose
@@ -856,6 +1021,11 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
     const from = moves.get(tab.id);
     return from === null || sameName(liveTitles.get(tab.groupId), from);
   };
+  // A split view moves as a whole: a half that is placed takes the other along.
+  const movesNow = tab => {
+    const half = otherHalf(tab, live);
+    return mayMove(tab) || Boolean(half && mayMove(half));
+  };
   /** Whether one of these tabs for a plan group is still in the group of a rule that let it go. */
   const released = ids => ids.some(id => moves.has(id) && !ungrouped(liveById.get(id)));
   // Tabs placed by this click, with the group each joined.
@@ -864,9 +1034,13 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
   const occupied = leaving => liveGroups.filter(({ id }) => [...joined.values()].includes(id)
     || [...membersOf.get(id)].some(tabId => !joined.has(tabId) && !leaving.includes(tabId))).length;
   const stale = [];
+  const refused = [];
   let attached = 0;
   let reviewed = 0;
   let created = 0;
+  let attempted = 0;
+  let failed = 0;
+  let titleFailed = 0;
   const unplaced = [];
   // Each candidate is read again just before its placement: still in this
   // window and still where it was, otherwise the user moved it and it stays.
@@ -890,38 +1064,48 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
         } catch (error) {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);
           stale.push(...group.tabIds);
+          titleFailed++;
         }
       }
     }
     const candidates = group.tabIds.filter(id => liveById.has(id)
-      && !(Number.isInteger(liveId) && liveById.get(id).groupId === liveId) && mayMove(liveById.get(id)));
+      && !(Number.isInteger(liveId) && liveById.get(id).groupId === liveId) && movesNow(liveById.get(id)));
     if (candidates.length === 0) continue;
     const ids = await stillThere(candidates);
     if (ids.length === 0) continue;
     if (Number.isInteger(liveId)) {
       let joining = ids;
+      const join = async recheck => {
+        if (recheck) {
+          // The user may have placed a tab, or moved the group to another window, meanwhile.
+          joining = await stillThere(ids, goneUnlessDragged);
+          if (joining.length === 0) return;
+          const here = await chrome.tabGroups.query({ windowId });
+          if (!here.some(item => item.id === liveId)) throw new Error('The group is no longer in this window');
+        }
+        await chrome.tabs.group({ groupId: liveId, tabIds: joining });
+      };
       try {
-        await edit(async recheck => {
-          if (recheck) {
-            // The user may have placed a tab, or moved the group to another window, meanwhile.
-            joining = await stillThere(ids, goneUnlessDragged);
-            if (joining.length === 0) return;
-            const here = await chrome.tabGroups.query({ windowId });
-            if (!here.some(item => item.id === liveId)) throw new Error('The group is no longer in this window');
-          }
-          await chrome.tabs.group({ groupId: liveId, tabIds: joining });
-        });
+        try {
+          await edit(join);
+        } catch (error) {
+          console.warn('[Foldnex] Retrying new tabs after a tab state change:', error?.message);
+          await edit(() => join(true));
+        }
         joining.forEach(id => joined.set(id, liveId));
         if (index === reviewIndex) reviewed += joining.length;
         else attached += joining.length;
       } catch (error) {
         console.warn('[Foldnex] Could not add new tabs to a live group:', error?.message);
-        unplaced.push(...joining);
+        refused.push(...joining);
       }
     } else if ((index === reviewIndex || isLockedPlanGroup(group) || released(ids)) && occupied(ids) + created < MAX_GROUPS) {
       // Always a new group: the live one these tabs are in belongs to another plan group.
       const result = await placeGroups([{ ...group, tabIds: ids }], windowId, { incognito, collapse, liveGroups: [], edit, keep: inPlace });
       created += result.created;
+      attempted += result.attempted;
+      failed += result.failed;
+      titleFailed += result.titleFailed;
       if (result.created > 0) {
         // A tab that left while Chrome refused the change is not in the new group.
         for (const [id, groupId] of result.tabGroups) {
@@ -930,7 +1114,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
           ours.add(groupId);
         }
         if (index === reviewIndex) reviewed += result.confirmedTabs;
-      } else if (result.failed > 0) unplaced.push(...ids);
+      } else if (result.failed > 0) refused.push(...ids);
     } else {
       // Its plan group is not on the strip, or no slot is free: left where it is.
       unplaced.push(...ids);
@@ -958,12 +1142,19 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
   // found no place keeps the page it was placed for, so a later click retries.
   const kept = live.filter(tab => joined.get(tab.id) === tab.groupId || stillPlaced(tab));
   const waiting = tab => navigated.has(tab.id) && joined.get(tab.id) !== tab.groupId;
+  // A tab that closed, or that the user placed, waits for nothing.
+  const stillRefused = live.filter(tab => refused.includes(tab.id) && inPlace(tab)).map(tab => tab.id);
   return {
     groups: placed,
     created,
+    attempted,
+    failed,
+    titleFailed,
+    confirmedTabs: placed.reduce((sum, group) => sum + group.tabIds.length, 0),
     attached,
     review: reviewed,
-    unplaced,
+    unplaced: [...unplaced, ...stillRefused],
+    refused: stillRefused,
     stale,
     reviewGroupId: liveFor.get(reviewIndex) ?? liveReview?.id ?? null,
     placements: [
@@ -1086,6 +1277,97 @@ async function planBinding(groupableTabs, locked, cacheScope) {
   return { signature, tabSet, scope: cacheScope, locked: lockedKey, owners: ownersKey(ownerEntries(locked)), key: `${signature}|${cacheScope}|${lockedKey}` };
 }
 
+/**
+ * The scope of an exact result: the engine scope and the rule and Socials
+ * groups it was made around, by name, colour and pages. A result made without
+ * a rule saved meanwhile is then never found again. Pages, not tab IDs, because
+ * IDs change when Chrome restarts and the stored result should still be found.
+ */
+async function exactResultScope(cacheScope, locked, tabs) {
+  const lockedIds = new Set((locked || []).flatMap(group => group.tabIds || []));
+  if (lockedIds.size === 0) return cacheScope;
+  const pages = await fingerprintsOf(tabs.filter(tab => lockedIds.has(tab.id)));
+  const owners = ownerEntries(locked)
+    .map(([name, color, ids]) => JSON.stringify([name, color, ids.map(id => pages.get(id) || '').sort()]))
+    .sort();
+  return `${cacheScope}:${hashToken(owners.join('\n'))}`;
+}
+
+/** What a remembered strip is bound to: the tabs with their pages and titles, the engine and strategy, and the rule and Socials groups. */
+async function stripKeyOf(tabs, locked, cacheScope) {
+  return `${await tabSetSignature(tabs, { titles: true })}|${cacheScope}|${hashToken(ownersKey(ownerEntries(locked)))}`;
+}
+
+async function readStrips() {
+  const stored = (await chrome.storage.session?.get(STRIPS_KEY))?.[STRIPS_KEY];
+  return Array.isArray(stored) ? stored : [];
+}
+
+/** Replace a window's remembered strip, or forget it with null. A failure only costs the memory, never the cleanup. */
+async function writeStrip(windowId, record) {
+  try {
+    const strips = await readStrips();
+    const others = strips.filter(item => item?.windowId !== windowId);
+    if (!record && others.length === strips.length) return;
+    await chrome.storage.session?.set({ [STRIPS_KEY]: [...(record ? [record] : []), ...others].slice(0, STRIPS_LIMIT) });
+  } catch (err) {
+    console.warn('[Foldnex] Could not remember how the tab groups were left:', err?.message);
+  }
+}
+
+/** Called before Foldnex changes the strip (until it has finished, a difference is not the person's) and for a closed window. */
+export function forgetStrip(windowId) {
+  return writeStrip(windowId, null);
+}
+
+/** Remember which group each tab is in now. `byHand`: the person arranged it, so it is kept again. */
+async function rememberStrip(windowId, key, epoch, { byHand = false } = {}) {
+  const tabs = await chrome.tabs.query({ windowId }).catch(() => null);
+  if (!tabs || tabs.some(tab => tab.incognito)) return;
+  await writeStrip(windowId, { windowId, g: epoch, key, byHand, membership: readMembership(getGroupableTabs(tabs)) });
+}
+
+/**
+ * The groups on the strip as the person rearranged them since the last
+ * cleanup, or null when there is nothing of theirs to keep: the window or the
+ * settings changed, no tab moved from one group to another, or a tab is now
+ * in no group or in one that cleanup did not leave.
+ */
+async function groupsKeptByHand(windowId, key, tabs, epoch) {
+  const record = (await readStrips().catch(() => [])).find(item => item?.windowId === windowId);
+  if (record?.key !== key || record.g !== epoch || !Array.isArray(record.membership)) return null;
+  const before = new Map(record.membership);
+  const known = new Set([...before.values()].filter(groupId => groupId !== -1));
+  let moved = Boolean(record.byHand);
+  for (const [id, groupId] of readMembership(tabs)) {
+    const from = before.get(id);
+    if (groupId === from) continue;
+    if (from === undefined || !known.has(groupId)) return null;
+    // A tab that had no group can have been placed by Auto-group.
+    if (from !== -1) moved = true;
+  }
+  if (!moved) return null;
+
+  const live = new Map((await readLiveGroups(windowId)).map(group => [group.id, group]));
+  const planned = (await WindowPlanStore.get(windowId))?.groups || [];
+  const groups = new Map();
+  for (const tab of tabs) {
+    if (!inTabGroup(tab)) continue;
+    const shown = live.get(tab.groupId);
+    if (!shown) return null;
+    if (!groups.has(tab.groupId)) {
+      const plan = planned.find(group => group.tabIds.some(id => before.get(id) === tab.groupId));
+      const name = String(shown.title || '').trim();
+      const byUser = !plan || (name && !isLockedPlanGroup(plan) && name !== plan.name);
+      groups.set(tab.groupId, {
+        ...(plan || { kind: 'folder' }), name: name || plan?.name || '', color: shown.color, tabIds: [], ...(byUser && { nameSource: 'user' })
+      });
+    }
+    groups.get(tab.groupId).tabIds.push(tab.id);
+  }
+  return groups.size > 0 ? [...groups.values()] : null;
+}
+
 /** A window's tabs, or null for a private or empty window. Read before any store. */
 async function readWindowTabs(windowId) {
   if (!Number.isInteger(windowId)) return null;
@@ -1094,19 +1376,27 @@ async function readWindowTabs(windowId) {
   return tabs;
 }
 
+/** The engine and strategy an offer was made with, read from its scope (getRunScope), or null when it names none. */
+function offerMadeWith(offer) {
+  const [, strategy, , provider] = String(offer?.scope || '').split(':');
+  return strategy && Object.hasOwn(PROVIDER_CATALOG, provider || '') ? { provider, strategy } : null;
+}
+
 /**
- * Whether a stored offer still fits the window and the current settings: the
- * same tab set (IDs and full URLs; a title may change by itself), a plan
- * engine with the same scope, the same locked partition and the tab-group
- * membership left by the local result.
+ * How a stored offer stands. 'changed': the window is not the one it was made
+ * for, so it is of no more use. The tab set (IDs and full URLs; a title may
+ * change by itself), the locked partition and the tab-group membership the
+ * offer was stored with must be the same. 'settings-changed': the window fits
+ * but another engine, model or strategy is selected; the answer is paid for,
+ * so the offer waits until the person goes back. 'fits': it can be applied.
  */
-async function offerStillValid(offer, groupable, settings) {
-  if (!offer || !groupable?.length || !usesPlanRequest(settings)) return false;
-  if (!offer.scope || offer.scope !== getRunScope(settings).cacheScope) return false;
-  if (await tabSetSignature(groupable) !== offer.signature) return false;
+async function offerState(offer, groupable, settings) {
+  if (!groupable?.length || !offerMadeWith(offer)) return 'changed';
+  if (await tabSetSignature(groupable) !== offer.signature) return 'changed';
   const { locked } = await buildLockedGroups(groupable);
-  if (lockedPartitionKey(locked) !== offer.locked) return false;
-  return sameMembership(readMembership(groupable), offer.membership);
+  if (lockedPartitionKey(locked) !== offer.locked) return 'changed';
+  if (!sameMembership(readMembership(groupable), offer.membership)) return 'changed';
+  return usesPlanRequest(settings) && offer.scope === getRunScope(settings).cacheScope ? 'fits' : 'settings-changed';
 }
 
 /**
@@ -1116,10 +1406,12 @@ async function offerStillValid(offer, groupable, settings) {
  * dispatch. Otherwise the local placement is applied; a plan that lands later
  * is validated against the rows it was sent with, checked against the live
  * window, stored as an offer and announced. A private window never sends a
- * request (D40); with no free folder slot nothing is sent either. Nothing
- * here sends label, naming or consolidation requests or leaves tabs provisional.
- * `latePlan.setBaseline(membership)` must be called once the local result is
- * on the strip; the offer waits for it.
+ * request (D40). Nor is one sent with fewer than two free slots: Review Later
+ * takes one as soon as a tab is left out, so no model folder would remain.
+ * Nothing here sends label, naming or consolidation requests or leaves tabs
+ * provisional. `latePlan.setBaseline(membership)` must be called once the local
+ * result is on the strip, because the offer waits for it, and
+ * `latePlan.setRecorded(timestamp)` once the run record is written.
  */
 export async function groupByPlan(groupableTabs, locked, settings, {
   budget = null,
@@ -1133,9 +1425,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   binding = null,
   onPlanOffer = null,
   onPlanFailed = null,
-  onPhase = null,
-  // loadTable()'s promise, started with the click; null for title words only.
-  tableLoad = null
+  onPhase = null
 } = {}) {
   const origin = epoch ?? await readResetEpoch();
   const labelScope = scope ?? labelCacheScope(settings);
@@ -1160,7 +1450,10 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   // the full round trip for an HTTP error).
   let dispatchedAt = null;
   let failedAt = null;
-  if (!incognito && pool.length >= 2 && limit >= 1) {
+  // The local result needs the table; a valid answer in time does not.
+  let tableLoad = null;
+  const startTable = () => { tableLoad ??= loadTable(); };
+  if (!incognito && pool.length >= 2 && limit >= 2) {
     request = planWindowWithCloud(pool, limit, settings, {
       trace,
       recordUsage: true,
@@ -1176,7 +1469,14 @@ export async function groupByPlan(groupableTabs, locked, settings, {
     // The deadline race starts at dispatch, so an answer that lands after the
     // deadline stays late however long the local work below takes, or a busy
     // event loop delays the timer.
-    raced = settleWithin(request, 0, { strict: true, cutoffAt: clickBudget.deadline - APPLY_RESERVE_MS });
+    const cutoffAt = clickBudget.deadline - APPLY_RESERVE_MS;
+    raced = settleWithin(request, 0, { strict: true, cutoffAt });
+    // A late plan's stand-in cannot wait for the table, so it is read shortly before.
+    const tableWaitMs = cutoffAt - TABLE_LEAD_MS - performance.now();
+    if (tableWaitMs > 0) {
+      const timer = setTimeout(startTable, tableWaitMs);
+      raced.then(() => clearTimeout(timer));
+    } else startTable();
   }
 
   const fingerprintById = incognito ? new Map() : await fingerprintsOf(pool);
@@ -1184,10 +1484,10 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   const enforce = json => enforcePlan(json, pool, { locked: lockedGroups, tabsById, memory, fingerprintById });
 
   const outcome = raced ? await raced : { state: 'skipped' };
-  // The local result, with the table when it is ready in time. Only a failed
-  // or unsent request may wait for it, until the apply reserve; a late plan's
-  // fallback (and an answer that is back) takes it only if it has already loaded.
-  const tableWait = outcome.state === 'rejected' || outcome.state === 'skipped' ? clickBudget.remaining() - APPLY_RESERVE_MS : 0;
+  // The local result, with the table when it is ready in time: it may wait for
+  // the table until the apply reserve. The stand-in for a late plan has no time
+  // left and takes the table only if it has already loaded.
+  const tableWait = outcome.state === 'timeout' ? 0 : clickBudget.remaining() - APPLY_RESERVE_MS;
   // The local result is built only when the outcome needs it: no plan, a failed
   // or unusable one, a review-only one, or a late one. A valid plan replaces it,
   // so the clustering and placement it would cost are skipped.
@@ -1209,8 +1509,16 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   };
   let local = null;
   const localBase = async () => {
-    local ??= placeLocally(pool, groupableTabs, locked, { fingerprintById, memory, table: await tableWithin(tableLoad, tableWait) });
-    return { ...shared, groups: local.groups, labelSources: local.labelSources, plan: local.plan, localEmbedding: local.localEmbedding };
+    if (!local) {
+      let loaded = null;
+      if (pool.length >= 2 && limit >= 1) {
+        startTable();
+        loaded = await tableWithin(tableLoad, tableWait);
+        if (loaded.unavailable) qualityFlags.push('table_unavailable');
+      }
+      local = placeLocally(pool, groupableTabs, locked, { fingerprintById, memory, table: loaded?.table });
+    }
+    return { ...shared, groups: local.groups, localEmbedding: local.localEmbedding };
   };
   const planMeta = (extra = {}) => ({ provider, model: requestedModel, reasoningEffort: planEffort, usage: null, latencyMs: 0, calls: modelCalls.plan, ...extra });
   const failed = (reason, base) => {
@@ -1257,8 +1565,6 @@ export async function groupByPlan(groupableTabs, locked, settings, {
       groups: enforced.groups,
       source: 'cloud-plan',
       meta: outcome.value.meta,
-      labelSources: { cache: 0, model: pool.length, siteAffinity: 0, site: 0, lexicon: 0, tokenAttach: 0, review: enforced.unassigned.length },
-      plan: null,
       localEngine: false,
       localEmbedding: null,
       planApplied: true
@@ -1271,64 +1577,94 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   const lateBase = await localBase();
   let latePlan = null;
   if (Number.isInteger(windowId) && binding) {
-    const entry = { key: binding.key, cancelled: false, abort: () => requestAbort.abort(new Error('Plan work cancelled')) };
+    // `membership` is the strip the offer must find. A repeated click replaces
+    // it, so tabs the person moved meanwhile do not cost the answer.
+    const entry = { key: binding.key, cancelled: false, membership: null, abort: () => requestAbort.abort(new Error('Plan work cancelled')) };
     latePlans.set(windowId, entry);
     let setBaseline = () => {};
     const baseline = new Promise(resolve => { setBaseline = resolve; });
     let baselineSet = false;
-    // The first call counts. Without a membership (the click failed after the
-    // deadline) nothing can be offered: the entry goes at once, so the next
-    // click on the window runs normally.
+    let setRecorded = () => {};
+    const recorded = new Promise(resolve => { setRecorded = resolve; });
+    // The first call counts, for both. Without a membership (the click failed
+    // after the deadline) nothing can be offered: the entry goes at once, so
+    // the next click on the window runs normally.
     latePlan = {
       setBaseline: membership => {
         if (baselineSet) return;
         baselineSet = true;
+        entry.membership = membership || null;
         if (!membership) {
           entry.cancelled = true;
           if (latePlans.get(windowId) === entry) latePlans.delete(windowId);
         }
-        setBaseline(membership || null);
-      }
+        setBaseline();
+      },
+      setRecorded: timestamp => setRecorded(timestamp)
     };
     const current = () => !entry.cancelled && latePlans.get(windowId) === entry;
-    const finish = () => {
+    let ended = false;
+    /** The request is over: free the window and complete the click's record, which may not be written yet. */
+    const finish = changesFor => {
+      ended = true;
       if (latePlans.get(windowId) === entry) latePlans.delete(windowId);
+      recorded.then(timestamp => (timestamp === null ? null : completeLateRun(timestamp, changesFor)))
+        .catch(err => console.warn('[Foldnex] Could not complete the record of a late plan:', err?.message));
     };
     // Anything but an announced offer tells the popup the plan is not coming,
-    // unless the work was cancelled (window closed or a plan applied since).
-    const drop = () => {
+    // and why where that is known, unless the work was cancelled (window
+    // closed or a plan applied since). `meta` is the answer's, when one came.
+    const drop = ({ error = null, meta = null, flags = [] } = {}) => {
+      if (ended) return;
       const notify = current();
-      finish();
-      if (notify) onPlanFailed?.(windowId);
+      const failure = notify && error ? classifyProviderFailure(error) : null;
+      const status = Number(error?.status);
+      finish(record => ({
+        ...usageFields(meta || { latencyMs: dispatchedAt !== null && failedAt !== null ? Math.max(1, Math.round(failedAt - dispatchedAt)) : 0 }),
+        source: 'plan-failed',
+        fallbackCode: failure?.code ?? null,
+        fallbackDetail: failure?.detail ?? null,
+        qualityFlags: [...(record.qualityFlags || []), ...flags]
+      }));
+      if (notify) {
+        onPlanFailed?.(windowId, {
+          code: failure?.code ?? null,
+          httpStatus: failure && Number.isInteger(status) && status >= 100 && status <= 599 ? status : null
+        });
+      }
     };
     request.then(async value => {
+      const meta = value?.meta || null;
       const enforced = enforce(value?.json);
-      if (enforced.folders === 0) return drop();
-      const membership = await baseline;
-      if (!current()) return finish();
-      if (!membership) return drop();
+      if (enforced.folders === 0) {
+        return drop(enforced.reviewOnly
+          ? { meta, flags: ['plan_review_only'] }
+          : { meta, error: Object.assign(new Error('The provider returned no usable plan'), { code: 'unusable' }) });
+      }
+      await baseline;
+      if (!current()) return drop({ meta });
       const live = await readWindowTabs(windowId);
       const groupable = live ? getGroupableTabs(live) : null;
-      if (!groupable || await readResetEpoch() !== origin || await tabSetSignature(groupable) !== binding.signature) return drop();
-      if (!current()) return finish();
+      if (!groupable || await readResetEpoch() !== origin || await tabSetSignature(groupable) !== binding.signature) return drop({ meta });
+      if (!current()) return drop({ meta });
       const stored = await PlanOfferStore.put(windowId, {
         signature: binding.signature,
         scope: cacheScope,
         locked: binding.locked,
-        membership,
+        membership: entry.membership,
         groups: enforced.groups
       }, { epoch: origin });
       if (!current()) {
         if (stored) await PlanOfferStore.remove(windowId);
-        return finish();
+        return drop({ meta });
       }
       if (stored && await getPlanOffer(windowId, { verify: true, settings, tabs: live })) {
-        finish();
+        finish(() => usageFields(meta));
         onPlanOffer?.(windowId);
       } else {
-        drop();
+        drop({ meta });
       }
-    }, drop).catch(drop);
+    }, error => drop({ error })).catch(() => drop());
   }
   return {
     ...lateBase,
@@ -1341,31 +1677,39 @@ export async function groupByPlan(groupableTabs, locked, settings, {
 
 /**
  * The offer waiting for a window, or null. A private window reads nothing.
- * With `verify`, an offer that no longer fits the window or the settings
- * (`settings`, else the saved ones) is dropped and null returned. `tabs` is a
+ * With `verify`, an offer that no longer fits the window is dropped and null
+ * returned; one made with other settings than `settings` (else the saved ones)
+ * is kept and returned with `settingsChanged` and `madeWith`. `tabs` is a
  * window read the caller made an instant ago (never a stale one), so the
  * announcement does not read the same window twice.
- * @returns {Promise<{windowId: number, groups: number, createdAt: number}|null>}
+ * @returns {Promise<{windowId: number, groups: number, createdAt: number, settingsChanged?: true, madeWith?: {provider: string, strategy: string}}|null>}
  */
 export async function getPlanOffer(windowId, { verify = false, settings = null, tabs: readTabs = null } = {}) {
   const tabs = readTabs || await readWindowTabs(windowId);
   if (!tabs) return null;
   const offer = await PlanOfferStore.get(windowId);
   if (!offer) return null;
-  if (verify && !await offerStillValid(offer, getGroupableTabs(tabs), settings || await loadGroupingSettings())) {
+  const state = verify ? await offerState(offer, getGroupableTabs(tabs), settings || await loadGroupingSettings()) : null;
+  if (state === 'changed') {
     await PlanOfferStore.remove(offer.windowId);
     return null;
   }
-  return { windowId: offer.windowId, groups: offer.groups.length, createdAt: offer.createdAt };
+  return {
+    windowId: offer.windowId,
+    groups: offer.groups.length,
+    createdAt: offer.createdAt,
+    ...(state === 'settings-changed' && { settingsChanged: true, madeWith: offerMadeWith(offer) })
+  };
 }
 
 /**
  * Apply the stored late plan for a window, on the user's word. It is applied
- * only while it still fits the window and the settings (offerStillValid),
- * checked again with the reset epoch just before the strip changes, using
- * that snapshot. The offer is consumed and the caches written only after
- * Chrome took every group. A changed window drops the offer. Callers hold
- * the worker's grouping lock.
+ * only while it still fits the window and the settings (offerState), checked
+ * again with the reset epoch just before the strip changes, using that
+ * snapshot. The offer is consumed and the caches written only after Chrome
+ * took every group; until then it stays, with the strip as it now is, so that
+ * a second Apply places the rest without a new request. A changed window drops
+ * the offer, changed settings keep it. Callers hold the worker's grouping lock.
  */
 export async function applyPlanOffer(windowId, settings = null) {
   const none = { success: false, reason: 'none', message: 'No late grouping is waiting for this window.' };
@@ -1379,42 +1723,77 @@ export async function applyPlanOffer(windowId, settings = null) {
     return { success: false, reason: 'changed', message: 'The window changed, so the late grouping was dropped.' };
   };
   const groupable = getGroupableTabs(tabs);
-  if (!await offerStillValid(offer, groupable, effectiveSettings)) return changed();
+  const state = await offerState(offer, groupable, effectiveSettings);
+  if (state === 'changed') return changed();
+  if (state === 'settings-changed') {
+    return {
+      success: false,
+      reason: 'settings-changed',
+      message: 'The late grouping was made with other settings. Select them again to apply it.'
+    };
+  }
   const startedAt = performance.now();
   const epoch = offer.g;
 
   let groups = offer.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
-  const before = groups;
-  const renamed = await LearningCache.applyGroupPreferences(before, groupable);
-  groups = mergeGroupsByName(renamed.map((group, index) => (
-    group.name !== before[index]?.name ? { ...group, nameSource: 'user' } : group
-  )));
+  // The person can have named a group while the answer was out: the offer takes
+  // that name as a repeated cleanup would.
+  const pages = await ExactResultCache.makeContext(groupable, offer.scope);
+  groups = await overlayRememberedNames(groups, groupable, pages, getRunScope(effectiveSettings).labelScope);
+  groups = mergeGroupsByName(await applyRenames(groups, groupable));
+  groups = joinSplitViews(groups, groupable);
 
   // Immediately before the strip changes: the same window, then the same
   // epoch, read after the last policy read.
   const liveGroups = await readLiveGroups(offer.windowId);
   const liveTabs = await readWindowTabs(offer.windowId);
   const live = liveTabs ? getGroupableTabs(liveTabs) : null;
-  if (!await offerStillValid(offer, live, effectiveSettings) || await readResetEpoch() !== epoch) return changed();
+  if (await offerState(offer, live, effectiveSettings) !== 'fits' || await readResetEpoch() !== epoch) return changed();
   cancelPlanWork(offer.windowId);
-  const { created, failed, attempted, skipped, titleFailed, outcome, placedGroups, tabGroups, reviewGroupId } = await placeGroups(groups, offer.windowId, {
+  await forgetStrip(offer.windowId);
+  const {
+    created, failed, attempted, skipped, titleFailed, outcome, placedGroups, tabGroups, reviewGroupId, confirmedTabs, leftOut
+  } = await placeGroups(groups, offer.windowId, {
     incognito: false,
     collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
     liveTabs,
     liveGroups
   });
+  const remember = createRemember();
+  const { provider } = getRunScope(effectiveSettings);
+  // A late grouping is held to the group maximum; no compactness target applied,
+  // no assessment ran and Apply sends nothing.
+  const record = () => remember(async () => recordRun(runRecord(effectiveSettings, {
+    source: 'plan-offer',
+    outcome,
+    groupsCreated: created,
+    groupsAttempted: attempted,
+    tabsGrouped: confirmedTabs,
+    tabsUnplaced: leftOut,
+    groupLimit: MAX_GROUPS,
+    modelCalls: { plan: 0 },
+    latencyMs: Math.round(performance.now() - startedAt)
+  })));
   if (failed > 0 || titleFailed > 0) {
-    // The strip is unchanged only if nothing was created; then the offer stays.
-    // Otherwise the offer is spent and the strip is not recorded as the applied plan.
-    if (created > 0) await PlanOfferStore.remove(offer.windowId);
+    // The strip is not recorded as the applied plan. The offer now belongs to
+    // the strip as it is, unless the window itself changed meanwhile.
+    let offerKept = false;
+    await remember(async () => {
+      const now = await readWindowTabs(offer.windowId);
+      if (now) await PlanOfferStore.put(offer.windowId, { ...offer, membership: readMembership(getGroupableTabs(now)) }, { epoch });
+      offerKept = Boolean(await getPlanOffer(offer.windowId, { verify: true, settings: effectiveSettings }));
+    });
+    await record();
     const total = attempted || created + failed;
     return {
       success: false,
       reason: 'failed',
       outcome,
       message: created > 0
-        ? `${created} of ${total} groups placed. Run cleanup again to retry.`
+        ? `${created} of ${total} groups placed. ${offerKept ? 'Apply again to finish.' : 'Run cleanup again to retry.'}`
         : 'Chrome refused the late grouping, so it was not applied.',
+      offerKept,
+      tabsConfirmed: confirmedTabs,
       groupsCreated: created,
       groupsAttempted: total,
       groupsFailed: failed,
@@ -1424,68 +1803,32 @@ export async function applyPlanOffer(windowId, settings = null) {
       windowId: offer.windowId
     };
   }
-  await PlanOfferStore.remove(offer.windowId);
-  const { locked: liveLocked } = await buildLockedGroups(live);
-  await WindowPlanStore.put(offer.windowId, {
-    K: MAX_GROUPS, signature: planSignature(groups), groups,
-    applied: { tabSet: await tabSetSignature(live, { titles: true }), scope: offer.scope, locked: ownersKey(ownerEntries(liveLocked)), groups },
-    base: { scope: offer.scope, ...planBase(groups, await fingerprintsOf(live), liveLocked) },
-    reviewGroupId,
-    placements: withPages(tabGroups, await pagesOf(live))
-  }, { epoch });
-  await ExactResultCache.put(await ExactResultCache.makeContext(live, offer.scope), groups, { epoch });
-  const { provider, requestedModel } = getRunScope(effectiveSettings);
-  const nameSources = countNameSources(groups);
-  await recordRun({
-    timestamp: Date.now(),
-    groupsCreated: created,
-    tabsGrouped: live.length,
-    tabsAttempted: live.length,
-    groupsAttempted: attempted,
-    groupsFailed: 0,
-    groupsSkipped: skipped,
-    outcome,
-    duplicateTabsClosed: 0,
-    strategy: 'task',
-    provider,
-    providerMode: usesCloudEngine(effectiveSettings) ? 'cloud' : 'local',
-    model: requestedModel,
-    reasoningEffort: null,
-    source: 'plan-offer',
-    promptVersion: PROMPT_VERSION,
-    promptTokens: 0,
-    completionTokens: 0,
-    cachedTokens: 0,
-    cacheWriteTokens: 0,
-    reasoningTokens: null,
-    latencyMs: Math.round(performance.now() - startedAt),
-    providerLatencyMs: 0,
-    qualityFlags: [],
-    fallbackCode: null,
-    fallbackDetail: null,
-    // A late grouping is held to the group maximum; no compactness target applied and no assessment ran.
-    groupCeiling: null,
-    groupLimit: MAX_GROUPS,
-    qualityAssessed: false,
-    usageReported: false,
-    labelSources: { cache: 0, model: 0, siteAffinity: 0, site: 0, lexicon: 0, tokenAttach: 0, review: 0 },
-    modelCalls: { plan: 0 },
-    nameSources,
-    deadlineHit: false,
-    budgetMs: 0,
-    groups: groups.map(group => ({ size: group.tabIds?.length || 0 }))
+  await remember(() => PlanOfferStore.remove(offer.windowId));
+  await remember(async () => {
+    const { locked: liveLocked } = await buildLockedGroups(live);
+    await WindowPlanStore.put(offer.windowId, {
+      K: MAX_GROUPS, signature: planSignature(groups), groups,
+      applied: { tabSet: await tabSetSignature(live, { titles: true }), scope: offer.scope, locked: ownersKey(ownerEntries(liveLocked)), groups },
+      base: { scope: offer.scope, ...planBase(groups, await fingerprintsOf(live), liveLocked) },
+      reviewGroupId,
+      placements: withPages(tabGroups, await pagesOf(live))
+    }, { epoch });
+    await rememberStrip(offer.windowId, await stripKeyOf(live, liveLocked, offer.scope), epoch);
+    await ExactResultCache.put(await ExactResultCache.makeContext(live, await exactResultScope(offer.scope, liveLocked, live)), groups, { epoch });
   });
+  await record();
   return {
     success: true,
     outcome,
     source: 'plan-offer',
     message: `Applied the late grouping: ${created} groups.`,
     groupsCreated: created,
+    tabsConfirmed: confirmedTabs,
+    ...(remember.failed && { notRemembered: true }),
     totalTabs: live.length,
     strategy: 'task',
     provider,
-    groups,
-    nameSources,
+    groups: placedGroups,
     windowId: offer.windowId,
     incognito: false
   };
@@ -1507,46 +1850,35 @@ async function overlayRememberedNames(groups, tabs, context = null, scope = null
   return transferNames(groups, userMemory, { tabsById, fingerprintById, userMatch: 'set' });
 }
 
-function countNameSources(groups) {
-  const counts = { user: 0, memory: 0, model: 0, deterministic: 0 };
-  for (const group of groups) {
-    const source = String(group.nameSource || '');
-    if (source === 'user' || source === 'memory-user') counts.user++;
-    else if (source === 'memory-model') counts.memory++;
-    else if (source === 'model') counts.model++;
-    else counts.deterministic++;
-  }
-  return counts;
-}
-
 /**
  * Execute grouping for the given window (or active window). Task mode runs
- * within one click budget (CLICK_BUDGET_MS by default).
+ * within one click budget (CLICK_BUDGET_MS by default), which starts once the
+ * duplicates are closed: however many there are, the model gets its full time.
+ * With `fresh`, this one run plans anew: it takes no exact result, stored plan
+ * or upkeep, and does not keep tabs the person moved. A request already out
+ * for this window is that new plan, so it is not sent twice.
  */
-export async function executeTabGrouping(windowId, settings, { budgetMs = null, onPlanOffer = null, onPlanFailed = null, onPhase = null } = {}) {
+export async function executeTabGrouping(windowId, settings, { budgetMs = null, fresh = false, onPlanOffer = null, onPlanFailed = null, onPhase = null } = {}) {
   const effectiveSettings = settings || await loadGroupingSettings();
   const totalMs = Number.isFinite(budgetMs)
     ? budgetMs
     : usesPlanRequest(effectiveSettings) ? PLAN_CLICK_BUDGET_MS : CLICK_BUDGET_MS;
-  const budget = createClickBudget(totalMs);
-  const pending = { latePlan: null };
-  // Start reading the embedding table now; the local result uses it only if
-  // it is ready in time. Reading a packaged file stores nothing.
-  const tableLoad = usesLocalEngine(effectiveSettings) ? loadTable() : null;
+  const pending = { latePlan: null, budget: null };
   try {
-    return await groupWindow(windowId, effectiveSettings, budget, totalMs, { onPlanOffer, onPlanFailed, onPhase, pending, tableLoad });
+    return await groupWindow(windowId, effectiveSettings, totalMs, { fresh, onPlanOffer, onPlanFailed, onPhase, pending });
   } catch (err) {
     // Tabs already closed stay reported when a later step fails.
     if (pending.duplicatesClosed > 0 && err && typeof err === 'object') err.duplicateTabsClosed = pending.duplicatesClosed;
     throw err;
   } finally {
-    budget.dispose();
+    pending.budget?.dispose();
     // Whatever threw after the deadline, the late plan is settled: no window stays pending.
     pending.latePlan?.setBaseline(null);
+    pending.latePlan?.setRecorded(null);
   }
 }
 
-async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer = null, onPlanFailed = null, onPhase = null, pending = {}, tableLoad = null } = {}) {
+async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlanOffer = null, onPlanFailed = null, onPhase = null, pending = {} } = {}) {
   const epoch = await readResetEpoch();
   const runStartedAt = performance.now();
   // 1. Resolve and lock explicit target window
@@ -1575,8 +1907,12 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   const trace = isIncognitoWindow ? noopTrace : createTrace({ tabsInWindow: boundedTabs.length });
   trace.mark('start');
   onPhase?.({ phase: 'duplicates', incognito: isIncognitoWindow });
-  const { closed: duplicateTabsClosed, refused: duplicateTabsRefused } = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId);
+  // One editor, so one wait for a tab drag, for everything this click changes.
+  const edit = createStripEditor();
+  const { closed: duplicateTabsClosed, refused: duplicateTabsRefused } = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId, edit);
   pending.duplicatesClosed = duplicateTabsClosed;
+  const budget = createClickBudget(budgetMs);
+  pending.budget = budget;
   trace.mark('duplicates_closed', { closed: duplicateTabsClosed });
 
   // Refresh after closing duplicates so AI, learning, and grouping see only
@@ -1586,8 +1922,23 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     tabsAfterDeduplication.filter(t => Boolean(t.incognito) === isIncognitoWindow)
   );
 
+  const remember = createRemember();
+  // A run that closed duplicates and changed no group is a run the person may
+  // ask about later, so it is recorded too.
+  const recordClosuresOnly = async () => {
+    if (duplicateTabsClosed === 0 || isIncognitoWindow) return {};
+    await remember(async () => recordRun(runRecord(settings, {
+      source: 'duplicates-only',
+      outcome: 'complete',
+      duplicateTabsClosed,
+      latencyMs: Math.round(performance.now() - runStartedAt)
+    })));
+    return remember.failed ? { notRemembered: true } : {};
+  };
+
   if (groupableTabs.length <= 1) {
     return {
+      ...await recordClosuresOnly(),
       success: true,
       message: 'Not enough tabs to group (minimum 2 unpinned tabs required)',
       groupsCreated: 0,
@@ -1613,7 +1964,6 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   let qualityValues = {};
   let qualityAssessed = false;
   let deadlineHit = false;
-  let labelSources = { cache: 0, model: 0, siteAffinity: 0, site: 0, lexicon: 0, tokenAttach: 0, review: 0 };
   let modelCalls = {};
   let planForStore = null;
   let exactCacheToWrite = null;
@@ -1637,15 +1987,23 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   const planEngine = usesPlanRequest(effectiveSettings);
   const planEffort = planEngine ? planReasoningEffort(provider, requestedModel) : null;
 
-  console.log(`[Foldnex] Starting grouping for ${n} tabs in window ${resolvedWindowId}...`);
   trace.mark('settings_ready', { groupable: n, provider, strategy: groupingStrategy, ceiling });
 
   let finalGroups = [];
 
-  if (groupingStrategy === 'site') {
+  // C3: explicit rules, then Socials, stay exactly as they are.
+  const { locked } = await buildLockedGroups(groupableTabs, { incognito: isIncognitoWindow });
+  const stripKey = isIncognitoWindow ? null : await stripKeyOf(groupableTabs, locked, cacheScope);
+  // Tabs the person moved between the groups of the last cleanup stay there.
+  const kept = stripKey && !fresh ? await groupsKeptByHand(resolvedWindowId, stripKey, groupableTabs, epoch) : null;
+  let exactScope = null;
+
+  if (kept && groupingStrategy === 'site') {
+    finalGroups = kept;
+    resultSource = 'kept-changes';
+  } else if (groupingStrategy === 'site') {
     finalGroups = clusterTabsBySite(groupableTabs);
     resultSource = 'site-category';
-    console.log(`[Foldnex] Grouped ${n} tabs locally by site category.`);
 
     let explicitGroups = [];
     if (!isIncognitoWindow) {
@@ -1661,47 +2019,12 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
         dominantOf: group => categoryFromSite(tabsById.get(group.tabIds?.[0])?.url)
       });
     }
+    finalGroups = joinSplitViews(finalGroups, groupableTabs);
   } else {
-    // C3: explicit rules, then Socials, stay exactly as they are.
-    const { locked } = await buildLockedGroups(groupableTabs, { incognito: isIncognitoWindow });
     const lockedNames = locked.map(group => group.name);
 
-    // C4: an unchanged window reuses its whole result.
-    let exactCacheContext = null;
-    if (!isIncognitoWindow) {
-      const cached = await ExactResultCache.get(groupableTabs, cacheScope);
-      exactCacheContext = cached.context;
-      if (cached.groups?.length) {
-        finalGroups = await overlayRememberedNames(cached.groups, groupableTabs, cached.context, labelScope);
-        resultSource = 'exact-cache';
-        console.log(`[Foldnex] Reused an exact result for ${n} unchanged tabs.`);
-      }
-    }
-
-    if (planEngine && !isIncognitoWindow) {
-      binding = await planBinding(groupableTabs, locked, cacheScope);
-      fingerprints = await fingerprintsOf(groupableTabs);
-      pages = await pagesOf(groupableTabs);
-      storedPlan = await WindowPlanStore.get(resolvedWindowId);
-      storedApplied = storedPlan?.applied || null;
-      // The last model plan for this engine scope, whatever has been applied since.
-      storedBase = storedPlan?.base?.scope === binding.scope ? storedPlan.base : null;
-    }
-
-    // C4 for plan engines: the plan applied to this unchanged window (a model
-    // plan or its upkeep), when the exact cache has aged out or a rename
-    // cleared it. Other local results carry no binding and are never reused here.
-    if (finalGroups.length === 0 && binding) {
-      const applied = storedApplied;
-      if (applied && applied.tabSet === binding.tabSet && applied.scope === binding.scope && applied.locked === binding.owners) {
-        const copies = applied.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
-        finalGroups = await overlayRememberedNames(copies, groupableTabs, exactCacheContext, labelScope);
-        resultSource = 'stored-plan';
-        console.log(`[Foldnex] Reused the applied plan for ${n} unchanged tabs.`);
-      }
-    }
-
-    const leaveStrip = (source, message, extra = {}) => ({
+    const leaveStrip = async (source, message, extra = {}) => ({
+      ...await recordClosuresOnly(),
       success: true,
       message,
       groupsCreated: 0,
@@ -1725,28 +2048,71 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       ...extra
     });
 
-    // A late plan waiting for this unchanged window: leave the strip as it
-    // is and send nothing; the popup offers the plan.
-    if (finalGroups.length === 0 && binding) {
-      const offer = await PlanOfferStore.get(resolvedWindowId);
-      if (offer && await offerStillValid(offer, groupableTabs, effectiveSettings)) {
-        trace.mark('plan_offer_pending');
-        return leaveStrip('plan-offer-pending', 'A late grouping for this window is waiting. Apply it from the popup.', { planOffer: true });
-      }
-      if (offer) await PlanOfferStore.remove(resolvedWindowId);
+    if (planEngine && !isIncognitoWindow) {
+      binding = await planBinding(groupableTabs, locked, cacheScope);
+      fingerprints = await fingerprintsOf(groupableTabs);
+      pages = await pagesOf(groupableTabs);
+      storedPlan = await WindowPlanStore.get(resolvedWindowId);
+      storedApplied = storedPlan?.applied || null;
+      // The last model plan for this engine scope, whatever has been applied since.
+      storedBase = storedPlan?.base?.scope === binding.scope ? storedPlan.base : null;
+    }
 
-      // The request for this tab set already missed its click's deadline: it
-      // is not sent again, and its answer will only be offered.
-      const late = latePlans.get(resolvedWindowId);
-      if (late?.key === binding.key) {
-        trace.mark('plan_still_pending');
-        return leaveStrip('plan-pending', 'The model is still answering for this window. Its grouping will be offered here.', { planPending: true });
+    // A late plan waiting for this unchanged window: leave the strip as it
+    // is and send nothing; the popup offers the plan. This comes before any
+    // stored result, because a result older than the request can still exist.
+    const offer = binding ? await PlanOfferStore.get(resolvedWindowId) : null;
+    const offerNow = offer ? await offerState(offer, groupableTabs, effectiveSettings) : null;
+    if (offerNow === 'fits' && !fresh) {
+      trace.mark('plan_offer_pending');
+      return leaveStrip('plan-offer-pending', 'A late grouping for this window is waiting. Apply it from the popup.', { planOffer: true });
+    }
+    // The request for this tab set already missed its click's deadline: it
+    // is not sent again, and its answer will only be offered.
+    const late = binding ? latePlans.get(resolvedWindowId) : null;
+    if (late && late.key === binding.key) {
+      late.membership = readMembership(groupableTabs);
+      trace.mark('plan_still_pending');
+      return leaveStrip('plan-pending', 'The model is still answering for this window. Its grouping will be offered here.', { planPending: true });
+    }
+
+    if (kept) {
+      finalGroups = kept;
+      resultSource = 'kept-changes';
+    }
+
+    // C4: an unchanged window reuses its whole result.
+    let exactCacheContext = null;
+    if (!isIncognitoWindow) exactScope = await exactResultScope(cacheScope, locked, groupableTabs);
+    if (exactScope && !kept && !fresh) {
+      const cached = await ExactResultCache.get(groupableTabs, exactScope);
+      exactCacheContext = cached.context;
+      if (cached.groups?.length) {
+        finalGroups = await overlayRememberedNames(cached.groups, groupableTabs, cached.context, labelScope);
+        resultSource = 'exact-cache';
       }
+    }
+
+    // C4 for plan engines: the plan applied to this unchanged window (a model
+    // plan or its upkeep), when the exact cache has aged out or a rename
+    // cleared it. Other local results carry no binding and are never reused here.
+    if (finalGroups.length === 0 && binding && !fresh) {
+      const applied = storedApplied;
+      if (applied && applied.tabSet === binding.tabSet && applied.scope === binding.scope && applied.locked === binding.owners) {
+        const copies = applied.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
+        finalGroups = await overlayRememberedNames(copies, groupableTabs, exactCacheContext, labelScope);
+        resultSource = 'stored-plan';
+      }
+    }
+
+    if (finalGroups.length === 0 && binding) {
+      // An offer or a request for the window as it was before.
+      if (offerNow === 'changed') await PlanOfferStore.remove(resolvedWindowId);
       if (late) cancelPlanWork(resolvedWindowId);
 
       // Upkeep: few new tabs since the last model plan for this engine scope
       // are attached locally, and no request is sent.
-      if (storedBase) {
+      if (storedBase && !fresh) {
         const memory = await PlanMemory.read({ scope: labelScope });
         const appliedIds = new Set((storedApplied?.groups || []).flatMap(group => group.tabIds || []));
         // Rules can change after a plan: only tabs whose owner changed since move.
@@ -1765,18 +2131,16 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
             .filter(id => moves.get(id) === null || (!appliedIds.has(id) && !ownedBefore.has(id)));
           Object.assign(upkeep, { moves, updates, previousOwners });
           // A new tab the last result already placed is not placed again (the
-          // user may have dragged it out); it still counts as new against the base.
+          // user may have dragged it out); while it is in a group it still counts
+          // as new against the base.
           // One that moved to another page since is found by placeUpkeepOnStrip.
           upkeep.newIds = [...new Set([...upkeep.freshIds.filter(id => !appliedIds.has(id)), ...lockedNew])];
           resultSource = 'plan-upkeep';
-          labelSources = { ...labelSources, tokenAttach: upkeep.attached, review: upkeep.review };
           trace.mark('plan_upkeep', { fresh: upkeep.fresh, attached: upkeep.attached, review: upkeep.review });
-          console.log(`[Foldnex] Kept the plan for ${n} tabs; attached ${upkeep.attached} new tabs locally.`);
         }
       }
     }
 
-    let plan = null;
     let localEngine = false;
     if (finalGroups.length === 0) {
       const options = {
@@ -1785,8 +2149,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
         windowId: resolvedWindowId,
         incognito: isIncognitoWindow,
         provider,
-        epoch,
-        tableLoad
+        epoch
       };
       const outcome = planEngine
         ? await groupByPlan(groupableTabs, locked, effectiveSettings, { ...options, scope: labelScope, cacheScope, binding, onPlanOffer, onPlanFailed, onPhase })
@@ -1797,13 +2160,11 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       resultSource = outcome.source;
       aiMeta = outcome.meta;
       deadlineHit = outcome.deadlineHit;
-      labelSources = outcome.labelSources;
       modelCalls = outcome.modelCalls;
       fallbackCode = outcome.fallbackCode;
       fallbackUsed = outcome.fallbackUsed;
       fallbackReason = outcome.fallbackReason;
       qualityIssues = [...outcome.qualityFlags];
-      plan = outcome.plan;
       planReviewOnly = Boolean(outcome.planReviewOnly);
       unplacedTabIds = outcome.unplacedTabIds || [];
       latePlan = outcome.latePlan || null;
@@ -1812,24 +2173,23 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       if (fallbackUsed) console.warn(`[Foldnex] AI provider failed (${fallbackCode}); placed tabs locally.`);
     }
 
-    // C10: exact-cohort renames, then the ceiling as a safety net on every source.
-    if (!isIncognitoWindow) {
-      const before = finalGroups;
-      const renamed = await LearningCache.applyGroupPreferences(before, groupableTabs);
-      finalGroups = renamed.map((group, index) => (
-        group.name !== before[index]?.name ? { ...group, nameSource: 'user' } : group
-      ));
-    }
+    // C10: exact-cohort renames, then the ceiling as a safety net on every
+    // source. Groups kept as the person left them already show their names.
+    if (!isIncognitoWindow && !kept) finalGroups = await applyRenames(finalGroups, groupableTabs);
     // A stored plan holds the strip as the last click left it, so groups the
     // user made or named there are not merged when it is replayed.
-    finalGroups = mergeGroupsByName(finalGroups, { keepUserGroups: resultSource === 'stored-plan' });
+    if (!kept) finalGroups = mergeGroupsByName(finalGroups, { keepUserGroups: resultSource === 'stored-plan' });
     // A model plan keeps the measured policy: MAX_GROUPS in total is its only
     // cap, so the compactness target does not apply to it or its cached copy.
-    const keepsPlan = planEngine && (planApplied || ['exact-cache', 'stored-plan', 'plan-upkeep'].includes(resultSource));
+    const keepsPlan = planEngine && (planApplied || ['exact-cache', 'stored-plan', 'plan-upkeep', 'kept-changes'].includes(resultSource));
     // The local engine's result keeps its measured policy too (clusters within
     // MAX_GROUPS), as does an offline result served from the exact cache.
-    const keepsPolicy = keepsPlan || localEngine || (provider === 'offline' && resultSource === 'exact-cache');
+    const keepsPolicy = keepsPlan || localEngine || kept || (provider === 'offline' && resultSource === 'exact-cache');
     if (!keepsPolicy) finalGroups = enforceGroupCeiling(finalGroups, { ceiling, protectedNames: lockedNames });
+    finalGroups = joinSplitViews(finalGroups, groupableTabs);
+    // A tab with no slot of its own can have a place beside its other half.
+    const placedIds = new Set(finalGroups.flatMap(group => group.tabIds));
+    unplacedTabIds = unplacedTabIds.filter(id => !placedIds.has(id));
 
     const quality = assessGroupingQuality(finalGroups, groupableTabs);
     // Fixed codes only: the descriptions name groups, so they are never kept.
@@ -1837,9 +2197,15 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     qualityValues = quality.values;
     qualityCodes = quality.codes;
     qualityAssessed = true;
+    // In a kept strip, a tab without a group that the plan does not know has not
+    // found a slot yet, so later clicks go on trying to place it.
+    const knownPages = new Map(storedBase?.tabs);
+    const waiting = kept && fingerprints
+      ? groupableTabs.filter(tab => !inTabGroup(tab) && knownPages.get(tab.id) !== fingerprints.get(tab.id).slice(0, DIGEST_CHARS)).map(tab => tab.id)
+      : [];
     planForStore = {
       K: keepsPolicy ? MAX_GROUPS : ceiling,
-      signature: plan?.signature || planSignature(finalGroups),
+      signature: planSignature(finalGroups),
       groups: finalGroups,
       // Only an applied model plan, or its upkeep, may be reused for its
       // unchanged window. Upkeep keeps counting against the last model plan.
@@ -1850,40 +2216,48 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
         groups: finalGroups
       } : null,
       // The last model plan for this engine scope survives a failed, late or
-      // review-only click; a click on another scope or engine ends it.
-      base: binding && planEngine && (planApplied || resultSource === 'exact-cache')
-        ? { scope: binding.scope, ...planBase(finalGroups, fingerprints, locked) }
+      // review-only click; a click on another scope or engine ends it. New
+      // tabs then join the groups as the person has them.
+      base: binding && planEngine && (planApplied || resultSource === 'exact-cache' || (kept && storedBase))
+        ? { scope: binding.scope, ...planBase(finalGroups, fingerprints, locked, waiting) }
         : storedBase
     };
 
     // C12 (part): the exact cache holds only final results.
-    // A plan engine caches only an applied plan, never its local stand-in.
+    // A plan engine caches only an applied plan, never its local stand-in, and a
+    // result made without the word table is not kept: the next click may read it.
+    // Groups the person rearranged replace the result they started from.
     const cacheable = resultSource !== 'exact-cache'
-      && (!planEngine || planApplied)
+      && (!planEngine || planApplied || kept)
       && !fallbackUsed
       && !fallbackCode
-      && !deadlineHit;
+      && !deadlineHit
+      && !qualityIssues.includes('table_unavailable');
     if (!isIncognitoWindow && cacheable) {
-      exactCacheToWrite = exactCacheContext || await ExactResultCache.makeContext(groupableTabs, cacheScope);
+      exactCacheToWrite = exactCacheContext || await ExactResultCache.makeContext(groupableTabs, exactScope);
     }
   }
 
   trace.mark('groups_ready', { groups: finalGroups.length, source: resultSource });
   // Reuse (an exact or stored result, or upkeep) is told apart from fresh planning.
-  onPhase?.({ phase: 'placing', ...(['exact-cache', 'stored-plan', 'plan-upkeep'].includes(resultSource) ? { reuse: resultSource } : {}) });
+  if (!kept) onPhase?.({ phase: 'placing', ...(['exact-cache', 'stored-plan', 'plan-upkeep'].includes(resultSource) ? { reuse: resultSource } : {}) });
 
   let groupsCreatedCount = 0;
   let plannedGroups = null;
   // What Chrome confirmed: counts for the result, the run record and the badge.
-  let placement = { attempted: 0, failed: 0, skipped: 0, titleFailed: 0, confirmedTabs: null, ungroupFailed: 0, placedGroups: null };
-  // One editor, so one wait for a tab drag, for everything this click changes.
-  const edit = createStripEditor();
+  // Groups kept as the person left them are all on the strip.
+  let placement = {
+    attempted: 0, failed: 0, skipped: 0, titleFailed: 0, leftOut: 0, ungroupFailed: 0, placedGroups: null,
+    confirmedTabs: kept ? kept.reduce((sum, group) => sum + group.tabIds.length, 0) : 0
+  };
+  let onStrip = null;
   try {
+    if (!kept && stripKey) await forgetStrip(resolvedWindowId);
     // Upkeep works on the strip as it is unless the strip has no group at all,
     // or no applied plan is stored: then the strip does not hold the whole plan
     // (Chrome refused part of it, or a local result replaced it), and all of it
     // is placed.
-    const onStrip = upkeep && storedApplied ? await placeUpkeepOnStrip(finalGroups, upkeep.newIds, resolvedWindowId, {
+    onStrip = upkeep && storedApplied ? await placeUpkeepOnStrip(finalGroups, upkeep.newIds, resolvedWindowId, {
       reviewGroupId: storedPlan?.reviewGroupId,
       placements: storedPlan?.placements,
       pages,
@@ -1895,18 +2269,36 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     if (onStrip) {
       groupsCreatedCount = onStrip.created;
       finalGroups = onStrip.groups;
+      const { attempted, failed, titleFailed, confirmedTabs } = onStrip;
+      placement = { ...placement, attempted, failed, titleFailed, confirmedTabs };
       upkeep.unplaced = [...upkeep.unplaced, ...onStrip.unplaced, ...onStrip.stale];
       // A tab with no slot in its rule's group can still be in the group it was in.
       const groupedIds = new Set(finalGroups.flatMap(group => group.tabIds));
       unplacedTabIds = [...new Set([...unplacedTabIds, ...onStrip.unplaced])].filter(id => !groupedIds.has(id));
       upkeep = { ...upkeep, attached: onStrip.attached, review: onStrip.review };
-      labelSources = { ...labelSources, tokenAttach: onStrip.attached, review: onStrip.review };
       if (planForStore) {
         planForStore.groups = finalGroups;
         planForStore.signature = planSignature(finalGroups);
         if (planForStore.applied) planForStore.applied.groups = finalGroups;
         planForStore.reviewGroupId = onStrip.reviewGroupId;
         planForStore.placements = onStrip.placements;
+        // A tab the last result had in a group and that has none now was taken
+        // out by the person: known from here on, or a later click, which no
+        // longer finds it in that result, would take it for a new tab.
+        const lockedIds = new Set(locked.flatMap(group => group.tabIds || []));
+        const takenOut = storedApplied.groups.flatMap(group => group.tabIds || [])
+          .filter(id => fingerprints.has(id) && !groupedIds.has(id) && !lockedIds.has(id));
+        planForStore.base = {
+          ...storedBase,
+          tabs: [...new Map([...storedBase.tabs, ...takenOut.map(id => [id, fingerprints.get(id).slice(0, DIGEST_CHARS)])])]
+        };
+      }
+    } else if (kept) {
+      if (planForStore) {
+        // A tab the person moved is no longer where Foldnex put it.
+        const groupOf = new Map(readMembership(groupableTabs));
+        planForStore.reviewGroupId = storedPlan?.reviewGroupId;
+        planForStore.placements = (storedPlan?.placements || []).filter(([id, groupId]) => groupOf.get(id) === groupId);
       }
     } else {
       const placed = await placeGroups(finalGroups, resolvedWindowId, {
@@ -1951,10 +2343,14 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     latePlan?.setBaseline(null);
   }
   trace.mark('groups_applied', { created: groupsCreatedCount });
+  const upkeepFailed = onStrip?.refused.length ?? 0;
   // An incomplete placement is never stored or cached as the applied plan.
-  const incomplete = placement.failed > 0 || placement.titleFailed > 0 || placement.ungroupFailed > 0;
-  const outcome = placement.attempted === 0 && !incomplete
-    ? (groupsCreatedCount > 0 || upkeep ? 'complete' : 'unchanged')
+  const incomplete = upkeepFailed > 0 || placement.failed > 0 || placement.titleFailed > 0 || placement.ungroupFailed > 0;
+  const outcome = onStrip && incomplete
+    // Upkeep keeps the other groups: it failed only when no new tab found a place.
+    ? (upkeepFailed > 0 && groupsCreatedCount + upkeep.attached + upkeep.review === 0 ? 'failed' : 'partial')
+    : placement.attempted === 0 && !incomplete
+    ? (groupsCreatedCount > 0 || upkeep || (kept && duplicateTabsClosed > 0) ? 'complete' : 'unchanged')
     : changeOutcome({
       attempted: placement.attempted,
       confirmed: groupsCreatedCount,
@@ -1963,7 +2359,13 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     });
   if (incomplete) {
     exactCacheToWrite = null;
-    if (planForStore) {
+    if (onStrip) {
+      // The strip still holds the applied plan, with the groups as the person
+      // has them, so it stays the plan that upkeep works on. With no tab set of
+      // its own it is not replayed for this window, and the next click tries
+      // the refused tabs again.
+      if (upkeepFailed > 0) planForStore.applied.tabSet = '';
+    } else if (planForStore) {
       planForStore.applied = null;
       planForStore.groups = finalGroups;
       planForStore.signature = planSignature(finalGroups);
@@ -1972,76 +2374,75 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
 
   // C12: persist after the strip is regrouped.
   if (!isIncognitoWindow && groupingStrategy === 'task') {
-    if (planForStore) await WindowPlanStore.put(resolvedWindowId, planForStore, { epoch });
-    if (exactCacheToWrite) await ExactResultCache.put(exactCacheToWrite, finalGroups, { epoch });
+    if (planForStore) await remember(() => WindowPlanStore.put(resolvedWindowId, planForStore, { epoch }));
+    if (exactCacheToWrite) await remember(() => ExactResultCache.put(exactCacheToWrite, finalGroups, { epoch }));
+    else if (fresh && incomplete && exactScope) {
+      // The next click finishes the new groups instead of bringing back the
+      // earlier result, so an empty one takes its place.
+      await remember(async () => ExactResultCache.put(await ExactResultCache.makeContext(groupableTabs, exactScope), [], { epoch }));
+    }
     if (planApplied && !incomplete) {
       // This window took a plan: an offer or request from an earlier late click is stale.
       cancelPlanWork(resolvedWindowId);
-      await PlanOfferStore.remove(resolvedWindowId);
+      await remember(() => PlanOfferStore.remove(resolvedWindowId));
     }
   }
 
   // The strip now shows By site category's groups, so no model plan is on it to keep.
   if (!isIncognitoWindow && groupingStrategy === 'site' && groupsCreatedCount > 0) {
-    await WindowPlanStore.remove(resolvedWindowId);
+    await remember(() => WindowPlanStore.remove(resolvedWindowId));
   }
 
-  const nameSources = countNameSources(finalGroups);
+  // Only a finished result of the selected engine is compared with the strip
+  // next time. After a refusal the difference would not be the person's, a
+  // local stand-in gives way to the model's plan, and a tab that waits for a
+  // place in its rule's group is tried again.
+  const ownerWaits = Boolean(upkeep && planForStore?.applied) && planForStore.applied.locked !== binding.owners;
+  if (stripKey && !incomplete && !fallbackUsed && !deadlineHit && !planReviewOnly && !ownerWaits) {
+    await rememberStrip(resolvedWindowId, stripKey, epoch, { byHand: Boolean(kept) });
+  }
 
-  // Record privacy-safe diagnostics. Raw titles, URLs, prompts, and provider
-  // response bodies are intentionally excluded.
+  // Tabs with no group: those no slot was left for, and those Chrome refused.
+  const tabsUnplaced = unplacedTabIds.length + placement.leftOut;
   if (!isIncognitoWindow) {
-    const now = Date.now();
-    const usage = aiMeta?.usage || {};
-    const reportedReasoningTokens = Number.isFinite(usage.reasoningTokens) ? usage.reasoningTokens : null;
     const modelWork = Object.values(modelCalls).some(count => count > 0);
     // A plan request reports the effort it sent, which ignores the saved one.
     const recordedReasoningEffort = !usesCloudEngine(effectiveSettings) || !modelWork ? null
       : planEngine ? aiMeta?.reasoningEffort ?? planEffort
         : aiMeta?.reasoningEffort || effectiveReasoningEffort;
-    await recordRun({
-      timestamp: now,
-      groupsCreated: groupsCreatedCount,
-      tabsGrouped: incomplete ? placement.confirmedTabs ?? 0 : n,
-      tabsAttempted: n,
-      groupsAttempted: placement.attempted,
-      groupsFailed: placement.failed,
-      groupsSkipped: placement.skipped,
-      outcome,
-      duplicateTabsClosed,
-      strategy: groupingStrategy,
-      provider,
-      providerMode: usesCloudEngine(effectiveSettings) ? 'cloud' : 'local',
-      model: groupingStrategy === 'task' ? aiMeta?.model || requestedModel : null,
-      reasoningEffort: recordedReasoningEffort,
-      source: resultSource,
-      promptVersion: PROMPT_VERSION,
-      promptTokens: Number(usage.promptTokens || 0),
-      completionTokens: Number(usage.completionTokens || 0),
-      cachedTokens: Number(usage.cachedTokens || 0),
-      cacheWriteTokens: Number(usage.cacheWriteTokens || 0),
-      reasoningTokens: reportedReasoningTokens,
-      latencyMs: Math.round(performance.now() - runStartedAt),
-      providerLatencyMs: Number(aiMeta?.latencyMs || 0),
-      qualityFlags: qualityIssues,
-      qualityValues,
-      fallbackCode,
-      fallbackDetail: fallbackReason,
-      // By site category enforces no ceiling, so none is recorded for it.
-      groupCeiling: groupingStrategy === 'site' && !APPLY_CEILING_TO_SITE_MODE ? null : ceiling,
-      groupLimit: groupingStrategy === 'site' ? null : MAX_GROUPS,
-      qualityAssessed,
-      usageReported: Boolean(aiMeta?.usage),
-      labelSources,
-      modelCalls,
-      nameSources,
-      deadlineHit,
-      budgetMs,
-      groups: finalGroups.map(group => ({ size: group.tabIds?.length || 0 }))
+    await remember(async () => {
+      const record = runRecord(effectiveSettings, {
+        meta: aiMeta,
+        source: resultSource,
+        outcome,
+        reasoningEffort: recordedReasoningEffort,
+        groupsCreated: groupsCreatedCount,
+        groupsAttempted: placement.attempted,
+        tabsGrouped: placement.confirmedTabs,
+        tabsUnplaced,
+        duplicateTabsClosed,
+        latencyMs: Math.round(performance.now() - runStartedAt),
+        modelCalls,
+        qualityAssessed,
+        qualityFlags: qualityIssues,
+        qualityValues,
+        // By site category enforces no ceiling, so none is recorded for it.
+        groupCeiling: groupingStrategy === 'site' && !APPLY_CEILING_TO_SITE_MODE ? null : ceiling,
+        groupLimit: groupingStrategy === 'site' ? null : MAX_GROUPS,
+        fallbackCode,
+        fallbackDetail: fallbackReason
+      });
+      await recordRun(record);
+      latePlan?.setRecorded(record.timestamp);
     });
   }
 
-  const shortfall = incomplete
+  const grouped = placement.confirmedTabs;
+  const shortfall = onStrip && incomplete
+    ? `${upkeepFailed > 0
+      ? `${upkeepFailed} new ${upkeepFailed === 1 ? 'tab' : 'tabs'} could not be added`
+      : 'Chrome refused the name or colour of a group'}; the other groups were kept. Run cleanup again to retry.`
+    : incomplete
     ? `Chrome applied only part of the grouping: ${groupsCreatedCount} of ${placement.attempted || groupsCreatedCount} groups placed${placement.ungroupFailed > 0 ? `; ${placement.ungroupFailed} unplaced tabs could not be ungrouped` : ''}. Run cleanup again to retry.`
     : null;
   return {
@@ -2051,23 +2452,28 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     groupsFailed: placement.failed,
     groupsSkipped: placement.skipped,
     titlesFailed: placement.titleFailed,
-    tabsConfirmed: incomplete ? placement.confirmedTabs ?? 0 : n,
+    tabsConfirmed: grouped,
+    upkeepFailed,
+    ungroupFailed: placement.ungroupFailed,
+    ...(remember.failed && { notRemembered: true }),
     fallbackUsed,
     fallbackReason,
     fallbackCode,
-    message: shortfall || (groupingStrategy === 'site'
-      ? `Organized ${n} tabs into ${groupsCreatedCount} groups by site category.`
+    message: shortfall || (kept
+      ? 'Kept your changes to the groups.'
+      : groupingStrategy === 'site'
+      ? `Organized ${grouped} tabs into ${groupsCreatedCount} groups by site category.`
       : planReviewOnly
-        ? `Organized ${n} tabs into ${groupsCreatedCount} groups locally; the model put every tab in Review Later.`
+        ? `Organized ${grouped} tabs into ${groupsCreatedCount} groups locally; the model put every tab in Review Later.`
       : upkeep
         ? `Kept the model's groups for ${n} tabs${upkeep.attached > 0 ? ` and added ${upkeep.attached} new ${upkeep.attached === 1 ? 'tab' : 'tabs'} to existing groups` : ''}; no request sent.`
       : fallbackUsed && fallbackCode === 'permission' && Object.values(modelCalls).some(count => count > 0)
-        ? `Organized ${n} tabs into ${groupsCreatedCount} groups locally; access to ${PROVIDER_CATALOG[provider]?.name || 'the engine'} was withdrawn while the request was running, so it may already have been sent. Allow it in Settings to use it again.`
+        ? `Organized ${grouped} tabs into ${groupsCreatedCount} groups locally; access to ${PROVIDER_CATALOG[provider]?.name || 'the engine'} was withdrawn while the request was running, so it may already have been sent. Allow it in Settings to use it again.`
       : fallbackUsed && fallbackCode === 'permission'
-        ? `Organized ${n} tabs into ${groupsCreatedCount} groups locally; nothing was sent because access to ${PROVIDER_CATALOG[provider]?.name || 'the engine'} is not allowed. Allow it in Settings.`
+        ? `Organized ${grouped} tabs into ${groupsCreatedCount} groups locally; nothing was sent because access to ${PROVIDER_CATALOG[provider]?.name || 'the engine'} is not allowed. Allow it in Settings.`
       : fallbackUsed
-        ? `Organized ${n} tabs into ${groupsCreatedCount} groups using Offline Smart Mode (AI unavailable/blocked).`
-        : `Successfully organized ${n} tabs into ${groupsCreatedCount} groups!`),
+        ? `Organized ${grouped} tabs into ${groupsCreatedCount} groups using Offline Smart Mode (AI unavailable/blocked).`
+        : `Successfully organized ${grouped} tabs into ${groupsCreatedCount} groups!`),
     groupsCreated: groupsCreatedCount,
     totalTabs: n,
     duplicateTabsClosed,
@@ -2080,10 +2486,9 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     reasoningTokens: Number.isFinite(aiMeta?.usage?.reasoningTokens) ? aiMeta.usage.reasoningTokens : null,
     qualityFlags: qualityIssues,
     qualityCodes,
-    groups: finalGroups,
+    groups: placement.placedGroups || finalGroups,
     plannedGroups: incomplete ? plannedGroups || finalGroups : undefined,
     groupCeiling: groupingStrategy === 'site' && !APPLY_CEILING_TO_SITE_MODE ? null : ceiling,
-    nameSources,
     deadlineHit,
     planPending: resultSource === 'plan-pending',
     planReviewOnly,
@@ -2163,13 +2568,16 @@ function matchLiveGroups(groups, liveTabMap, liveGroups) {
  * when Chrome refused it and its retry, or when its title and colour were
  * refused (it exists, untitled: `titleFailed`). Groups whose tabs all vanished
  * or were pinned meanwhile are skipped. After any trouble the window is read
- * again, so `created`, `confirmedTabs` and `placed` describe the strip as
- * Chrome holds it, not what was requested.
+ * again, so `created`, `confirmedTabs` and `placedGroups` describe the strip as
+ * Chrome holds it, not what was requested, and `leftOut` counts the planned
+ * tabs that are still open without their group.
  * `liveTabs` is a snapshot the caller has just verified, with the `liveGroups`
  * it read before it; otherwise the window is read here. No `liveGroups` at all
  * ([]) makes every group a new one.
+ * With `collapse`, a new group is collapsed unless it holds the active tab:
+ * Chrome would leave the page the person is reading for another one.
  * `edit` is the operation's createStripEditor(); `keep` is a further check a
- * tab must pass whenever it is read again before a retry.
+ * tab must pass when it is read again just before it is grouped.
  */
 async function placeGroups(finalGroups, windowId, {
   incognito = false, collapse = false, liveTabs = null, liveGroups = null, edit = createStripEditor(), keep = () => true
@@ -2236,36 +2644,33 @@ async function placeGroups(finalGroups, windowId, {
       await markProgrammaticGroupUpdate(groupId, grp.name, {
         incognito: incognito, color: assignedColor, shownTitle: kept ? kept.title || '' : ''
       });
-      await edit(() => chrome.tabGroups.update(groupId, {
-        title: grp.name,
-        color: assignedColor,
-        ...(kept ? {} : { collapsed: collapse })
-      }));
+      await edit(async () => {
+        const collapsed = collapse && !kept
+          && !(await chrome.tabs.query({ windowId, active: true })).some(tab => tab.active && ids.includes(tab.id));
+        await chrome.tabGroups.update(groupId, {
+          title: grp.name,
+          color: assignedColor,
+          ...(kept ? {} : { collapsed })
+        });
+      });
     };
 
     attempted++;
     let groupId = null;
     let ids = validTabIds;
-    // The group's ID, or null when a recheck finds no tab left to group.
-    const place = async recheck => {
-      if (recheck) {
-        const survivingIds = [];
-        for (const id of validTabIds) {
-          const t = await chrome.tabs.get(id).catch(goneUnlessDragged);
-          if (t && t.windowId === windowId && !t.pinned && keep(t)) {
-            survivingIds.push(id);
-            liveTabMap.set(id, t);
-          }
-        }
-        ids = survivingIds;
-        if (ids.length === 0) return null;
-        // A live group none of them is in any more may be gone: create one instead.
-        if (kept && !ids.some(id => liveTabMap.get(id).groupId === kept.id)) kept = null;
-      }
+    // The group's ID, or null when no tab is left to group.
+    const place = async () => {
+      // Read every time: while the groups before this one were placed, the
+      // person may have pinned a tab, closed it or moved it to another window.
+      const now = new Map((await chrome.tabs.query({ windowId })).map(tab => [tab.id, tab]));
+      ids = validTabIds.filter(id => now.has(id) && !now.get(id).pinned && keep(now.get(id)));
+      if (ids.length === 0) return null;
+      for (const id of ids) liveTabMap.set(id, now.get(id));
+      // A live group none of them is in any more may be gone: create one instead.
+      if (kept && !ids.some(id => liveTabMap.get(id).groupId === kept.id)) kept = null;
       if (!kept) return chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
-      // The person may have moved the group to another window since it was read.
+      // One of its tabs was just read in this window, so the group is here too.
       const isHere = async () => (await chrome.tabGroups.query({ windowId })).some(group => group.id === kept.id);
-      if (!await isHere()) throw new Error('The group is no longer in this window');
       const joining = ids.filter(id => liveTabMap.get(id).groupId !== kept.id);
       if (joining.length === 0) return kept.id;
       await chrome.tabs.group({ groupId: kept.id, tabIds: joining });
@@ -2281,7 +2686,7 @@ async function placeGroups(finalGroups, windowId, {
       // Group names stay out of logs: they can reveal browsing context.
       console.warn('[Foldnex] Retrying a group after a tab state change:', err?.message);
       try {
-        groupId = await edit(() => place(true));
+        groupId = await edit(place);
       } catch (retryErr) {
         groupsFailed++;
         console.error('[Foldnex] A group could not be placed:', retryErr?.message);
@@ -2313,6 +2718,7 @@ async function placeGroups(finalGroups, windowId, {
 
   let placed = made;
   let confirmedGroups = made.length;
+  let leftOut = 0;
   if (groupsFailed > 0 || titleFailed > 0 || skipped > 0) {
     // Uncertain placement: read the strip again before reporting anything.
     try {
@@ -2327,6 +2733,9 @@ async function placeGroups(finalGroups, windowId, {
       }
       confirmedGroups = placed.length;
       titleFailed = placed.filter(entry => !entry.titled).length;
+      const confirmed = new Set(placed.flatMap(entry => entry.tabIds));
+      leftOut = finalGroups.flatMap(group => group.tabIds || [])
+        .filter(id => byId.has(id) && !byId.get(id).pinned && !confirmed.has(id)).length;
     } catch { /* keep what Chrome reported */ }
   }
 
@@ -2338,7 +2747,9 @@ async function placeGroups(finalGroups, windowId, {
     skipped,
     titleFailed,
     confirmedTabs,
-    placedGroups: placed.map(entry => entry.group),
+    leftOut,
+    // The planned groups that exist, each with the tabs Chrome confirmed in it.
+    placedGroups: placed.map(entry => ({ ...entry.group, tabIds: entry.tabIds })),
     // The strip as placed: each tab with its tab group, and Review Later's.
     tabGroups: placed.flatMap(entry => entry.tabIds.map(id => [id, entry.groupId])),
     reviewGroupId: placed.find(entry => entry.group.kind === 'review')?.groupId ?? null,
@@ -2376,21 +2787,16 @@ async function ungroupTabs(tabIds, windowId, edit = createStripEditor()) {
  * Ungroup all tabs in the window with resilient atomic fallback
  */
 export async function ungroupAllTabs(windowId) {
+  // Without a window, Chrome would list the tabs of every window.
+  if (!Number.isInteger(windowId)) throw new Error('No target window');
   try {
-    let targetWindowId = windowId;
-    if (targetWindowId == null) {
-      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      targetWindowId = activeTab?.windowId;
-    }
-
-    const queryParams = targetWindowId == null ? { currentWindow: true } : { windowId: targetWindowId };
-    const tabs = await chrome.tabs.query(queryParams);
+    const tabs = await chrome.tabs.query({ windowId });
     // Ungroup ends the window's late plan: no request is sent after it, one in
     // flight offers nothing, and a waiting offer goes. Private windows have none.
-    const ungroupedWindowId = targetWindowId ?? tabs[0]?.windowId;
-    if (Number.isInteger(ungroupedWindowId) && !tabs.some(tab => tab.incognito)) {
-      cancelPlanWork(ungroupedWindowId);
-      await PlanOfferStore.remove(ungroupedWindowId);
+    if (!tabs.some(tab => tab.incognito)) {
+      cancelPlanWork(windowId);
+      await forgetStrip(windowId);
+      await PlanOfferStore.remove(windowId);
     }
     const groupedTabIds = tabs
       .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
@@ -2413,7 +2819,7 @@ export async function ungroupAllTabs(windowId) {
     // After a wait, a tab that left this window or its group is not touched.
     let pending = groupedTabIds;
     const readPending = async () => {
-      const stillGrouped = new Set((await chrome.tabs.query(queryParams))
+      const stillGrouped = new Set((await chrome.tabs.query({ windowId }))
         .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
         .map(t => t.id));
       pending = groupedTabIds.filter(id => stillGrouped.has(id));
@@ -2440,7 +2846,7 @@ export async function ungroupAllTabs(windowId) {
       // The strip says what happened: a closed or pinned tab is skipped, a
       // tab still grouped was refused.
       let live = null;
-      try { live = await chrome.tabs.query(queryParams.windowId == null ? queryParams : { windowId: queryParams.windowId }); } catch { /* unknown */ }
+      try { live = await chrome.tabs.query({ windowId }); } catch { /* unknown */ }
       if (!live) return done(0, 0, groupedTabIds.length, groupCount);
       const byId = new Map(live.map(t => [t.id, t]));
       let failed = 0;

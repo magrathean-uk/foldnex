@@ -8,4 +8,4 @@ List the checks actually run, the browser paths exercised, and any remaining gap
 
 ## Data and notices
 
-Confirm that examples contain no credentials or private browsing data. Identify any permission, privacy, packaging, or third-party notice changes.
+Confirm that examples contain no credentials or private browsing data. Never post vulnerability details here; follow the [security policy](https://github.com/magrathean-uk/foldnex/security/policy). Identify any permission, privacy, packaging, or third-party notice changes.

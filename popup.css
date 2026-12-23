@@ -1,5 +1,5 @@
 /* Foldnex popup, magra direction B ("one button"): a band, the window's tab
- * count, one facts line, one filled button, then rows. Lines, not cards.
+ * count, one sentence on what a click does, one filled button, then rows. Lines, not cards.
  * Follows the OS theme through tokens.css; 400 px wide (Chrome's popup). */
 html { background: var(--worksheet); }
 /* Chrome sizes the popup from this width, so it must not depend on the viewport. */
@@ -15,7 +15,7 @@ p { margin: 0; }
 .icon-btn { display: grid; width: var(--target); height: var(--target); place-items: center; padding: 0; border: 0; border-radius: var(--radius-hover); color: var(--text-2); background: transparent; cursor: pointer; }
 .icon-btn:hover { color: var(--text); background: var(--tint-hover); }
 
-/* Hero: kicker, count, facts line */
+/* Hero: kicker, count, status */
 .hero { padding: var(--space-4) var(--space-4) var(--space-2); }
 .kicker { color: var(--accent); font-size: var(--fs-caption); line-height: var(--lh-caption); letter-spacing: .04em; text-transform: uppercase; }
 .tab-count { margin-top: var(--space-1); color: var(--text-2); font-size: 16px; line-height: 40px; }
@@ -23,12 +23,12 @@ p { margin: 0; }
 .facts { margin-top: var(--space-1); color: var(--text-2); overflow-wrap: anywhere; }
 .status-box.error { margin: 0 calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4); background: var(--tint-danger); }
 .status-box.error .status-msg { color: var(--text); }
+.fresh-btn { margin-left: calc(-1 * var(--space-3)); }
 .status-word { font-weight: var(--weight-semibold); }
 .status-box.loading .status-word { color: var(--info); }
 .status-box.success .status-word { color: var(--success); }
 .status-box.warning .status-word { color: var(--warning); }
 .status-box.error .status-word { color: var(--danger); }
-.facts-word { font-weight: var(--weight-semibold); color: var(--text-2); }
 
 /* Activity meter: thin, indeterminate, while a cleanup runs */
 .meter { position: relative; height: 2px; overflow: hidden; background: var(--track); }
@@ -40,8 +40,13 @@ p { margin: 0; }
 /* The one filled button */
 .act { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); }
 .decision { flex-basis: 100%; display: flex; flex-direction: column; gap: var(--space-1); }
-.decision-line { margin: 0; color: var(--text); font-size: var(--fs-caption); line-height: var(--lh-caption); }
+.decision-line { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .decision-retry { align-self: flex-start; }
+.closing { flex-basis: 100%; min-width: 0; }
+.closing-toggle { display: inline-flex; align-items: center; gap: var(--space-1); margin-left: calc(-1 * var(--space-3)); }
+.closing-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.closing .register-list { max-height: 132px; margin: 0 calc(-1 * var(--space-4)); border-bottom: .5px solid var(--hairline); }
+.closing .register-name small { display: block; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .action-note { flex-basis: 100%; margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); }
 .primary-btn { display: flex; flex: 1; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: var(--target); padding: var(--space-2) var(--space-4); border: 0; border-radius: var(--radius); color: var(--on-accent); background: var(--accent); font-weight: var(--weight-semibold); text-align: left; cursor: pointer; }
 .primary-btn:disabled { cursor: default; }
@@ -49,8 +54,7 @@ p { margin: 0; }
 .link-btn { min-height: var(--target); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-hover); color: var(--accent); background: transparent; font-weight: var(--weight-regular); cursor: pointer; }
 .link-btn:hover:not(:disabled) { background: var(--tint-hover); }
 .link-btn:disabled { cursor: default; opacity: .6; }
-.quiet-btn { margin-left: calc(-1 * var(--space-3)); color: var(--text-2); }
-.quiet-btn:hover:not(:disabled) { color: var(--text); }
+.act-quiet .link-btn { margin-left: calc(-1 * var(--space-3)); }
 .act-quiet { justify-content: space-between; padding-top: var(--space-1); padding-bottom: var(--space-1); border-top: .5px solid var(--hairline); }
 .shortcut { font: var(--weight-regular) var(--fs-caption)/var(--lh-caption) var(--font); opacity: .85; }
 .primary-btn .btn-text { flex: 1; }
@@ -61,7 +65,8 @@ p { margin: 0; }
 .note.wash-ok { background: var(--tint-accent); }
 .note.wash-warn { background: var(--tint-warning); }
 .note.wash-bad { background: var(--tint-danger); }
-.note.action-only .engine-hint { display: none; }
+.note-actions { display: flex; flex-wrap: wrap; margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-2)); }
+.note-actions .link-btn { font-weight: var(--weight-semibold); }
 .plan-offer { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding-top: 0; padding-bottom: 0; min-height: var(--target); }
 .plan-offer-text { padding: var(--space-3) 0; }
 .plan-offer-actions { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }

@@ -13,7 +13,7 @@ export function planRequest(tabs) {
   return { system: buildPlanSystem(MAX_GROUPS), user: buildPlanUser(tabs), schema: planJsonSchema() };
 }
 
-/** Output budget requested for a window: the Phase 0 formula (the product may cap it lower, see run-engine). */
+/** Output budget requested for a window: the Phase 0 formula. The product adds room for a model that thinks (planRequestBudget in src/ai-engine.js). */
 export const planOutputBudget = count => Math.max(1024, 400 + 12 * count);
 
 /** Pairwise F1 of assignment b against assignment a over all tabs (a is the reference). */

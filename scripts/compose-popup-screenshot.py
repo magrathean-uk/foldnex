@@ -2,8 +2,9 @@
 """Place two popup captures side by side on a 2560x1600 store canvas.
 
 Requires Pillow in the caller's Python environment. Artwork helper only: the
-captures are pasted unscaled at their device-scale-2 size inside a plain frame,
-with no edits to their content.
+captures are placed inside a plain frame at their device-scale-2 size, with no
+edits to their content. If one is too tall for the canvas, both are scaled down
+by the same factor.
 """
 
 import argparse
@@ -42,9 +43,13 @@ def main():
     args = parser.parse_args()
 
     canvas = Image.new("RGBA", SIZE, CANVAS + (255,))
-    shots = [Image.open(path) for path in (args.left, args.right)]
+    shots = [Image.open(path).convert("RGBA") for path in (args.left, args.right)]
     max_h = SIZE[1] - 160
-    shots = [shot if shot.height <= max_h else shot.crop((0, 0, shot.width, max_h)) for shot in shots]
+    scale = min(1, max_h / max(shot.height for shot in shots))
+    if scale < 1:
+        # One factor for both, so that the same text keeps the same size side by side.
+        shots = [shot.resize((round(shot.width * scale), round(shot.height * scale)), Image.Resampling.LANCZOS)
+                 for shot in shots]
     total = sum(shot.width for shot in shots) + GAP
     x = (SIZE[0] - total) // 2
     top = (SIZE[1] - max(shot.height for shot in shots)) // 2

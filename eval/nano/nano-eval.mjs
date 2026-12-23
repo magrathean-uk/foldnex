@@ -7,7 +7,8 @@
 // sampling and initialPrompts, one clone per prompt, responseConstraint with
 // omitResponseConstraintInput, fixed-key object schemas only (never arrays).
 // The label pipeline was removed from src/ in Phase 4: it comes through legacy-labels.mjs, which stops with
-// a message (and throws in the page) when it is gone. This evaluation runs at c669dcb.
+// a message (and throws in the page) because it is gone. Kept as the record of how
+// results/nano/summary.md was made; it can no longer run.
 import { MAX_GROUPS } from '../../src/ai-engine.js';
 import { LABEL_SYSTEM, buildLabelPrompt, formatLabelLines, labelSchema, parseLabelResponse, planGroups } from '../legacy-labels.mjs';
 import { score } from './common.mjs';
