@@ -1604,7 +1604,7 @@ test('the engine register shows a status word per engine and the bands show figu
   assert.equal(options.byId('figEngineLastRun').textContent, '14 Nov 2026');
   assert.equal(options.byId('figRulesSaved').textContent, '2');
   assert.equal(options.byId('figRulesActive').textContent, '1', 'the imported record below the threshold is not active');
-  assert.equal(options.byId('figStrategy').textContent, 'By site');
+  assert.equal(options.byId('figStrategy').textContent, 'By site category');
   assert.equal(options.byId('figToolbar').textContent, 'Awaiting setup', 'no setup answer is saved in this fixture');
   assert.equal(options.byId('figAutoGroup').textContent, 'Off');
 

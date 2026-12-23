@@ -18,6 +18,7 @@ Foldnex's documentation complements the [README](../README.md). Use the [changel
 
 - [Chrome Web Store preparation](development/chromewebstore.md)
 - [Toolbar icon and marks](development/icons.md) records the maintained artwork source and the 24px decision.
+- [Planning and placement work in large windows](development/planning-work-bench.md): a measurement of December 2026
 - [Contributing and validation](../.github/CONTRIBUTING.md)
 - [Security reporting](../.github/SECURITY.md)
 

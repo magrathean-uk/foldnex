@@ -40,7 +40,7 @@ const HELP = `Usage: node eval/run-engine.mjs --engine <engine> [options]
   --windows <list>     comma separated fixture windows (default: all twelve)
   --repeats <n>        default 2
   --priority on|off|both   OpenAI service tier, as the product sets it (default on; both interleaves the two)
-  --base-url <url>     override the engine's base URL (a remote Ollama, for example)
+  --base-url <url>     override the engine's base URL (Ollama on another port of this computer)
   --price-in <usd>     USD per million input tokens; with --price-out, cost is reported in USD (never assumed)
   --price-out <usd>    USD per million output tokens (reasoning tokens counted as output)
   --max-cost <usd>     with prices: stop before a window whose estimated cost could take the run past this total.

@@ -11,17 +11,23 @@ The runtime is plain JavaScript modules, HTML and CSS. There is no dependency to
 | `manifest.json` | Permissions, provider hosts, shortcuts and the version |
 | `background.js` | Service worker: messages, shortcuts, badge, one cleanup at a time |
 | `popup.*`, `options/` | The popup and the Settings page; `tokens.css` holds the styles they share |
-| `src/grouper.js` | A cleanup from start to end: duplicates, plan, changes to the tab strip, late plans |
-| `src/planner.js`, `src/label-vocabulary.js` | Validation of a plan, group names and colours |
+| `src/grouper.js` | A cleanup from start to end: opens the window, chooses the groups, places, stores and records them; Ungroup |
+| `src/duplicates.js` | Which copies close, and closing them |
+| `src/strip.js` | Reads and changes tab groups |
+| `src/late-plan.js`, `src/click-budget.js` | Late requests, offers and Apply; the click's deadline |
+| `src/locked-groups.js`, `src/run-scope.js` | Rule and Socials groups and their owners; engine, strategy and cache scope from the settings |
+| `src/window-memory.js`, `src/run-record.js` | Names, plan and strip remembered between cleanups; the record of the last run |
+| `src/planner.js`, `src/group-policy.js`, `src/label-vocabulary.js` | Validation of a plan and group names; colours, the limit of ten and the quality check |
 | `src/local-engine.js`, `src/embedder.js`, `src/site-clusterer.js` | Grouping on the device |
 | `src/ai-engine.js` | Provider list, model lists and the one plan request |
 | `src/cache-engine.js` | URL rules, stored results, remembered names, plans and offers |
 | `src/background-classifier.js`, `src/group-state.js` | Auto-group for new tabs, and telling Foldnex's own group changes from the person's |
 | `src/settings.js`, `src/operation-state.js` | Settings and key storage, and the state of the running operation |
+| `src/result-text.js`, `src/toolbar.js` | The text of a result in the popup, and the badges |
 | `test/` | Node tests with a mocked `chrome` object |
-| `eval/` | Quality measurements on synthetic windows. It is not shipped |
+| `eval/` | Quality measurements on synthetic windows. It is not shipped; `eval/README.md` lists what the tests need |
 | `models/` | The packaged word table for the local engine |
-| `store-assets/`, `scripts/` | Store artwork and the packaging and artwork scripts |
+| `store-assets/`, `scripts/` | Store artwork, and the scripts for packaging, artwork and the browser check |
 
 `docs/architecture/product.md` is the contract for behaviour: read the section you are about to change, and change the text with the code. `docs/architecture/design.md` is the authority for how the pages look. `docs/reference.md` maps the source in more detail.
 
@@ -34,19 +40,20 @@ node --test test/duplicate-safety.test.js   # one file: choose the one closest t
 node --test                                 # every test
 npm run check                               # syntax of every script that ships
 git diff --check --merge-base origin/main   # whitespace and conflict markers, committed work included
+node scripts/browser-check.mjs              # the real popup, in Chrome for Testing (--chrome <path>)
 ```
 
 To run the extension, open `chrome://extensions`, turn on Developer mode, choose **Load unpacked** and select the repository root. Reload it there after an edit. Use a disposable profile with sample tabs, because a cleanup closes tabs and nothing reopens them.
 
-The tests replace `chrome` with a mock, so a pass says nothing about what Chrome does or shows. For a change to a page, a shortcut or tab handling, also look at it in Chrome, or say that nobody has. Two faults in 2026.12.1 passed every test: `setTimeout` called as a method of another object, which Chrome refuses, and a popup width in `vw`, which collapses the popup. Look at the popup from the toolbar icon, not in a tab, because only the real one shows its true width.
+The tests replace `chrome` with a mock, so a pass says nothing about what Chrome does or shows. For a change to a page, a shortcut or tab handling, run the browser check, which covers a cleanup, a second one, Ungroup and the width of the pages, and look at the rest in Chrome, or say that nobody has. Two faults in 2026.12.1 passed every test: `setTimeout` called as a method of another object, which Chrome refuses, and a popup width in `vw`, which collapses the popup. Look at the popup from the toolbar icon, not in a tab, because only the real one shows its true width.
 
 ## What must stay true
 
 **Closing a tab destroys work.** A page can hold a half-written form that no address shows.
 
-- Close a tab only after proving, immediately before the close, that a different tab in the same window has the same identity, which `getDuplicateTabKey` in `src/grouper.js` defines: the whole address and the title. Check again for each tab, because the window can change between two closes.
-- Never close a pinned, audible or active tab. When the proof is ambiguous, keep both tabs: an extra tab is a nuisance and a lost one is not recoverable.
-- The popup's count and the cleanup both choose with `findDuplicateTabs` in `src/grouper.js`. Keep it that way, or the popup promises something else than the cleanup does.
+- Close a tab only after proving, immediately before the close, that a different tab in the same window has the same identity, which `findDuplicateTabs` in `src/duplicates.js` defines: the whole address and the title. Check again for each tab, because the window can change between two closes.
+- Never close a pinned, audible or active tab, or one in a split view. When the proof is ambiguous, keep both tabs: an extra tab is a nuisance and a lost one is not recoverable.
+- The popup's count and the cleanup both choose with that function. Keep it that way, or the popup promises something else than the cleanup does.
 - A change to duplicate handling needs tests for a second window, for a private window and for a tab that changes or disappears halfway.
 
 **Local means local.** People choose the offline engine because nothing leaves the browser.
@@ -88,6 +95,6 @@ Submitted, approved and published are three different states. Say which one was 
 ## Done means
 
 - The behaviour asked for works, and a test fails without the change where a test can show it.
-- The closest test file passes, then `node --test`, `npm run check` and `git diff --check --merge-base origin/main`.
+- The closest test file passes, then `node --test`, `npm run check` and `git diff --check --merge-base origin/main`. After a change to a page, the worker or tab handling, `node scripts/browser-check.mjs` passes too.
 - The documents that state the changed fact are updated.
 - The hand-over says which checks ran, and what was not checked in Chrome or against a live provider.

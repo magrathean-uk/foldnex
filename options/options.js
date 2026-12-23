@@ -643,7 +643,7 @@ function renderFigures() {
     return;
   }
   const strategy = Array.from(groupingStrategyInputs).find(input => input.checked)?.value;
-  setFigure('figStrategy', strategy === 'site' ? 'By site' : 'By task');
+  setFigure('figStrategy', strategy === 'site' ? 'By site category' : 'By task');
   const toolbar = describeToolbar({ enabled: prefOneClickMode.checked, setupAnswered });
   const autoGroup = describeAutoGroup({ enabled: prefAutoGroup.checked, strategy });
   setFigure('figToolbar', toolbar.word);

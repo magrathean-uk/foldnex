@@ -14,8 +14,8 @@
 </p>
 
 - A **Manifest V3** extension in plain JavaScript, for Chrome 120 or later. There is no build step and no runtime dependency.
-- Works on one Chrome window at a time. It closes only exact duplicate tabs and leaves pinned and audible tabs alone.
-- Grouping is local by default: Offline smart mode runs on your device and sends nothing. Cloud providers and Ollama are optional, with your own key.
+- Works on one Chrome window at a time. It closes only exact duplicate tabs, with the same whole address and the same title, and leaves pinned and audible tabs alone.
+- Grouping is local by default: Offline smart mode runs on your device and sends nothing. Cloud providers and an Ollama server on your computer are optional; Chrome asks before Foldnex may contact one.
 - Without content scripts, it never reads page bodies, cookies, keystrokes or form entries. With a cloud engine or Ollama, a cleanup you run sends at most one request for the current window (Anthropic only: a second, identical request without the thinking or effort setting after an HTTP 400 that rejects it): tab titles and a host and path hint. Private windows send nothing.
 
 ## Documentation
@@ -42,6 +42,7 @@ Open the popup and choose **Clean up and group**, or press `Alt+G` (Windows, Lin
 - **By task** groups tabs by purpose with a local engine on your device or, if you choose, with at most one request per cleanup to a cloud model or Ollama (Anthropic: a second, identical request without the thinking or effort setting if Anthropic rejects it with HTTP 400).
 - **By site category** groups by address only, with a deterministic local taxonomy and no model request.
 - Explicit URL rules and Socials take precedence and are never sent to a model.
+- Says before the click how many tabs will close, lists them, and says where tab data may go.
 - Remembers your group renames and reuses the result for an unchanged window.
 - Optionally files new tabs into matching groups, entirely on the device.
 - Engines: Offline smart mode, OpenAI, Anthropic, Ollama, and Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras as legacy choices.

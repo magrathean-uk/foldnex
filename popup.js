@@ -488,7 +488,7 @@ function summariseWindow(tabs) {
     // One entry a page: every closing copy in a set has the same address and title.
     pages: sets.filter(set => set.closing.length > 0)
       .map(({ closing: [tab, ...more] }) => ({ title: tab.title || 'Untitled page', site: siteOf(tab.url), copies: more.length + 1 })),
-    // Extra pinned, playing or active copies stay open.
+    // Extra pinned, playing, active or split-view copies stay open.
     kept: sets.reduce((sum, set) => sum + set.kept.length, 0),
     loading,
     groupableAfter: after.length,
@@ -536,7 +536,7 @@ function windowLine(facts) {
     doing = 'Open a few web pages, or go to a window that has some.';
   }
   const protectedNote = kept > 0
-    ? ` ${plural(kept, 'extra protected copy stays', 'extra protected copies stay')} open (pinned, playing or active).`
+    ? ` ${plural(kept, 'extra protected copy stays', 'extra protected copies stay')} open (pinned, playing, active or in a split view).`
     : '';
   const loadingNote = loading > 0
     ? ` ${plural(loading, 'tab is', 'tabs are')} still loading and may turn out to be ${loading === 1 ? 'a duplicate' : 'duplicates'}.`
@@ -1526,7 +1526,6 @@ chrome.permissions?.onRemoved?.addListener(() => refreshEngineStatus());
 toggleOneClickMode.addEventListener('change', async (e) => {
   const enabled = e.target.checked;
   await chrome.storage.sync.set({ oneClickIconMode: enabled });
-  chrome.runtime.sendMessage({ type: 'SYNC_POPUP_MODE' });
 });
 
 // Event: the engine row opens the strategy and engine choice in place.

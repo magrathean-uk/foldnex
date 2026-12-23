@@ -1174,7 +1174,7 @@ test('estimates cover protected copies, duplicate-only cleanup, too few tabs and
   ];
   const text = await line(protectedWindow);
   assert.match(text, /^Closes 1 duplicate and sorts the other 6 tabs into groups\./);
-  assert.match(text, /1 extra protected copy stays open \(pinned, playing or active\)/);
+  assert.match(text, /1 extra protected copy stays open \(pinned, playing, active or in a split view\)/);
   // Duplicate-only: closing leaves one groupable tab.
   assert.match(await line([syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a')]),
     /^Closes 1 duplicate\. That leaves too few tabs to group\.$/);

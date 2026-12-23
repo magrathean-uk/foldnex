@@ -640,7 +640,7 @@ export class LearningCache {
     if (!input || typeof input !== 'object') return { error: 'Each rule must be an object.' };
     if (typeof input.pattern !== 'string' || typeof input.category !== 'string'
       || !input.pattern.trim() || !input.category.trim()) {
-      return { error: 'Please enter both a URL pattern and a category name.' };
+      return { error: 'Please enter both a URL pattern and a group name.' };
     }
     const pattern = patternKey(input.pattern.trim())
       .replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\*{2,}/g, '*')

@@ -1,6 +1,6 @@
 # Planning and placement work in large windows (issue #18)
 
-Measured with `node --expose-gc eval/planning-bench.mjs --runs 5` (not shipped). Synthetic tabs only; Chrome is the test mock, so the strip calls cost almost nothing and "apply" is mostly Foldnex's own work plus the mock's linear lookups. Node on a shared development machine: times are medians of five runs and moved by up to 2x between runs, so read the **typed MiB** columns (bytes of typed arrays created, deterministic) as the firm result and the times as indicative.
+Measured in December 2026 with `node --expose-gc eval/planning-bench.mjs --runs 5` (not shipped). The figures were not renewed since. A cloud click that is answered in time no longer reads the word table at all, and `placeGroups` now stands in `src/strip.js`. Synthetic tabs only; Chrome is the test mock, so the strip calls cost almost nothing and "apply" is mostly Foldnex's own work plus the mock's linear lookups. Node on a shared development machine: times are medians of five runs and moved by up to 2x between runs, so read the **typed MiB** columns (bytes of typed arrays created, deterministic) as the firm result and the times as indicative.
 
 Columns: `snapshot` = tabs.query plus getGroupableTabs; `planning` = groupByPlan with a valid provider answer (the successful path); `fallback` = groupByPlan with a failed provider; `offline` = clusterTabs on title words; `click` = executeTabGrouping end to end; `apply` = click − planning − snapshot. Cold = table cache reset and read through a stub fetch; warm = already loaded.
 
@@ -17,7 +17,7 @@ On a valid plan, groupByPlan still built the whole local result (clustering over
 
 Caching the group ordering keys in placeGroups: groups are capped at ten, so the comparator's repeated minimum costs nothing measurable. Not kept. Strip calls stay sequential.
 
-## Before (HEAD)
+## Before
 
 | tabs | table | table ms | snapshot ms | planning ms | planning typed MiB | fallback ms | fallback MiB | offline ms | offline MiB | click ms | click MiB | apply ms |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

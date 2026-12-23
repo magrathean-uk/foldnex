@@ -301,7 +301,7 @@ chrome.action.onClicked.addListener(async (tab) => {
 });
 
 /**
- * Handle Keyboard Shortcut (e.g. Alt+G / Cmd+Shift+G)
+ * Handle Keyboard Shortcut (e.g. Alt+G, or Control+Shift+G on a Mac)
  */
 chrome.commands.onCommand.addListener(async (command, tab) => {
   if (!tab) return;
