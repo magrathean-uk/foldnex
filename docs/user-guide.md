@@ -70,6 +70,8 @@ API credentials are stored locally in trusted extension storage until you replac
 
 ![Grouping engine choices](../store-assets/screenshots/02-grouping-engines.png)
 
+![The form of a cloud engine before a key is entered](../store-assets/screenshots/03-provider-settings.png)
+
 ## Ollama on this device
 
 Foldnex reaches Ollama at `http://localhost:11434/v1`. If yours listens on another port, enter its address in Settings, or go back with **Use the default address**. The server must run on this computer: an address on another computer is not used, and the cleanup then runs in Offline smart mode. A saved token is sent only to the server it was saved for: at another address or port, type it again.
@@ -79,8 +81,6 @@ Ollama accepts requests from an extension only when it is started with `OLLAMA_O
 The Ollama server on this computer can itself run cloud models. To keep tab data on this computer, use local models only or turn off Ollama's cloud features.
 
 **Model memory → Unload the Ollama model** tells your Ollama server how long to keep its model loaded after a request: right after use, 2, 5 (default), 15 or 60 minutes, or keep loaded. Foldnex sends it with each cleanup as Ollama's `keep_alive`; whether it is honoured depends on your Ollama server.
-
-![Ollama configuration](../store-assets/screenshots/03-provider-settings.png)
 
 ## Auto-group new tabs
 
@@ -141,7 +141,7 @@ If the key or Chrome's access is what stopped the engine, a click on the icon or
 
 ![Behaviour controls](../store-assets/screenshots/05-behaviour.png)
 
-The screenshots are automated captures of version 2.5.0 in the light theme, so some controls look different now. The cleanup in them is real; the Ollama model list comes from a local stand-in and the rules are examples. Foldnex follows Chrome's light or dark appearance. Provenance is recorded in [the store asset manifest](../store-assets/manifest.json).
+The screenshots are automated captures of version 2026.12.2 in the light theme, with made-up tabs. The groups in the popup come from Offline smart mode alone; the rules on the Rules page are examples. Foldnex follows Chrome's light or dark appearance. Provenance is recorded in [the store asset manifest](../store-assets/manifest.json).
 
 ## Incognito
 

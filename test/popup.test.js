@@ -2016,7 +2016,7 @@ test('popup CSS keeps the first view compact, wraps long text and scrolls long r
   assert.match(POPUP_CSS, /\.tab-count-number \{[^}]*font-size: 34px/);
   assert.match(POPUP_CSS, /body \{ width: var\(--popup-width\);/, 'Chrome sizes the popup from this width');
   assert.doesNotMatch(POPUP_CSS, /body \{[^}]*\dvw/, 'a viewport unit follows the popup and collapses it');
-  assert.match(POPUP_CSS, /\.register-list \{[^}]*max-height: 176px[^}]*overflow-y: auto/);
+  assert.match(POPUP_CSS, /\.register-list \{[^}]*max-height: 178px[^}]*overflow-y: auto/);
   assert.match(POPUP_CSS, /\.register-name \{[^}]*overflow-wrap: anywhere/);
   assert.match(POPUP_CSS, /\.register-count \{[^}]*tabular-nums[^}]*nowrap/);
   assert.match(POPUP_CSS, /\.engine-row \.row-k span \{[^}]*line-clamp: 2/);

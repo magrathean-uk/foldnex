@@ -4,7 +4,7 @@
 
 ## Platform
 
-Version 2026.12.1 (the `manifest.json` version, shown in full in the popup and Settings footers) is a Chrome extension using Manifest V3, with no transpilation step and no runtime package dependencies. `manifest.json` declares Chrome 120 as the minimum browser version. The module service worker is `background.js`, the popup is `popup.html`, and Settings opens `options/options.html` in a tab. The package includes a 4.1 MB word-embedding table (`models/potion-base-4M.int8.bin`, MIT, see `docs/legal/third-party-notices.md`); the store archive is about 3.9 MB.
+Version 2026.12.2 (the `manifest.json` version, shown in full in the popup and Settings footers) is a Chrome extension using Manifest V3, with no transpilation step and no runtime package dependencies. `manifest.json` declares Chrome 120 as the minimum browser version. The module service worker is `background.js`, the popup is `popup.html`, and Settings opens `options/options.html` in a tab. The package includes a 4.1 MB word-embedding table (`models/potion-base-4M.int8.bin`, MIT, see `docs/legal/third-party-notices.md`); the store archive is about 3.9 MB.
 
 The extension requests `tabs`, `tabGroups` and `storage`. Every provider host, the eight over HTTPS and `http://localhost:11434/*`, is an optional host permission: none is granted at install, and Chrome asks at the click that needs one. People who had an earlier version keep the access they had. There are no content scripts and no browser-history permission. The `tabs` permission exposes tab metadata, and host access permits provider requests; neither means page bodies are inspected.
 

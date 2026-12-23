@@ -2,7 +2,7 @@
 
 For setup and everyday use, start with the [user guide](../docs/user-guide.md) and [README](../README.md). Report reproducible bugs and feature requests through [GitHub issues](https://github.com/magrathean-uk/foldnex/issues). The product contact is [contact+foldnex@magrathean.uk](mailto:contact+foldnex@magrathean.uk).
 
-The guidance below describes source version 2026.12.1. Check the installed version at `chrome://extensions`.
+The guidance below describes source version 2026.12.2. Check the installed version at `chrome://extensions`.
 
 ## Include enough detail to reproduce
 
