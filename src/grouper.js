@@ -885,7 +885,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
       const color = from[1] !== to[1] && shown.color === from[1] ? to[1] : shown.color;
       if (title !== shown.title || color !== shown.color) {
         try {
-          await markProgrammaticGroupUpdate(liveId, title, { incognito, color });
+          await markProgrammaticGroupUpdate(liveId, title, { incognito, color, shownTitle: shown.title });
           await edit(() => chrome.tabGroups.update(liveId, { title, color }));
         } catch (error) {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);
@@ -2228,12 +2228,14 @@ async function placeGroups(finalGroups, windowId, {
 
     let kept = keptGroups.get(grp) || null;
     const title = async groupId => {
-      // Chrome sends no event for an update that changes nothing, and the
-      // expected-update record would then hide the user's next change.
+      // Chrome sends no event for an update that changes nothing, so its
+      // record would never be spent.
       if (kept && kept.title === grp.name && kept.color === assignedColor) return;
       // Register in shared session state before the title event reaches the
       // background worker's rename listener.
-      await markProgrammaticGroupUpdate(groupId, grp.name, { incognito: incognito, color: assignedColor });
+      await markProgrammaticGroupUpdate(groupId, grp.name, {
+        incognito: incognito, color: assignedColor, shownTitle: kept ? kept.title || '' : ''
+      });
       await edit(() => chrome.tabGroups.update(groupId, {
         title: grp.name,
         color: assignedColor,
@@ -2261,9 +2263,17 @@ async function placeGroups(finalGroups, windowId, {
         if (kept && !ids.some(id => liveTabMap.get(id).groupId === kept.id)) kept = null;
       }
       if (!kept) return chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
+      // The person may have moved the group to another window since it was read.
+      const isHere = async () => (await chrome.tabGroups.query({ windowId })).some(group => group.id === kept.id);
+      if (!await isHere()) throw new Error('The group is no longer in this window');
       const joining = ids.filter(id => liveTabMap.get(id).groupId !== kept.id);
-      if (joining.length > 0) await chrome.tabs.group({ groupId: kept.id, tabIds: joining });
-      return kept.id;
+      if (joining.length === 0) return kept.id;
+      await chrome.tabs.group({ groupId: kept.id, tabIds: joining });
+      if (await isHere()) return kept.id;
+      // It left at that very moment and took these tabs along: they come back.
+      kept = null;
+      ids = joining;
+      return chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
     };
     try {
       groupId = await edit(place);

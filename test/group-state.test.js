@@ -76,11 +76,12 @@ test('ordinary windows retain shared session coordination and adjacent update re
   assert.ok(calls.set.every(call => call.area === 'session'));
 });
 
-test('private expected titles are consumed once on mismatch or expiry', async () => {
+test('a private expected title waits out other titles, is consumed once and expires', async () => {
   const { calls } = installStorage();
   const state = await freshState();
   await state.markProgrammaticGroupUpdate(73, 'Original private name', { incognito: true });
   assert.equal(await state.consumeProgrammaticGroupUpdate({ id: 73, title: 'Different private name' }), false);
+  assert.equal(await state.consumeProgrammaticGroupUpdate({ id: 73, title: 'Original private name' }), true);
   assert.equal(await state.consumeProgrammaticGroupUpdate({ id: 73, title: 'Original private name' }), false);
   await state.markProgrammaticGroupUpdate(73, 'Expired private name');
   const originalNow = Date.now;

@@ -87,7 +87,10 @@ test('everyday words of other languages neither join unrelated tabs nor name a g
     assert.deepEqual(result.unassigned, [1, 2], language);
   }
   // A word that is also the only sign of a subject still counts.
-  for (const titles of [['DOS games', 'DOS commands'], ['Next.js routing', 'Next.js caching']]) {
+  for (const titles of [
+    ['DOS games', 'DOS commands'], ['Next.js routing', 'Next.js caching'],
+    ['APA citation generator', 'APA reference list'], ['HAR file viewer', 'HAR export from browser'], ['Agar plates recipe', 'Pouring agar in dishes']
+  ]) {
     const [group] = clusterTabs(titles.map((title, index) => tab(index + 1, title))).groups;
     assert.deepEqual(group?.tabIds, [1, 2], titles[0]);
   }

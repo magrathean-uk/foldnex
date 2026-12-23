@@ -701,7 +701,7 @@ test('a repeat cleanup keeps the live groups, leaves a collapsed one collapsed a
 test('one live group is kept for one planned group only, and it takes the planned name', async () => {
   const W = 321;
   const tabs = makeTopicTabs(W, 32100, { food: 3, travel: 2 }).map(tab => ({ ...tab, groupId: 90 }));
-  const { calls, groups } = installBrowser(tabs, {
+  const { calls, groups, session } = installBrowser(tabs, {
     liveGroups: true, chromeGroups: [{ id: 90, windowId: W, title: 'Everything', color: 'grey', collapsed: true }]
   });
   const result = await executeTabGrouping(W, { provider: 'offline', groupingStrategy: 'task' });
@@ -713,6 +713,7 @@ test('one live group is kept for one planned group only, and it takes the planne
   assert.deepEqual([...calls.group[0].tabIds].sort(), [32103, 32104]);
   assert.equal('groupId' in calls.group[0], false, 'the other part gets a group of its own');
   assert.equal(groups.find(group => group.id === tabs[3].groupId).title, nameOf(32103));
+  assert.equal(session.foldnex_group_title_baseline_90, 'Everything', 'the shown title counts until Chrome reports the new one');
 });
 
 /* ------------------------------------------------------------------------ */
@@ -804,16 +805,52 @@ test('a colour picked after naming a group is learned and survives the next clea
   assert.deepEqual(await learned(), [['Weeknight Dinners', 'green']]);
 
   // Both listeners can run at once: a pick during Foldnex's own update is still the user's.
-  await markProgrammaticGroupUpdate(71, named.title, { color: 'green' });
-  await Promise.all([listeners.groupUpdated({ ...named, color: 'yellow' }), listeners.groupUpdated({ ...named, color: 'green' })]);
+  await markProgrammaticGroupUpdate(71, named.title, { color: 'blue', shownTitle: named.title });
+  await Promise.all([listeners.groupUpdated({ ...named, color: 'yellow' }), listeners.groupUpdated({ ...named, color: 'blue' })]);
   assert.deepEqual(await learned(), [['Weeknight Dinners', 'yellow']]);
 
-  // A new browser session knows no colour yet: the remembered one tells a pick from a collapse.
+  // A new browser session may not know the colour yet: a collapse then teaches nothing, a later pick does.
   delete session.foldnex_group_color_baseline_71;
-  await listeners.groupUpdated({ ...named, color: 'pink' });
-  assert.deepEqual(await learned(), [['Weeknight Dinners', 'pink']]);
+  await listeners.groupUpdated({ ...named, color: 'pink', collapsed: true });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'yellow']]);
+  await listeners.groupUpdated({ ...named, color: 'cyan' });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'cyan']]);
   listeners.groupRemoved({ id: 71 });
   assert.ok(await waitFor(() => !Object.keys(session).some(key => key.endsWith('_71'))), 'a closed group leaves no state');
+});
+
+test('an event from just before Foldnex\'s own title change, or after a refused one, is not a rename', async () => {
+  const W = 323;
+  const tabs = makeTopicTabs(W, 32300, { food: 3 }).map(tab => ({ ...tab, groupId: 72 }));
+  const group = { id: 72, windowId: W, title: 'Old automatic name', color: 'orange', collapsed: true };
+  const { session } = installBrowser(tabs, { chromeGroups: [group] });
+  const listeners = installWorkerEvents();
+  await import('../background.js?event-before-own-update');
+  assert.ok(await waitFor(() => session.foldnex_group_color_baseline_72 === 'orange'));
+  const learned = async () => (await PlanMemory.read()).names.map(record => [record.n, record.c]);
+  const mark = () => markProgrammaticGroupUpdate(72, 'Recipes', { color: 'blue', shownTitle: group.title });
+
+  // The active tab joins, so Chrome opens the group before the new title is set.
+  await mark();
+  await Promise.all([
+    listeners.groupUpdated({ ...group, collapsed: false }),
+    listeners.groupUpdated({ ...group, collapsed: false, title: 'Recipes', color: 'blue' })
+  ]);
+  await listeners.groupUpdated({ ...group, title: 'Recipes', color: 'blue' });
+  assert.deepEqual(await learned(), []);
+  assert.equal(session.foldnex_expected_group_update_72, undefined);
+  // The old name typed again is the person's choice.
+  await listeners.groupUpdated({ ...group, collapsed: false });
+  assert.deepEqual(await learned(), [['Old automatic name', 'orange']]);
+
+  // Chrome refused the title: the group still shows the old one, also when the record has expired.
+  const before = await learned();
+  await mark();
+  await listeners.groupUpdated(group);
+  session.foldnex_expected_group_update_72.expiresAt = 0;
+  await listeners.groupUpdated({ ...group, collapsed: false });
+  assert.deepEqual(await learned(), before);
+  assert.equal(session.foldnex_group_title_baseline_72, group.title);
 });
 
 test('the first worker run of a browser session treats early tab events as restored tabs', async () => {

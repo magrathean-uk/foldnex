@@ -9,6 +9,7 @@
 
 const EXPECTED_UPDATE_PREFIX = 'foldnex_expected_group_update_';
 const GROUP_BASELINE_PREFIX = 'foldnex_group_title_baseline_';
+const GROUP_COLOR_PREFIX = 'foldnex_group_color_baseline_';
 const EXPECTED_UPDATE_TTL_MS = 60_000;
 const privateGroupIds = new Set();
 const privateBaselines = new Map();
@@ -22,47 +23,73 @@ function baselineKey(groupId) {
   return `${GROUP_BASELINE_PREFIX}${groupId}`;
 }
 
+function colorKey(groupId) {
+  return `${GROUP_COLOR_PREFIX}${groupId}`;
+}
+
 async function usePrivateState(groupId, options) {
   if (options?.incognito !== true && !privateGroupIds.has(groupId)) return false;
   if (!privateGroupIds.has(groupId)) {
     privateGroupIds.add(groupId);
     // Remove bookkeeping an older version may have stored for this private
     // group. No private title or record is sent to any storage area.
-    await chrome.storage?.session?.remove([expectedKey(groupId), baselineKey(groupId)]);
+    await chrome.storage?.session?.remove([expectedKey(groupId), baselineKey(groupId), colorKey(groupId)]);
   }
   return true;
 }
 
-/** An event is Foldnex's own when it shows the title, and the colour if one was given, that Foldnex set. */
+const hasExpired = expected => !(Number(expected?.expiresAt) > Date.now());
+
+/** An event shows Foldnex's own update when title, and colour if one was given, are the ones it set. */
 function isExpected(expected, group) {
-  return Boolean(expected && Number(expected.expiresAt) > Date.now() && expected.title === group.title
+  return Boolean(expected && !hasExpired(expected) && expected.title === group.title
     && (expected.color === undefined || expected.color === group.color));
 }
 
+/**
+ * Record an update Foldnex is about to make. `shownTitle` is what the strip
+ * shows until then, and stays the baseline until Chrome reports the update:
+ * Chrome can refuse it, and an event sent just before it (a collapsed group
+ * opens when the active tab joins) still shows the old title.
+ */
 export async function markProgrammaticGroupUpdate(groupId, title, options) {
-  const expected = { title, ...(options?.color ? { color: options.color } : {}), expiresAt: Date.now() + EXPECTED_UPDATE_TTL_MS };
+  const { color, shownTitle = title } = options || {};
+  const expected = { title, ...(color ? { color } : {}), expiresAt: Date.now() + EXPECTED_UPDATE_TTL_MS };
   if (await usePrivateState(groupId, options)) {
     privateExpectedUpdates.set(groupId, expected);
-    privateBaselines.set(groupId, title);
+    privateBaselines.set(groupId, shownTitle);
     return;
   }
-  await chrome.storage.session.set({
-    [expectedKey(groupId)]: expected,
-    [baselineKey(groupId)]: title
-  });
+  await chrome.storage.session.set({ [expectedKey(groupId)]: expected, [baselineKey(groupId)]: shownTitle });
 }
 
+/**
+ * Whether an event shows the recorded update. If it does, the title and colour
+ * become the baseline and the record is spent; any other event leaves it for
+ * the update still to come, until it expires.
+ */
 export async function consumeProgrammaticGroupUpdate(group, options) {
   if (await usePrivateState(group.id, { incognito: options?.incognito || group.incognito })) {
     const expected = privateExpectedUpdates.get(group.id);
+    if (!isExpected(expected, group)) {
+      if (hasExpired(expected)) privateExpectedUpdates.delete(group.id);
+      return false;
+    }
+    privateBaselines.set(group.id, group.title);
     privateExpectedUpdates.delete(group.id);
-    return isExpected(expected, group);
+    return true;
   }
   const key = expectedKey(group.id);
-  const data = await chrome.storage.session.get(key);
-  const expected = data[key];
-  if (expected) await chrome.storage.session.remove(key);
-  return isExpected(expected, group);
+  const expected = (await chrome.storage.session.get(key))[key];
+  if (!isExpected(expected, group)) {
+    if (expected && hasExpired(expected)) await chrome.storage.session.remove(key);
+    return false;
+  }
+  await chrome.storage.session.set({
+    [baselineKey(group.id)]: group.title, ...(group.color ? { [colorKey(group.id)]: group.color } : {})
+  });
+  await chrome.storage.session.remove(key);
+  return true;
 }
 
 export async function getGroupTitleBaseline(groupId, options) {
@@ -78,6 +105,19 @@ export async function setGroupTitleBaseline(groupId, title, options) {
     return;
   }
   await chrome.storage.session.set({ [baselineKey(groupId)]: title });
+}
+
+/**
+ * Record the colour of a group in an ordinary window. Returns whether it differs
+ * from the last one known; an unknown colour (after a browser restart) is only
+ * recorded, because the event that brings it may be a collapse.
+ */
+export async function noteGroupColor(groupId, color) {
+  const key = colorKey(groupId);
+  const known = (await chrome.storage.session.get(key))[key];
+  if (known === color) return false;
+  await chrome.storage.session.set({ [key]: color });
+  return known !== undefined;
 }
 
 async function groupIsPrivate(group, windowLookups) {
@@ -107,6 +147,7 @@ async function groupIsPrivate(group, windowLookups) {
 
 export async function seedGroupTitleBaselines(groups) {
   const baselines = new Map();
+  const colors = new Map();
   const windowLookups = new Map();
   for (const group of Array.isArray(groups) ? groups : []) {
     if (!group || !Number.isInteger(group.id) || group.id < 0) continue;
@@ -115,19 +156,26 @@ export async function seedGroupTitleBaselines(groups) {
       if (group.title) privateBaselines.set(group.id, group.title);
     } else if (group.title) {
       baselines.set(group.id, group.title);
+      if (group.color) colors.set(group.id, group.color);
     }
   }
   const shared = Object.fromEntries([...baselines]
     .filter(([groupId]) => !privateGroupIds.has(groupId))
     .map(([groupId, title]) => [baselineKey(groupId), title]));
   if (Object.keys(shared).length > 0) await chrome.storage.session.set(shared);
+  // Only colours not known yet: the event that woke the worker may be a new pick.
+  const keys = [...colors.keys()].filter(groupId => !privateGroupIds.has(groupId)).map(colorKey);
+  if (keys.length === 0) return;
+  const known = await chrome.storage.session.get(keys);
+  const missing = [...colors].filter(([groupId]) => keys.includes(colorKey(groupId)) && known[colorKey(groupId)] === undefined);
+  if (missing.length > 0) await chrome.storage.session.set(Object.fromEntries(missing.map(([groupId, color]) => [colorKey(groupId), color])));
 }
 
 export async function removeGroupState(groupId) {
   privateGroupIds.delete(groupId);
   privateBaselines.delete(groupId);
   privateExpectedUpdates.delete(groupId);
-  await chrome.storage.session.remove([expectedKey(groupId), baselineKey(groupId)]);
+  await chrome.storage.session.remove([expectedKey(groupId), baselineKey(groupId), colorKey(groupId)]);
 }
 
 export const GROUP_STATE_KEYS = Object.freeze({

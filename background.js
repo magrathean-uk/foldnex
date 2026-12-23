@@ -15,6 +15,7 @@ import { loadSettings, saveEngineChoice } from './src/settings.js';
 import {
   consumeProgrammaticGroupUpdate,
   getGroupTitleBaseline,
+  noteGroupColor,
   removeGroupState,
   seedGroupTitleBaselines,
   setGroupTitleBaseline
@@ -285,19 +286,6 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   }
 });
 
-// The last colour seen on each group, beside its title baseline. Regular
-// windows only: the listener below returns before this for a private group.
-const groupColorKey = groupId => `foldnex_group_color_baseline_${groupId}`;
-
-/** Record a group's colour; returns whether it differs from the last one known (true when none is). */
-async function noteGroupColor(group) {
-  const key = groupColorKey(group.id);
-  const known = (await chrome.storage.session.get(key))[key];
-  if (known === group.color) return false;
-  await chrome.storage.session.set({ [key]: group.color });
-  return true;
-}
-
 /** The remembered rename that gave these tabs this name (at least half of the smaller side shared), or null. */
 async function rememberedRename(tabs, title) {
   const name = normalizeUserGroupName(title);
@@ -317,7 +305,7 @@ async function rememberedRename(tabs, title) {
  * Differentiates Foldnex programmatic updates from human user corrections,
  * batches storage writes, and strictly respects Incognito privacy.
  */
-chrome.tabGroups.onUpdated.addListener(async (group) => {
+async function learnGroupChange(group) {
   if (!group.title) return;
   const epoch = await readResetEpoch();
   // TabGroup does not reliably identify private windows. Resolve the member
@@ -330,9 +318,8 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
   }
   if (group.incognito || tabsInGroup.length === 0 || tabsInGroup.some(tab => tab.incognito)) return;
 
-  const programmatic = await consumeProgrammaticGroupUpdate(group);
-  const recolored = await noteGroupColor(group);
-  if (programmatic) return;
+  if (await consumeProgrammaticGroupUpdate(group)) return;
+  const recolored = await noteGroupColor(group.id, group.color);
 
   const previousTitle = await getGroupTitleBaseline(group.id);
   if (previousTitle === undefined) {
@@ -362,15 +349,22 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
   } catch (err) {
     console.warn('[Foldnex] Error learning group update:', err);
   }
+}
+
+// One event at a time, in Chrome's order: the state before Foldnex's own
+// update must not be read after that update has been ticked off.
+let groupEvents = Promise.resolve();
+chrome.tabGroups.onUpdated.addListener(group => {
+  groupEvents = groupEvents.then(() => learnGroupChange(group)).catch(err => {
+    console.warn('[Foldnex] Could not read a group change:', err?.message);
+  });
+  return groupEvents;
 });
 
 // Clean up memory registry when a tab group is closed
 chrome.tabGroups.onRemoved.addListener((group) => {
-  removeGroupState(group.id).catch(err => {
+  groupEvents = groupEvents.then(() => removeGroupState(group.id)).catch(err => {
     console.warn('[Foldnex] Failed to clear removed group state:', err);
-  });
-  chrome.storage.session.remove(groupColorKey(group.id)).catch(err => {
-    console.warn('[Foldnex] Failed to clear a removed group colour:', err);
   });
 });
 

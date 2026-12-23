@@ -113,7 +113,9 @@ export const TITLE_LEXICON = new Map([
 // moved from the old offline clusterer; the rest adds the commonest ones of
 // other large languages. Words the tokeniser already drops for their length
 // are not listed, nor are ones that are a topic elsewhere (Dutch 'door' and
-// 'meer', Danish 'men', Portuguese 'nas' and 'dos', Polish 'pod', Turkish 'var').
+// 'meer', Danish 'men' and 'har', Portuguese 'nas' and 'dos', Polish 'pod',
+// Turkish 'var', Indonesian 'apa' and 'agar'). Dutch 'van' and 'met' are listed
+// all the same: they stand in too many Dutch titles to count as a topic.
 export const STOP_WORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'has', 'he',
   'in', 'is', 'it', 'its', 'of', 'on', 'or', 'that', 'the', 'to', 'was', 'were',
@@ -158,7 +160,7 @@ export const STOP_WORDS = new Set([
   'muito', 'mais', 'mas', 'sem', 'até', 'após', 'está', 'estão', 'ser', 'ter', 'tem',
   'num', 'numa', 'porque',
   // Swedish, Danish and Norwegian
-  'och', 'att', 'det', 'som', 'för', 'med', 'till', 'från', 'inte', 'eller', 'ett', 'har',
+  'och', 'att', 'det', 'som', 'för', 'med', 'till', 'från', 'inte', 'eller', 'ett',
   'din', 'ditt', 'dina', 'när', 'hur', 'vad', 'vid', 'efter', 'också', 'vår', 'våra',
   'detta', 'denna', 'utan', 'mellan', 'jag', 'alla', 'ikke', 'til', 'fra', 'jeg', 'hvad',
   'hva', 'hvor', 'hvordan', 'hvorfor', 'når', 'ved', 'også', 'etter', 'dette', 'denne',
@@ -174,7 +176,7 @@ export const STOP_WORDS = new Set([
   // Indonesian and Malay
   'yang', 'untuk', 'dengan', 'dari', 'ini', 'itu', 'adalah', 'pada', 'tidak', 'atau',
   'juga', 'akan', 'bisa', 'dapat', 'lebih', 'dalam', 'oleh', 'karena', 'secara', 'saat',
-  'agar', 'cara', 'apa', 'bagaimana', 'anda', 'kami', 'kita', 'sebagai', 'telah', 'sudah',
+  'cara', 'bagaimana', 'anda', 'kami', 'kita', 'sebagai', 'telah', 'sudah',
   'tentang', 'antara',
   // Vietnamese
   'của', 'các', 'cho', 'với', 'không', 'được', 'những', 'một', 'này', 'trong', 'khi',
