@@ -117,7 +117,6 @@ test('a later failure keeps the confirmed duplicate closures on the error', asyn
   tabs[1].url = tabs[2].url;
   tabs[1].title = tabs[2].title;
   installBrowser(tabs);
-  chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
   const query = chrome.tabs.query;
   let reads = 0;
   chrome.tabs.query = async q => { if (++reads > 2) throw new Error('Tabs unavailable'); return query(q); };
@@ -132,7 +131,6 @@ test('duplicate-only cleanup reports and records its closures, but not from a pr
     tabs[0].active = false;
     tabs[1].active = true;
     const { local } = installBrowser(tabs);
-    chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
     const result = await quiet(() => executeTabGrouping(706, OFFLINE));
     assert.equal(result.duplicateTabsClosed, 1);
     assert.equal(result.outcome, 'complete');
@@ -152,7 +150,6 @@ test('duplicate-only cleanup reports and records its closures, but not from a pr
 test('closing duplicates while a late plan is still out leaves a record', async () => {
   const tabs = makeTabs(715, 71500);
   const { local } = installBrowser(tabs);
-  chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
   let release;
   const provider = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
   try {
@@ -210,7 +207,7 @@ test('a result that cannot be stored does not turn a finished cleanup or Apply i
 
 test('a click after Chrome refused part of a model plan places the whole plan, with no request', async () => {
   const tabs = makeTabs(713, 71300, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   const group = chrome.tabs.group;
   try {
@@ -233,7 +230,7 @@ test('a click after Chrome refused part of a model plan places the whole plan, w
 
 test('a By site category cleanup ends the stored model plan', async () => {
   const tabs = makeTabs(714, 71400, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await quiet(() => executeTabGrouping(714, OPENAI));

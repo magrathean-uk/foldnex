@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import { eliminateDuplicateTabs } from '../src/grouper.js';
 
+import { queryTabs } from './popup-tabs.js';
+
 // The popup's estimate, its result line and how long that line stays, with a
 // minimal DOM: every id is an element, made when it is first asked for.
 
@@ -33,7 +35,8 @@ class FakeElement {
   querySelector() { return this.inner ||= new FakeElement(); }
   querySelectorAll() { return []; }
   focus() {}
-  click() { return Promise.all((this.listeners.click || []).map(listener => listener({ target: this, preventDefault() {} }))); }
+  /** As in Chrome, a disabled control gets no click. */
+  click() { return Promise.all((this.disabled ? [] : this.listeners.click || []).map(listener => listener({ target: this, preventDefault() {} }))); }
 }
 
 let instance = 0;
@@ -56,7 +59,7 @@ async function openPopup(windowTabs, cleanup = () => ({})) {
   globalThis.chrome = {
     storage: { sync: area(), local: area(), session: area(), onChanged: { addListener() {} } },
     tabs: {
-      async query(query = {}) { return windowTabs.filter(tab => !query.active || tab.active).map(tab => ({ ...tab })); }
+      async query(query) { return queryTabs(windowTabs, query); }
     },
     commands: { async getAll() { return []; } },
     runtime: {

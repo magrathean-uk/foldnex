@@ -26,7 +26,7 @@ const groupsOnStrip = tabs => new Set(tabs.map(tab => tab.groupId).filter(id => 
 test('when the cap binds, upkeep stays local and leaves an unmatched tab and a Socials tab ungrouped', async () => {
   const W = 801;
   const tabs = makeTabs(W, 80100, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider({ answer: tenFolders });
   try {
     assert.equal((await executeTabGrouping(W, OPENAI)).groups.length, 10);
@@ -55,7 +55,7 @@ test('when the cap binds, upkeep stays local and leaves an unmatched tab and a S
 test('a tab an earlier upkeep placed and the user dragged out is not placed again', async () => {
   const W = 802;
   const tabs = makeTabs(W, 80200, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -79,7 +79,7 @@ test('a tab an earlier upkeep placed and the user dragged out is not placed agai
 test('a new tab grouped by hand while upkeep reads the groups is left where the user put it', async () => {
   const W = 803;
   const tabs = makeTabs(W, 80300, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -102,7 +102,7 @@ test('a new tab grouped by hand while upkeep reads the groups is left where the 
 test('upkeep reapplies the stored groups only on an empty strip; one unrelated group keeps the old tabs loose', async () => {
   const W = 804;
   const tabs = makeTabs(W, 80400, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider({ answer: tenFolders });
   try {
     await executeTabGrouping(W, OPENAI);
@@ -123,7 +123,7 @@ test('upkeep reapplies the stored groups only on an empty strip; one unrelated g
 test('with free slots, new social tabs get a Socials group and new tabs of a rule get the rule\'s group', async () => {
   const W = 805;
   const tabs = makeTabs(W, 80500, { count: 30 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   try {
     await LearningCache.ensureSchema();
@@ -149,7 +149,7 @@ test('with free slots, new social tabs get a Socials group and new tabs of a rul
 test('a rule added, renamed, recoloured or deleted after a model plan moves only its own tabs', async () => {
   const W = 806;
   const tabs = makeTabs(W, 80600, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   const host = tab => new URL(tab.url).hostname.replace(/^www\./, '');
   // As Settings saves a rule: the rules change and the exact results are cleared.
@@ -194,7 +194,7 @@ test('a rule added, renamed, recoloured or deleted after a model plan moves only
 test('deleting a rule that took over a whole plan group makes that group again for its tabs', async () => {
   const W = 808;
   const tabs = makeTabs(W, 80800, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider({ answer: tenFolders });
   const rule = tab => ({ pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category: 'Acme', color: 'red', source: 'manual_rule', confidence: 1, userOverride: true });
   const title = tab => browser.groups.get(tab.groupId)?.title;
@@ -236,7 +236,7 @@ test('deleting a rule that took over a whole plan group makes that group again f
 test('a rule that takes most of a plan group gets its own group, and one with no free slot waits for one', async () => {
   const W = 807;
   const tabs = makeTabs(W, 80700, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider({ answer: tenFolders });
   const rule = tab => ({ pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category: 'Acme', color: 'red', source: 'manual_rule', confidence: 1, userOverride: true });
   try {

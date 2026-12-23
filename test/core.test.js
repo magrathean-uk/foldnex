@@ -43,17 +43,19 @@ import {
   setGroupTitleBaseline
 } from '../src/group-state.js';
 
+import { installBrowser } from './plan-harness.js';
+
 function installChromeStorageMock() {
   const local = {};
   const session = {};
   const makeArea = store => ({
     async get(keys) {
-      if (keys === undefined || keys === null) return { ...store };
+      if (keys === undefined || keys === null) return structuredClone(store);
       const list = Array.isArray(keys) ? keys : [keys];
-      return Object.fromEntries(list.filter(key => key in store).map(key => [key, store[key]]));
+      return structuredClone(Object.fromEntries(list.filter(key => key in store).map(key => [key, store[key]])));
     },
     async set(values) {
-      Object.assign(store, values);
+      Object.assign(store, structuredClone(values));
     },
     async remove(keys) {
       for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key];
@@ -117,61 +119,6 @@ function makeTopicTabs(windowId, startId, counts, extra = {}) {
   return tabs;
 }
 
-/**
- * A Chrome mock for one or more windows: storage (local, session, sync), tabs
- * filtered by windowId and groupId, and tab groups that remember membership.
- */
-function installBrowser(tabs, { sync = {}, chromeGroups = [] } = {}) {
-  const { local, session } = installChromeStorageMock();
-  const calls = { group: [], update: [] };
-  let nextGroupId = 3000;
-  chrome.storage.sync = {
-    async get(keys) {
-      if (keys === undefined || keys === null) return { ...sync };
-      const list = Array.isArray(keys) ? keys : [keys];
-      return Object.fromEntries(list.filter(key => key in sync).map(key => [key, sync[key]]));
-    },
-    async set(values) { Object.assign(sync, values); },
-    async remove(keys) {
-      for (const key of Array.isArray(keys) ? keys : [keys]) delete sync[key];
-    }
-  };
-  chrome.tabs = {
-    async query(query = {}) {
-      return tabs
-        .filter(tab => query.windowId === undefined || tab.windowId === query.windowId)
-        .filter(tab => query.groupId === undefined || tab.groupId === query.groupId)
-        .map(tab => ({ ...tab }));
-    },
-    async get(id) {
-      const tab = tabs.find(item => item.id === id);
-      if (!tab) throw new Error(`No tab with id: ${id}`);
-      return { ...tab };
-    },
-    async remove() {},
-    async group(details) {
-      calls.group.push(JSON.parse(JSON.stringify(details)));
-      const groupId = details.groupId ?? nextGroupId++;
-      for (const id of details.tabIds) {
-        const tab = tabs.find(item => item.id === id);
-        if (tab) tab.groupId = groupId;
-      }
-      return groupId;
-    },
-    async ungroup() {}
-  };
-  chrome.tabGroups = {
-    TAB_GROUP_ID_NONE: -1,
-    async query(query = {}) {
-      return chromeGroups.filter(group => query.windowId === undefined || group.windowId === query.windowId);
-    },
-    async update(id, details) {
-      calls.update.push({ id, ...details });
-    }
-  };
-  return { local, session, calls, sync };
-}
-
 const DEFAULT_FOLDER_NAMES = {
   food: 'Home Cooking', travel: 'Japan Trip', dev: 'React App', video: 'Video Production', design: 'Design References'
 };
@@ -202,10 +149,13 @@ function installCloudFetch({
   const original = globalThis.fetch;
   const requests = [];
   let completed = 0;
-  globalThis.fetch = async (url, options) => {
+  globalThis.fetch = async (url, options = {}) => {
+    // Counted before it is read, so a request of another shape is seen too.
+    const request = { url, payload: null, kind: 'other', rows: [], signal: options.signal };
+    requests.push(request);
     const payload = JSON.parse(options.body);
+    request.payload = payload;
     const content = payload.messages.at(-1).content;
-    const request = { url, payload, kind: 'other', rows: [], signal: options.signal };
     if (payload.messages.some(message => message.content.includes('You organise the tabs of one browser window'))) {
       request.kind = 'plan';
       request.rows = JSON.parse(content.slice(content.lastIndexOf('{"tabs":'))).tabs;
@@ -216,7 +166,6 @@ function installCloudFetch({
       request.kind = 'consolidate';
       request.rows = JSON.parse(content.slice(content.lastIndexOf('{"rows":'))).rows;
     }
-    requests.push(request);
     const wait = delayMs(request);
     if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
     completed++;
@@ -270,7 +219,18 @@ test('duplicate identity preserves the whole fragment, the query and the scheme'
     ['https://mail.example/u/0/#inbox', 'https://mail.example/u/0/#drafts'],
     ['https://console.example/ec2?region=x#Instances:', 'https://console.example/ec2?region=x#Volumes:'],
     ['https://draw.example/#Hteam%2Fone.drawio', 'https://draw.example/#Hteam%2Ftwo.drawio'],
-    ['https://example.com/list?page=1', 'https://example.com/list?page=2']
+    ['https://example.com/list?page=1', 'https://example.com/list?page=2'],
+    ['https://example.com/list', 'https://example.com/list?page=1'],
+    ['https://example.com/list?a=1&b=2', 'https://example.com/list?b=2&a=1'],
+    ['https://example.com/list?tag=x', 'https://example.com/list?tag=x&tag=x'],
+    ['https://example.com/list?utm_source=mail', 'https://example.com/list?utm_source=feed'],
+    ['https://example.com/list?q=Rust', 'https://example.com/list?q=rust'],
+    ['https://example.com/Notes', 'https://example.com/notes'],
+    ['https://example.com/notes', 'https://example.com/notes/'],
+    ['https://example.com/notes', 'https://example.com:8443/notes'],
+    ['https://example.com/notes', 'https://www.example.com/notes'],
+    ['https://one.example.com/notes', 'https://two.example.com/notes'],
+    ['https://ana@example.com/notes', 'https://ben@example.com/notes']
   ]) {
     assert.notEqual(getDuplicateTabKey({ url: a }), getDuplicateTabKey({ url: b }), `${a} and ${b}`);
   }
@@ -918,14 +878,13 @@ test('orchestrator scopes exact cache and diagnostics by effective reasoning eff
     assert.equal(otherModel.source, 'cloud-plan');
     assert.equal(cloud.requests.length, 2);
     assert.equal(cloud.plans().at(-1).payload.reasoning_effort, 'low');
-    assert.equal(calls.update.length, 8);
+    assert.equal(calls.update.length, 2, 'groups that keep their name are not named again');
   } finally {
     cloud.restore();
   }
 });
 
 test('site-category strategy bypasses AI and accepts a large same-site group', async () => {
-  const { local } = installChromeStorageMock();
   const tabs = Array.from({ length: 10 }, (_, index) => ({
     id: 300 + index,
     windowId: 8,
@@ -936,18 +895,8 @@ test('site-category strategy bypasses AI and accepts a large same-site group', a
     title: `Different Envato task ${index}`,
     url: `https://${index % 2 ? 'account' : 'elements'}.envato.com/item/${index}`
   }));
-  let groupId = 500;
-  chrome.tabs = {
-    async query() { return tabs.map(tab => ({ ...tab })); },
-    async get(id) { return { ...tabs.find(tab => tab.id === id) }; },
-    async remove() {},
-    async group() { return groupId++; },
-    async ungroup() {}
-  };
-  chrome.tabGroups = { async update() {} };
-
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => { throw new Error('site grouping must not call a provider'); };
+  const { local, calls } = installBrowser(tabs);
+  const cloud = installCloudFetch();
   try {
     const result = await executeTabGrouping(8, {
       groupingStrategy: 'site',
@@ -961,8 +910,10 @@ test('site-category strategy bypasses AI and accepts a large same-site group', a
     assert.deepEqual(result.qualityFlags, []);
     assert.equal(local.foldnex_last_run.strategy, 'site');
     assert.equal(local.foldnex_last_run.promptTokens, 0);
+    assert.equal(cloud.requests.length, 0, 'site grouping calls no provider');
+    assert.deepEqual(calls.remove, [], 'different pages of one site are no duplicates');
   } finally {
-    globalThis.fetch = originalFetch;
+    cloud.restore();
   }
 });
 
@@ -1097,11 +1048,11 @@ test('a changed window asks for a new plan and engines do not share results', as
 
 test('an incognito task run stores nothing', async () => {
   const tabs = makeTopicTabs(46, 1600, { food: 4, travel: 4 }, { incognito: true });
-  const { local, session } = installBrowser(tabs);
+  const { writes, calls } = installBrowser(tabs);
   const result = await executeTabGrouping(46, { provider: 'offline' });
   assert.ok(result.groups.length >= 1);
-  assert.deepEqual(local, {});
-  assert.ok(!Object.keys(session).some(key => key.startsWith(WindowPlanStore.KEY_PREFIX)));
+  assert.equal(calls.update.length, result.groups.length, 'the groups got their names');
+  assert.deepEqual(writes, { local: [], session: [] }, 'and no name is stored, not even for a moment');
 });
 
 test('run diagnostics hold counts and codes, never titles, URLs or group names', async () => {
@@ -1256,19 +1207,11 @@ test('private network dashboards are infrastructure while loopback development r
 });
 
 test('provider error details are not persisted in run diagnostics', async () => {
-  const { local } = installChromeStorageMock();
   const tabs = [
     { id: 901, windowId: 13, index: 0, active: true, pinned: false, incognito: false, title: 'Confidential project', url: 'https://example.com/private' },
     { id: 902, windowId: 13, index: 1, active: false, pinned: false, incognito: false, title: 'Project notes', url: 'https://example.com/notes' }
   ];
-  chrome.tabs = {
-    async query() { return tabs.map(tab => ({ ...tab })); },
-    async get(id) { return { ...tabs.find(tab => tab.id === id) }; },
-    async remove() {},
-    async group() { return 900; },
-    async ungroup() {}
-  };
-  chrome.tabGroups = { async update() {} };
+  const { local } = installBrowser(tabs);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => ({
     ok: false,
@@ -1290,22 +1233,13 @@ test('provider error details are not persisted in run diagnostics', async () => 
   }
 });
 
-test('incognito site grouping leaves persistent extension storage untouched', async () => {
-  const { local } = installChromeStorageMock();
+test('incognito site grouping leaves extension storage untouched', async () => {
   const tabs = [
     { id: 901, windowId: 12, index: 0, active: true, pinned: false, incognito: true, title: 'Home / X', url: 'https://x.com/home' },
     { id: 902, windowId: 12, index: 1, active: false, pinned: false, incognito: true, title: '/r/Chrome', url: 'https://reddit.com/r/chrome/' },
     { id: 903, windowId: 12, index: 2, active: false, pinned: false, incognito: true, title: 'Messages', url: 'https://app.slack.com/client/team/channel' }
   ];
-  let groupId = 900;
-  chrome.tabs = {
-    async query() { return tabs.map(tab => ({ ...tab })); },
-    async get(id) { return { ...tabs.find(tab => tab.id === id) }; },
-    async remove() {},
-    async group() { return groupId++; },
-    async ungroup() {}
-  };
-  chrome.tabGroups = { async update() {} };
+  const { writes, calls } = installBrowser(tabs);
 
   const result = await executeTabGrouping(12, {
     groupingStrategy: 'site',
@@ -1314,7 +1248,9 @@ test('incognito site grouping leaves persistent extension storage untouched', as
 
   assert.equal(result.source, 'site-category');
   assert.deepEqual(result.groups.map(group => group.name), ['Socials']);
-  assert.deepEqual(local, {});
+  assert.deepEqual(calls.update.map(update => update.title), ['Socials']);
+  // Nor is a group name kept in session storage, not even for a moment.
+  assert.deepEqual(writes, { local: [], session: [] });
 });
 
 test('the store package lists every statically imported source file', async () => {
@@ -1444,7 +1380,7 @@ test('a slow plan is not aborted at the deadline, and a private window sends non
 
   // A private window never sends a plan: it groups locally and writes nothing (D40).
   const hidden = makeTopicTabs(71, 7100, { food: 3, travel: 3 }, { incognito: true });
-  const { local: hiddenLocal } = installBrowser(hidden);
+  const { local: hiddenLocal, writes } = installBrowser(hidden);
   const seeded = { foldnex_learning_schema_version: 2, foldnex_learned_rules: [] };
   Object.assign(hiddenLocal, seeded);
   const slow = installCloudFetch({ delayMs: request => (request.kind === 'plan' ? 900 : 0) });
@@ -1453,6 +1389,7 @@ test('a slow plan is not aborted at the deadline, and a private window sends non
     assert.equal(result.source, 'offline');
     assert.equal(slow.requests.length, 0, 'no request from a private window');
     assert.deepEqual(hiddenLocal, seeded);
+    assert.deepEqual(writes, { local: [], session: [] });
   } finally {
     slow.restore();
   }

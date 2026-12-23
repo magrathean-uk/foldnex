@@ -121,7 +121,7 @@ for (const method of ['exact', 'stored']) {
   test(`a rename of a group with dragged-in tabs stays on its own cohort when the plan is placed again (${method})`, async () => {
     const W = method === 'exact' ? 9105 : 9106;
     const tabs = makeTabs(W, W * 100, { count: 11 });
-    const { local } = installBrowser(tabs, { liveGroups: true });
+    const { local } = installBrowser(tabs);
     const provider = installProvider();
     try {
       const first = await executeTabGrouping(W, OPENAI);

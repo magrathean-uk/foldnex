@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
+import { queryTabs } from './popup-tabs.js';
+
 // The popup's first-run setup card, run against the real popup.html markup
 // with a minimal DOM and chrome.* stand-in.
 
@@ -41,7 +43,7 @@ class FakeElement {
     this.text = '';
     this.value = attributes.value || '';
     this.checked = 'checked' in attributes;
-    this.disabled = false;
+    this.disabled = 'disabled' in attributes;
     this.title = '';
   }
   // The element's own text; setting it removes the children, as in a browser.
@@ -53,7 +55,12 @@ class FakeElement {
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
   removeAttribute(name) { this.attributes.delete(name); }
   addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+  /** A person's click: as in Chrome, a disabled control gets none. */
   async click() {
+    if (!this.disabled) await this.runClickHandlers();
+  }
+  /** Calls the click handlers although the control may be disabled, to test what they refuse by themselves. */
+  async runClickHandlers() {
     await Promise.all((this.listeners.click || []).map(listener => listener({ target: this, preventDefault() {} })));
   }
   append(...nodes) { this.children.push(...nodes); }
@@ -95,16 +102,18 @@ function parsePopup(html) {
   return root;
 }
 
+/** A storage area over a plain object. As in Chrome, reading and writing copies the values. */
 function makeArea(store, areaName, listeners, reads = null, failRuns = false) {
   return {
     async get(keys) {
       reads?.push({ areaName, keys });
       if (failRuns && [].concat(keys ?? []).includes('foldnex_last_run')) throw new Error('synthetic read failure');
-      if (keys === undefined || keys === null) return { ...store };
+      if (keys === undefined || keys === null) return structuredClone(store);
       const list = Array.isArray(keys) ? keys : [keys];
-      return Object.fromEntries(list.filter(key => key in store).map(key => [key, store[key]]));
+      return structuredClone(Object.fromEntries(list.filter(key => key in store).map(key => [key, store[key]])));
     },
-    async set(values) {
+    async set(given) {
+      const values = structuredClone(given);
       const changes = Object.fromEntries(Object.entries(values)
         .map(([key, value]) => [key, { oldValue: store[key], newValue: value }]));
       Object.assign(store, values);
@@ -118,7 +127,10 @@ function makeArea(store, areaName, listeners, reads = null, failRuns = false) {
 
 let popupInstance = 0;
 
-/** Load a fresh popup instance over the given storage; every touch of Chrome's Prompt API is counted. */
+/**
+ * Load a fresh popup instance over the given storage; every touch of Chrome's Prompt API is counted.
+ * `windowTabs` are the open tabs, in any window; the popup belongs to window `activeWindowId`.
+ */
 async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null, failRuns = false, commands = [], session = null } = {}) {
   const root = parsePopup(POPUP_HTML);
   const documentListeners = {};
@@ -135,7 +147,20 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
   Object.defineProperty(globalThis, 'LanguageModel', { configurable: true, get() { promptApi++; return {}; } });
   const listeners = [];
   const reads = [];
-  const opened = [];
+  const created = [];
+  const updated = [];
+  const focused = [];
+  const openTabs = () => {
+    const pages = [{ id: 1, index: 0, url: 'https://example.test/one', title: 'One' }, { id: 2, index: 1, url: 'https://example.test/two', title: 'Two' }]
+      .map(page => ({ ...page, windowId: activeWindowId }));
+    // Without windowTabs, the window holds two pages, enough for a cleanup.
+    const tabs = (windowTabs || (activeWindowId === null ? [] : pages))
+      .map(tab => ({ incognito: incognito && tab.windowId === activeWindowId, ...tab }));
+    // A window always shows one of its tabs.
+    const own = tabs.filter(tab => tab.windowId === activeWindowId);
+    if (own.length > 0 && !own.some(tab => tab.active)) own[0].active = true;
+    return tabs;
+  };
   const sent = [];
   const runtimeListeners = [];
   const tabListeners = {};
@@ -149,22 +174,17 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
     },
     tabs: {
       async query(query = {}) {
-        // With windowTabs, a window query reads them.
         if (scan?.mode === 'hang-active' && query.active) return new Promise(() => {});
         if (scan?.mode === 'fail-active' && query.active) throw new Error('synthetic window failure');
         if (scan?.mode === 'hang' && !query.active) return new Promise(() => {});
         if (scan?.mode === 'fail' && !query.active) throw new Error('synthetic scan failure');
-        if (windowTabs && !query.active) return windowTabs.map(tab => ({ ...tab }));
-        if (activeWindowId === null) return [];
-        const active = { id: 1, index: 0, windowId: activeWindowId, active: true, incognito, url: 'https://example.test/one', title: 'One' };
-        // Without windowTabs, the window holds two pages, enough for a cleanup.
-        return query.active ? [active] : [active, { ...active, id: 2, index: 1, active: false, url: 'https://example.test/two', title: 'Two' }];
+        return queryTabs(openTabs(), query, activeWindowId);
       },
-      async create(details) { opened.push(details.url); return { id: 99 }; },
-      async update(id, details) { opened.push(details.url); return { id }; },
+      async create(details) { created.push({ id: 99, ...details }); return { id: 99 }; },
+      async update(id, details) { updated.push({ id, ...details }); return { id }; },
       ...Object.fromEntries(['onCreated', 'onUpdated', 'onRemoved', 'onAttached', 'onDetached'].map(name => [name, tabEvent(name)]))
     },
-    windows: { async update() {} },
+    windows: { async update(id, details) { focused.push({ id, ...details }); } },
     ...(groups ? { tabGroups: { TAB_GROUP_ID_NONE: -1, async query(query = {}) { return groups.filter(group => query.windowId === undefined || group.windowId === query.windowId).map(group => ({ ...group })); } } } : {}),
     ...(permissions ? { permissions } : {}),
     commands: { async getAll() { return commands; } },
@@ -190,7 +210,7 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
   const choice = name => root.querySelectorAll('.setup-choice').find(element => element.dataset.choice === name);
   const deliver = message => runtimeListeners.forEach(listener => listener(message, {}, () => {}));
   const fireTab = (name, ...args) => (tabListeners[name] || []).forEach(listener => listener(...args));
-  return { root, byId, choice, sync, local, opened, sent, deliver, fireTab, reads, promptApi: () => promptApi };
+  return { root, byId, choice, sync, local, created, updated, focused, sent, deliver, fireTab, reads, promptApi: () => promptApi };
 }
 
 function allText(root) {
@@ -231,7 +251,7 @@ test('Cloud setup without a saved key keeps the engine and opens Settings; with 
   await sleep(10);
   assert.equal(popup.sync.setupChoice, 'cloud');
   assert.equal(popup.sync.provider, 'offline');
-  assert.deepEqual(popup.opened, ['chrome-extension://foldnex/options/options.html#engine']);
+  assert.deepEqual(popup.created.map(tab => tab.url), ['chrome-extension://foldnex/options/options.html#engine']);
   assert.equal(popup.byId('setupCard').classList.contains('hidden'), true);
   assert.equal(popup.byId('btnGroupTabs').disabled, false);
 
@@ -240,7 +260,7 @@ test('Cloud setup without a saved key keeps the engine and opens Settings; with 
   await sleep(10);
   assert.equal(keyed.sync.provider, 'groq');
   assert.equal(keyed.sync.setupChoice, 'cloud');
-  assert.deepEqual(keyed.opened, []);
+  assert.deepEqual(keyed.created.map(tab => tab.url), []);
   assert.ok(!JSON.stringify(keyed.sync).includes('gsk-secret-value'));
   assert.ok(!allText(keyed.root).includes('gsk-secret-value'));
 });
@@ -293,7 +313,7 @@ test('opening the popup migrates legacy Sync credentials without reviving an exp
   assert.equal(Object.hasOwn(cleared.sync, 'groqApiKey'), false);
   await cleared.choice('cloud').click();
   assert.equal(cleared.sync.provider, 'offline');
-  assert.deepEqual(cleared.opened, ['chrome-extension://foldnex/options/options.html#engine']);
+  assert.deepEqual(cleared.created.map(tab => tab.url), ['chrome-extension://foldnex/options/options.html#engine']);
 });
 
 test('saved cloud credentials mean configured without claiming an authenticated connection', async () => {
@@ -770,7 +790,7 @@ test('L1: the setup card takes clicks only after the settings snapshot, and a st
   assert.equal(asked.length, 0, 'no permissions.request after an await');
   assert.equal(popup.sync.provider, 'anthropic');
   assert.equal(popup.sync.setupChoice, 'cloud');
-  assert.ok(popup.opened.some(url => /options\.html#engine/.test(url)), 'Settings opens so the next click can ask');
+  assert.ok(popup.created.some(({ url }) => /options\.html#engine/.test(url)), 'Settings opens so the next click can ask');
   assert.match(popup.byId('statusMessage').textContent, /Allow its access in Settings/);
 });
 
@@ -791,7 +811,7 @@ test('N3: a stale snapshot that newly resolves to Anthropic does not send the us
   assert.equal(asked.length, 0, 'no permissions.request after an await');
   assert.equal(popup.sync.provider, 'anthropic');
   assert.equal(popup.sync.setupChoice, 'cloud');
-  assert.equal(popup.opened.some(url => /options\.html#engine/.test(url)), false, 'Settings stays closed');
+  assert.equal(popup.created.some(({ url }) => /options\.html#engine/.test(url)), false, 'Settings stays closed');
   assert.match(popup.byId('statusMessage').textContent, /Anthropic · Claude selected with your saved key\.?$/);
   assert.doesNotMatch(popup.byId('statusMessage').textContent, /Allow its access/);
 });
@@ -821,7 +841,8 @@ test('cleanup and ungroup target the popup window, and missing windows fail clos
   assert.equal(popup.sent.find(item => item.type === 'TRIGGER_GROUPING')?.windowId, 41);
   assert.equal(popup.sent.find(item => item.type === 'UNGROUP_ALL')?.windowId, 41);
   const missing = await openPopup({ activeWindowId: null });
-  await missing.byId('btnGroupTabs').click();
+  assert.equal(missing.byId('btnGroupTabs').disabled, true, 'without a window there is nothing to clean up');
+  await missing.byId('btnGroupTabs').runClickHandlers();
   await missing.byId('btnUngroup').click();
   assert.equal(missing.sent.some(item => item.type === 'TRIGGER_GROUPING' || item.type === 'UNGROUP_ALL'), false);
   assert.equal(missing.byId('statusMessage').textContent, 'This window is no longer open, so ungrouping stopped.');
@@ -842,7 +863,48 @@ test('one created group uses singular in each cleanup outcome', async () => {
 test('Manage rules opens the Rules section', async () => {
   const popup = await openPopup({ activeWindowId: 41 });
   await popup.byId('linkManageRules').click();
-  assert.ok(popup.opened.some(url => url.endsWith('options/options.html#rules')));
+  assert.ok(popup.created.some(({ url }) => url.endsWith('options/options.html#rules')));
+});
+
+test('Settings opens in a tab of its own, or in the Settings tab that is open, never in the page being read', async () => {
+  const windowTabs = [
+    { id: 11, index: 0, windowId: 1, active: true, url: 'https://example.test/reading', title: 'Reading' },
+    { id: 12, index: 1, windowId: 1, url: 'https://example.test/other', title: 'Other' }
+  ];
+  const fresh = await openPopup({ windowTabs });
+  await fresh.byId('linkManageRules').click();
+  await sleep(10);
+  assert.deepEqual(fresh.created.map(tab => tab.url), ['chrome-extension://foldnex/options/options.html#rules']);
+  assert.deepEqual(fresh.updated, []);
+
+  const settings = { id: 21, index: 0, windowId: 2, active: true, url: 'chrome-extension://foldnex/options/options.html#engine', title: 'Settings' };
+  const open = await openPopup({ windowTabs: [...windowTabs, settings] });
+  await open.byId('linkManageRules').click();
+  await sleep(10);
+  assert.deepEqual(open.created, []);
+  assert.deepEqual(open.updated, [{ id: 21, url: 'chrome-extension://foldnex/options/options.html#rules', active: true }]);
+  assert.deepEqual(open.focused, [{ id: 2, focused: true }]);
+});
+
+test('the tabs, duplicates and groups of another window are not counted', async () => {
+  const page = (id, windowId, url, extra = {}) => ({ id, index: id % 10, windowId, url, title: 'Page', ...extra });
+  const windowTabs = [
+    page(10, 1, 'https://example.com/a', { active: true }),
+    page(11, 1, 'https://example.com/b'),
+    page(20, 2, 'https://example.com/a', { active: true, groupId: 7 }),
+    page(21, 2, 'https://example.com/b', { groupId: 7 }),
+    page(22, 2, 'https://example.com/b', { groupId: 7 }),
+    page(23, 2, 'https://example.com/c', { groupId: 7 })
+  ];
+  const groups = [{ id: 7, windowId: 2, title: 'Other window', color: 'red' }];
+  const first = await openPopup({ windowTabs, groups });
+  assert.deepEqual(first.byId('tabCountLabel').children.map(child => child.textContent), ['2', ' tabs can be grouped']);
+  assert.equal(first.byId('decisionWindow').textContent, 'Sorts these tabs into groups. There are no duplicates to close.');
+  assert.equal(first.byId('groupRegister').classList.contains('hidden'), true);
+
+  const second = await openPopup({ windowTabs, groups, activeWindowId: 2 });
+  assert.match(second.byId('decisionWindow').textContent, /^Closes 1 duplicate, then sorts the other 3 tabs again/);
+  assert.equal(second.byId('groupSummary').textContent, '1 group now · 4 tabs');
 });
 
 test('the popup groups legacy providers separately while retaining saved choices', async () => {
@@ -862,7 +924,7 @@ test('fresh OpenAI dropdown opens its setup without changing the active engine',
   await Promise.all(select.listeners.change.map(listener => listener({ target: select })));
   assert.equal(popup.sync.provider, 'offline');
   assert.equal(select.value, 'offline');
-  assert.ok(popup.opened.some(url => url.endsWith('options/options.html#openai')));
+  assert.ok(popup.created.some(({ url }) => url.endsWith('options/options.html#openai')));
 });
 
 test('saved or explicitly cleared OpenAI configurations select immediately', async () => {
@@ -910,7 +972,7 @@ test('the big count says how many tabs can be grouped and leaves out pinned and 
   ];
   const many = await openPopup({ windowTabs });
   assert.deepEqual(many.byId('tabCountLabel').children.map(child => child.textContent), ['2', ' tabs can be grouped']);
-  const one = await openPopup({ windowTabs: [page(1, 'https://example.com/c'), windowTabs[2]] });
+  const one = await openPopup({ windowTabs: [page(1, 'https://example.com/c'), { ...windowTabs[2], active: true }] });
   assert.deepEqual(one.byId('tabCountLabel').children.map(child => child.textContent), ['1', ' tab can be grouped']);
 });
 
@@ -1003,7 +1065,7 @@ test('an engine problem shows as one washed note with its fix; a ready engine sh
   assert.equal(missing.byId('engineHint').classList.contains('hidden'), false);
   await missing.byId('btnNoteSettings').click();
   await sleep(10);
-  assert.ok(missing.opened.some(url => url.endsWith('options/options.html#engine')));
+  assert.ok(missing.created.some(({ url }) => url.endsWith('options/options.html#engine')));
   await missing.byId('btnUseOffline').click();
   assert.equal(missing.sync.provider, 'offline');
   assert.equal(missing.byId('engineBadge').textContent, 'Local');
@@ -1026,7 +1088,7 @@ test('an engine problem shows as one washed note with its fix; a ready engine sh
   assert.equal(ready.byId('engineNote').classList.contains('hidden'), false, 'what is sent shows with the open row');
   await ready.byId('btnEngineSettings').click();
   await sleep(10);
-  assert.ok(ready.opened.some(url => url.endsWith('options/options.html#engine')));
+  assert.ok(ready.created.some(({ url }) => url.endsWith('options/options.html#engine')));
 });
 
 test('a partial cleanup says how many groups exist and what to do; a failed status read changes nothing', async () => {
@@ -1055,7 +1117,7 @@ test('a partial cleanup says how many groups exist and what to do; a failed stat
 test('first-run card offers offline cleanup now and names the provider a Cloud click would reuse', async () => {
   const fresh = await openPopup({ sync: {} });
   assert.match(fresh.byId('setupTitle').textContent, /Optional/);
-  assert.match(fresh.byId('setupCard').descendants().find(e => e.className?.includes?.('setup-intro'))?.textContent ?? 'Offline cleanup works now', /Offline cleanup works now/);
+  assert.match(fresh.byId('setupCard').querySelector('.setup-intro').textContent, /^Offline cleanup works now\./);
   assert.equal(fresh.byId('setupCloudCopy').textContent, 'Use your own API key to connect to a cloud provider.');
   const keyed = await openPopup({ sync: { provider: 'offline' }, local: { groqApiKey: 'synthetic-key' } });
   assert.match(keyed.byId('setupCloudCopy').textContent, /saved Groq key/);
@@ -1123,7 +1185,7 @@ test('estimates cover protected copies, duplicate-only cleanup, too few tabs and
   // Duplicates that leave none (pinned original), and zero or one tab.
   assert.match(await line([syntheticTab(1, 'https://example.test/a', { pinned: true }), syntheticTab(2, 'https://example.test/a')]),
     /^Closes 1 duplicate\. That leaves too few tabs to group\.$/);
-  assert.match(await line([]), nothing);
+  assert.match(await line([syntheticTab(1, 'chrome://newtab/', { active: true })]), nothing);
   assert.match(await line([syntheticTab(1, 'https://example.test/a')]), nothing);
   assert.match(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b')]), /^Sorts these tabs into groups\. There are no duplicates to close\.$/);
   assert.match(await line([syntheticTab(1, 'chrome://settings/'), syntheticTab(2, 'chrome://settings/')]), nothing);
@@ -1300,9 +1362,7 @@ test('reopening during each phase shows that phase, offers no action and starts 
     assert.match(popup.byId('statusMessage').textContent, pattern);
     assert.doesNotMatch(popup.byId('statusMessage').textContent, /OpenAI/, 'no provider is contacted in this phase');
     assert.deepEqual(actionStates(popup), [true, true, true]);
-    await popup.byId('btnGroupTabs').click();
-    await popup.byId('btnUngroup').click();
-    await popup.byId('btnApplyPlan').click();
+    for (const id of ['btnGroupTabs', 'btnUngroup', 'btnApplyPlan']) await popup.byId(id).runClickHandlers();
     assert.ok(!sentTypes(popup).some(type => ['TRIGGER_GROUPING', 'UNGROUP_ALL', 'APPLY_PLAN_OFFER'].includes(type)));
   }
 });
@@ -1327,7 +1387,7 @@ test('work in another window is called busy and blocks every action until it end
   assert.match(popup.byId('statusMessage').textContent, /in another window/);
   assert.equal(popup.byId('statusBox').classList.contains('loading'), false);
   assert.deepEqual(actionStates(popup), [true, true, true]);
-  await popup.byId('btnGroupTabs').click();
+  await popup.byId('btnGroupTabs').runClickHandlers();
   assert.ok(!sentTypes(popup).includes('TRIGGER_GROUPING'));
 
   state = {};
@@ -1337,7 +1397,7 @@ test('work in another window is called busy and blocks every action until it end
   assert.equal(popup.byId('btnUngroup').disabled, false);
 });
 
-test('busy refusals, setup changes, late-plan events and stale timers neither replace progress nor re-enable actions', async () => {
+test('setup changes and late-plan events neither replace progress nor re-enable actions', async () => {
   let state = { active: activeOp({ phase: 'planning' }) };
   const popup = await openPopup({
     sync: { provider: 'openai', setupChoice: 'cloud' },
@@ -1363,6 +1423,35 @@ test('busy refusals, setup changes, late-plan events and stale timers neither re
   await sleep(30);
   assert.deepEqual(actionStates(popup), [false, false, false]);
   assert.match(popup.byId('statusMessage').textContent, /Sorted into 2 groups on this device/);
+});
+
+test('no timer of an earlier status takes down the progress of work that starts after it', async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  // Any timer long enough to hide a status fires soon after the work has started.
+  globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms >= 1000 ? 60 : ms, ...args);
+  try {
+    let state = {};
+    const popup = await openPopup({
+      reply: message => {
+        if (message.type === 'getOperationState') return { ok: true, state: { windowId: 1, ...idleState, ...state } };
+        if (message.type === 'UNGROUP_ALL') return { success: true, operationId: 'op-own', result: { ungroupedCount: 4, outcome: 'complete' } };
+        return undefined;
+      }
+    });
+    await popup.byId('btnUngroup').click();
+    assert.equal(popup.byId('statusMessage').textContent, 'Ungrouped 4 tabs.');
+    state = { active: activeOp({ operationId: 'op-next', phase: 'placing' }) };
+    popup.deliver({ type: 'OPERATION_STATE_CHANGED' });
+    await sleep(20);
+    assert.equal(popup.byId('statusMessage').textContent, 'placing groups');
+    await sleep(120);
+    assert.equal(popup.byId('statusBox').classList.contains('hidden'), false, 'the progress stays');
+    assert.equal(popup.byId('statusMessage').textContent, 'placing groups');
+    assert.equal(popup.byId('activityMeter').classList.contains('hidden'), false);
+    assert.deepEqual(actionStates(popup), [true, true, true]);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 });
 
 test('a busy refusal to a stale popup shows the running work instead of an error', async () => {
@@ -1543,9 +1632,21 @@ test('a failed offer lookup is shown as a failure, not as no offer, and can be c
   lookup = { ok: true, offer: null };
   await popup.byId('btnRetryOffer').click();
   assert.equal(popup.byId('planOffer').classList.contains('hidden'), true, 'a clean "none" shows nothing');
+
+  // A check after another failure finds the grouping: it can be applied, and nothing speaks of the failure.
+  lookup = { ok: false, offer: null };
+  popup.deliver({ type: 'PLAN_OFFER_READY', windowId: 63 });
+  await sleep(10);
+  assert.equal(popup.byId('btnRetryOffer').classList.contains('hidden'), false);
   lookup = { ok: true, offer: { windowId: 63, groups: 2, createdAt: Date.now() } };
   await popup.byId('btnRetryOffer').click();
   await sleep(10);
+  assert.equal(popup.byId('planOffer').classList.contains('hidden'), false);
+  assert.equal(popup.byId('planOfferTitle').textContent, 'Late grouping ready.');
+  assert.match(popup.byId('planOfferDetail').textContent, /^2 groups are proposed/);
+  assert.equal(popup.byId('btnApplyPlan').classList.contains('hidden'), false);
+  assert.equal(popup.byId('btnApplyPlan').disabled, false);
+  assert.equal(popup.byId('btnRetryOffer').classList.contains('hidden'), true);
 });
 
 test('the popup shows the shortcut Chrome has assigned and hides it when none is', async () => {
@@ -1788,7 +1889,7 @@ test('a late grouping made with another engine stays in view but cannot be appli
   assert.equal(popup.byId('planOffer').classList.contains('hidden'), false);
   assert.equal(popup.byId('btnApplyPlan').disabled, true);
   assert.match(popup.byId('planOfferDetail').textContent, /^This grouping was made with OpenAI\. Switch back to apply it\./);
-  await popup.byId('btnApplyPlan').click();
+  await popup.byId('btnApplyPlan').runClickHandlers();
   assert.ok(!sentTypes(popup).includes('APPLY_PLAN_OFFER'));
   await chrome.storage.sync.set({ provider: 'openai' });
   await until(() => !popup.byId('btnApplyPlan').disabled);
@@ -1836,7 +1937,7 @@ test('the group summary counts the groups that are there now and carries the las
     assert.ok(heading.includes(popup.byId('statLastGrouped')));
     assert.match(popup.byId('statLastGrouped').textContent, /^Last cleanup on this device/);
   }
-  const empty = await openPopup({ windowTabs: [], groups: [], groupingResult: { source: 'offline', groupsCreated: 0, windowId: 1 } });
+  const empty = await openPopup({ groups: [], groupingResult: { source: 'offline', groupsCreated: 0, windowId: 1 } });
   await empty.byId('btnGroupTabs').click();
   await sleep(10);
   assert.equal(empty.byId('groupRegister').classList.contains('hidden'), true);

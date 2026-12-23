@@ -32,7 +32,7 @@ function installWorker(windowId, sync, { firstRun = false } = {}) {
     { id: TRAVEL, windowId, title: 'Japan Holiday', color: 'green' }
   ];
   const session = firstRun ? {} : { foldnex_session_started_v1: true };
-  const calls = { group: [], update: [] };
+  const calls = { group: [], update: [], remove: [] };
   const listeners = {};
   const event = name => ({ addListener(listener) { listeners[name] = listener; } });
   globalThis.chrome = {
@@ -60,7 +60,10 @@ function installWorker(windowId, sync, { firstRun = false } = {}) {
         return details.groupId ?? 9999;
       },
       async ungroup() {},
-      async remove() {},
+      async remove(ids) {
+        calls.remove.push(...[].concat(ids));
+        for (const id of [].concat(ids)) tabs.splice(tabs.findIndex(item => item.id === id), 1);
+      },
       onCreated: event('tabCreated'),
       onUpdated: event('tabUpdated'),
       onRemoved: event('tabRemoved')

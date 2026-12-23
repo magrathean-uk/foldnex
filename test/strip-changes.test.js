@@ -44,7 +44,7 @@ function dragDuring(area, name, times, onRefusal = () => {}) {
 test('a placed tab that opened another page is placed again; a changed title alone or a hand move keeps it', async () => {
   const W = 801;
   const tabs = makeTabs(W, 80100, { count: 40 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -74,7 +74,7 @@ test('a two-tab group stays known when one tab is dragged out and the other open
   const [first, second] = tabs.slice(-2);
   first.title = 'Sourdough starter hydration';
   second.title = 'Sourdough starter rye flour';
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider({
     answer: rows => {
       const bread = rows.filter(([, title]) => /sourdough/i.test(title)).map(([id]) => id);
@@ -105,7 +105,7 @@ test('a two-tab group stays known when one tab is dragged out and the other open
 test('Review Later is the group Foldnex made, whatever its name, and never a group of the user that holds its tabs', async () => {
   const W = 803;
   const tabs = makeTabs(W, 80300, { count: 40 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -139,7 +139,7 @@ test('unnamed groups made by hand stay apart when an unchanged window is cleaned
 
   const W = 804;
   const tabs = makeTabs(W, 80400, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -162,7 +162,7 @@ test('unnamed groups made by hand stay apart when an unchanged window is cleaned
 test('a late plan survives a title that changes by itself, and not a tab that opened another page', async () => {
   const W = 805;
   const tabs = makeTabs(W, 80500);
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   let release;
   const provider = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
   try {
@@ -187,7 +187,7 @@ test('a late plan survives a title that changes by itself, and not a tab that op
 test('a cleanup waits out a short drag, and leaves out a tab that closed or was pinned meanwhile', async () => {
   const W = 806;
   const tabs = makeTabs(W, 80600);
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const pinned = tabs[4];
   const drag = dragDuring('tabs', 'group', 3, count => {
     if (count === 1) pinned.pinned = true;
@@ -202,7 +202,7 @@ test('a cleanup waits out a short drag, and leaves out a tab that closed or was 
 test('a title refused during a drag is set afterwards', async () => {
   const W = 807;
   const tabs = makeTabs(W, 80700);
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   dragDuring('tabGroups', 'update', 2);
   const result = await quiet(() => executeTabGrouping(W, OFFLINE));
   assert.equal(result.outcome, 'complete');
@@ -212,7 +212,7 @@ test('a title refused during a drag is set afterwards', async () => {
 test('upkeep waits out a drag, and a new tab the user placed meanwhile stays there', async () => {
   const W = 808;
   const tabs = makeTabs(W, 80800, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -233,7 +233,7 @@ test('upkeep waits out a drag, and a new tab the user placed meanwhile stays the
 test('Ungroup waits out a short drag and leaves a tab that left the window alone', async () => {
   const W = 809;
   const tabs = makeTabs(W, 80900);
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   await quiet(() => executeTabGrouping(W, OFFLINE));
   const away = tabs[0];
   const asked = [];
@@ -249,7 +249,7 @@ test('Ungroup waits out a short drag and leaves a tab that left the window alone
 test('a By site category cleanup that Chrome refuses entirely keeps the stored model plan', { timeout: 20000 }, async () => {
   const W = 810;
   const tabs = makeTabs(W, 81000);
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -268,7 +268,7 @@ test('a By site category cleanup that Chrome refuses entirely keeps the stored m
 test('groups made by hand out of a plan stay as they are when the window has not changed, also with one name or none', async () => {
   for (const [W, names] of [[811, ['Later', 'Later']], [812, ['', '']]]) {
     const tabs = makeTabs(W, W * 100, { count: 20 });
-    const browser = installBrowser(tabs, { liveGroups: true });
+    const browser = installBrowser(tabs);
     const provider = installProvider();
     try {
       await executeTabGrouping(W, OPENAI);
@@ -294,7 +294,7 @@ test('groups made by hand out of a plan stay as they are when the window has not
 test('a rule that changes its colour leaves a group the user made for its tabs alone', async () => {
   const W = 813;
   const tabs = makeTabs(W, 81300, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   const ruled = tabs.slice(0, 2);
   const saveRules = async color => {
@@ -323,7 +323,7 @@ test('a social page shown as its source is kept out of the request like the page
   const W = 814;
   const tabs = makeTabs(W, 81400, { count: 8 });
   tabs[3].url = tabs[3].title = 'view-source:https://www.reddit.com/r/sample/';
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -337,7 +337,7 @@ test('a social page shown as its source is kept out of the request like the page
 test('a tab joins the live group its plan group keeps once a drag ends; if that group is gone it gets a new one', async () => {
   const W = 831;
   const tabs = makeTabs(W, 83100, { count: 8 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   await executeTabGrouping(W, OFFLINE);
   const kept = tabs[0].groupId;
   assert.notEqual(kept, -1);
@@ -364,7 +364,7 @@ test('a tab joins the live group its plan group keeps once a drag ends; if that 
 test('a live group that holds more tabs outside the plan than in it keeps its name', async () => {
   const W = 832;
   const tabs = makeTabs(W, 83200, { count: 6 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const internal = [83250, 83251, 83252, 83253, 83254, 83255, 83256].map((id, i) => {
     const tab = addTab(tabs, id, `Browser page ${i}`);
     return Object.assign(tab, { url: `chrome://settings/${i}` });
@@ -381,7 +381,7 @@ test('a tab does not follow its group into another window', async () => {
   for (const moment of ['before', 'during']) {
     const W = 833;
     const tabs = makeTabs(W, 83300, { count: 8 });
-    const browser = installBrowser(tabs, { liveGroups: true });
+    const browser = installBrowser(tabs);
     await executeTabGrouping(W, OFFLINE);
     const kept = tabs[0].groupId;
     const mates = tabs.filter(tab => tab.groupId === kept);
@@ -416,7 +416,7 @@ test('a tab does not follow its group into another window', async () => {
 test('Auto-collapse leaves the group with the active tab open, also when its title is refused at first', async () => {
   const W = 857;
   const tabs = makeTabs(W, 85700);
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   dragDuring('tabGroups', 'update', 1);
   await quiet(() => executeTabGrouping(W, { ...OFFLINE, collapseGroupsOnCreation: true }));
   const open = tabs[0].groupId;
@@ -431,7 +431,7 @@ test('both halves of a split view go to one group: that of a rule, else of the a
     const tabs = makeTabs(W, W * 100);
     tabs.forEach((tab, index) => { tab.active = index === active; });
     tabs[1].splitViewId = tabs[2].splitViewId = 5;
-    const browser = installBrowser(tabs, { liveGroups: true });
+    const browser = installBrowser(tabs);
     if (rule) {
       await LearningCache.ensureSchema();
       browser.local[LearningCache.STORAGE_KEY] = [{
@@ -455,7 +455,7 @@ test('both halves of a split view go to one group: that of a rule, else of the a
 test('upkeep and a late plan place the halves of a split view together', async () => {
   const W = 837;
   const tabs = makeTabs(W, 83700, { count: 40 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -474,7 +474,7 @@ test('upkeep and a late plan place the halves of a split view together', async (
   }
 
   const late = makeTabs(838, 83800);
-  installBrowser(late, { liveGroups: true });
+  installBrowser(late);
   late[1].splitViewId = late[2].splitViewId = 5;
   let release;
   const held = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
@@ -498,8 +498,7 @@ test('a tab the person moved to another group stays there when the unchanged win
     // One site for the two tabs about React, so By site category groups them as well.
     tabs[0].url = 'https://mail.google.com/mail/first';
     tabs[4].url = 'https://mail.google.com/mail/second';
-    const browser = installBrowser(tabs, { liveGroups: true });
-    chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
+    const browser = installBrowser(tabs);
     const provider = installProvider();
     try {
       await executeTabGrouping(W, settings);
@@ -541,7 +540,7 @@ test('a tab the person moved to another group stays there when the unchanged win
 test('new tabs join the groups as the person rearranged them, with no request', async () => {
   const W = 844;
   const tabs = makeTabs(W, 84400, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -566,7 +565,7 @@ test('a tab without a group, a group made by hand, a cleanup by site in between 
   ];
   for (const [W, change, options] of cases) {
     const tabs = makeTabs(W, W * 100);
-    installBrowser(tabs, { liveGroups: true });
+    installBrowser(tabs);
     const provider = installProvider();
     try {
       await executeTabGrouping(W, OPENAI);
@@ -585,7 +584,7 @@ test('a tab without a group, a group made by hand, a cleanup by site in between 
 test('a fresh plan that Chrome refused in part is finished by the next click, and is not taken for the person\'s own arrangement', async () => {
   const W = 849;
   const tabs = makeTabs(W, 84900, { count: 12 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   let answer = topicFolders;
   const provider = installProvider({ answer: rows => answer(rows) });
   try {
@@ -617,7 +616,7 @@ test('a fresh plan that Chrome refused in part is finished by the next click, an
 test('new tabs that Chrome refuses are reported and tried again by the next click, without moving a tab the person moved', async () => {
   const W = 850;
   const tabs = makeTabs(W, 85000, { count: 40 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   const refuse = ids => {
     const group = chrome.tabs.group;
@@ -666,7 +665,7 @@ test('new tabs that Chrome refuses are reported and tried again by the next clic
 test('a new tab that closes just before upkeep places it does not keep the others out', async () => {
   const W = 851;
   const tabs = makeTabs(W, 85100, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
@@ -691,7 +690,7 @@ test('a new tab that closes just before upkeep places it does not keep the other
 test('a tab the person took out of its group stays out, also after a kept strip, a refusal and further new tabs', async () => {
   const W = 852;
   const tabs = makeTabs(W, 85200, { count: 40 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   const run = async (id, title) => {
     const added = addTab(tabs, id, title);
@@ -734,7 +733,7 @@ test('ordinary tabs in the Socials group, dragged there or beside a social tab i
     social.url = 'https://x.com/example/status/1';
     const moved = split ? [tabs[14]] : [tabs[4], tabs[8], tabs[12]];
     if (split) social.splitViewId = tabs[14].splitViewId = 7;
-    installBrowser(tabs, { liveGroups: true });
+    installBrowser(tabs);
     const provider = installProvider();
     try {
       await executeTabGrouping(W, OPENAI);
@@ -756,7 +755,7 @@ test('ordinary tabs in the Socials group, dragged there or beside a social tab i
 test('a tab without a slot is still tried after the person moved another tab', async () => {
   const W = 855;
   const tabs = makeTabs(W, 85500, { count: 40 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider({
     answer: rows => ({ folders: Array.from({ length: 10 }, (_, index) => ({ name: `Topic ${'ABCDEFGHIJ'[index]}`, ids: rows.map(([id]) => id).filter(id => id % 10 === index) })) })
   });
@@ -778,7 +777,7 @@ test('a tab without a slot is still tried after the person moved another tab', a
 test('a tab pinned or moved to another window while an earlier group is placed is left alone', async () => {
   for (const [W, change] of [[856, { pinned: true }], [857, { windowId: 9857 }]]) {
     const tabs = makeTabs(W, W * 100);
-    const browser = installBrowser(tabs, { liveGroups: true });
+    const browser = installBrowser(tabs);
     const provider = installProvider();
     const update = chrome.tabGroups.update;
     chrome.tabGroups.update = async (...details) => {
