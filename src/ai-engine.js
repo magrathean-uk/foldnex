@@ -861,13 +861,15 @@ function consolidateGeminiSchema() {
 
 const MAX_HINT_PATH = 80;
 
-// A word as people write it: lower case, capitalised, all capitals, a number,
-// or a name such as GitHub. Random mixed-case text almost never has this shape.
-const READABLE_WORD = /^(?:[A-Z]?[a-z]+(?:[A-Z][a-z]{2,})*|[A-Z]+|\d+)$/;
+// A word as people write it: lower case, capitalised, all capitals, a number, a
+// name such as GitHub or HTMLElement, or a short form such as 3rd, 5G, MP4, iOS
+// and PhD. Random mixed-case text almost never has this shape.
+const READABLE_WORD = /^(?:[A-Z]?[a-z]+(?:[A-Z][a-z]{2,})*|[A-Z]+(?:[A-Z][a-z]{2,})*|\d+(?:[a-z]{1,2}|[A-Z]{1,2})?|[A-Z]+\d{1,2}|[a-z][A-Z]{2}|[A-Z][a-z][A-Z])$/;
 
 /**
  * Whether a path segment holds an identifier: a share-link token or a session
- * number opens the page for anyone who has it. Judged on the decoded text, so
+ * number opens the page for anyone who has it, and an e-mail address names a
+ * person. Judged on the decoded text, so
  * an accented letter written as %C3%A9 does not read as letters with digits.
  */
 function holdsIdentifier(segment) {
@@ -879,10 +881,12 @@ function holdsIdentifier(segment) {
     }
   });
   if (/^(?:\d{6,}|[a-f0-9]{16,}|[a-z0-9_-]{28,})$/i.test(text)) return true;
+  // An e-mail address, not a name that starts with @. %40 is an @ encoded twice.
+  if (/.(?:@|%40)./i.test(text)) return true;
   const parts = text.split(/[^a-z0-9]+/i).filter(Boolean);
   if (parts.some(part => part.length >= 8 && /[a-z]/i.test(part) && /\d/.test(part))) return true;
   // Identifiers without a digit, or cut into short parts by - and _.
-  return text.length >= 20 && /[a-z]/.test(text) && /[A-Z]/.test(text)
+  return text.length >= 8 && /[a-z]/.test(text) && /[A-Z]/.test(text)
     && !parts.every(part => READABLE_WORD.test(part));
 }
 

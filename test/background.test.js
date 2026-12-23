@@ -1990,6 +1990,31 @@ test('a name typed just before the click is learned before the cleanup starts', 
   sync.groupingStrategy = 'site';
 });
 
+test('a half-typed name is not learned when Foldnex removes its group, whenever Chrome reports the removal', async () => {
+  for (const [W, reported] of [[285, 'during'], [286, 'after']]) {
+    const { listeners, sync, retitle, learned } = await startNamingWorker(`removed-${reported}`, W, { id: W, title: 'Food & Recipes' });
+    const group = { id: W, windowId: W, title: 'Wee', color: 'grey' };
+    const { ungroup } = chrome.tabs;
+    const { query } = chrome.tabGroups;
+    let removed = null;
+    chrome.tabs.ungroup = async ids => {
+      retitle('Wee');
+      await sleep(20);
+      await ungroup(ids);
+      chrome.tabGroups.query = async details => (await query(details)).filter(item => item.id !== W);
+      if (reported === 'during') removed = listeners.groupRemoved(group);
+      await sleep(20);
+    };
+    const answer = await new Promise(resolve => listeners.message({ type: 'UNGROUP_ALL', windowId: W }, {}, resolve));
+    assert.equal(answer.success, true);
+    if (reported === 'after') removed = listeners.groupRemoved(group);
+    await removed;
+    await sleep(50);
+    assert.deepEqual(await learned(), [], reported);
+    sync.groupingStrategy = 'site';
+  }
+});
+
 test('a rename that wakes the worker is learned although the start reads the new title', async () => {
   const W = 280;
   const { session, sync } = await startNamingWorker('first-start', W, { id: 80, title: 'Shopping' });

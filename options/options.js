@@ -217,8 +217,8 @@ const btnUndoRules = document.getElementById('btnUndoRules');
 /**
  * A result that must stay readable (rule imports and removals). Unlike a
  * toast it is not replaced by a later toast; it stays until dismissed or the
- * next rules action. `undo` holds the stored lists before and after the
- * change; `choice` holds the rules of a file that differ from the saved ones.
+ * next rules action. `undo` is what the write returned for restoreRules;
+ * `choice` holds the rules of a file that differ from the saved ones.
  */
 function showRulesNotice(msg, type = 'success', { undo = null, choice = null } = {}) {
   const notice = document.getElementById('rulesNotice');
@@ -335,8 +335,14 @@ function compareImport(entries, stored) {
     seen.add(rule.pattern);
     const current = saved.get(rule.pattern);
     if (current) {
-      const changes = describeRuleChange(current, entry, rule.category);
-      if (changes) plan.differing.push({ entry, pattern: rule.pattern, changes });
+      // Only a colour that the file changes within the same group may change the
+      // group; otherwise the group keeps its colour, also for a rule that joins it.
+      const group = LearningCache.groupColour(stored, rule.category);
+      const joins = String(current.category ?? '').trim().toLowerCase() !== rule.category.toLowerCase();
+      const recolours = !joins && knownColour(entry.color) !== (current.color || 'blue');
+      const taken = group && !recolours ? { ...entry, color: group } : entry;
+      const changes = describeRuleChange(current, joins ? taken : entry, rule.category);
+      if (changes) plan.differing.push({ entry: taken, pattern: rule.pattern, changes });
       else plan.same++;
       continue;
     }
@@ -766,6 +772,9 @@ function clearOutcomes(provider) {
 // What storage holds for the fields of each engine's form, by storage key, once
 // that form was filled; an empty text stands for nothing stored.
 const storedFields = {};
+// The last change that storage reported for a field. It can arrive while a form
+// is still being read, and is then newer than what that read returns.
+const reportedFields = {};
 // Unsaved text by storage key, with the stored value it was typed over. It stays
 // while the page is open, also when another engine is shown.
 const fieldEdits = new Map();
@@ -820,7 +829,7 @@ function renderUnsaved(provider) {
 /** Fill a form from storage; edits made earlier on this page go back into their fields. */
 function fillForm(provider, settings) {
   for (const [key, input] of Object.entries(formFields(provider))) {
-    storedFields[key] = settings[key] || '';
+    storedFields[key] = (Object.hasOwn(reportedFields, key) ? reportedFields[key] : settings[key]) || '';
     input.value = fieldEdits.get(key)?.value ?? withDefault(provider, key, storedFields[key]);
   }
 }
@@ -850,13 +859,17 @@ function noteSaved(provider, written) {
 /**
  * A stored key or model changed, on this device or through Sync. A field nobody
  * edited follows it, so a later Save cannot write the old value back; an edited
- * one keeps its text and the form says so.
+ * one keeps its text and the form says so. Models are synced and keys stay on
+ * this device: an older version elsewhere can still sync a key, which is not ours.
  */
-function followStoredFields(changes) {
+function followStoredFields(changes, areaName) {
   for (const provider of Object.keys(PROVIDER_CATALOG)) {
     if (provider !== 'gemini_api' && !usesKeyPanel(provider)) continue;
     const fields = formFields(provider);
-    const changed = Object.keys(fields).filter(key => changes[key] && Object.hasOwn(storedFields, key)
+    const reported = Object.keys(fields).filter(key => changes[key]
+      && areaName === (key === modelStorageKey(provider) ? 'sync' : 'local'));
+    for (const key of reported) reportedFields[key] = changes[key].newValue;
+    const changed = reported.filter(key => Object.hasOwn(storedFields, key)
       && (changes[key].newValue || '') !== storedFields[key]);
     if (!changed.length) continue;
     noteEdits(provider);
@@ -1954,6 +1967,15 @@ function ruleKey(rule) {
 }
 
 /**
+ * The stored record that an edit began with, or the one with its exact pattern
+ * when it was changed elsewhere. Another spelling of the pattern is another record.
+ */
+function findRecord(stored, record) {
+  return stored.find(rule => LearningCache.sameRules([rule], [record]))
+    ?? stored.find(rule => rule?.pattern === record.pattern);
+}
+
+/**
  * Reads are serial and coalesced: a write and its storage notification, or
  * several notifications, share one follow-up read. The caller's promise settles
  * only after a read that began after its request, so it never sees older data.
@@ -2014,7 +2036,7 @@ async function readLearnedRules() {
   const rows = new Set(ruleEntries.map(entry => entry.row));
   for (const row of ruleRows.keys()) if (!rows.has(row)) ruleRows.delete(row);
   rulesLoaded = true;
-  if (editingRule && !ruleSaving && !ruleEntries.some(entry => entry.key === ruleKey(editingRule))) showEditedRuleGone();
+  if (editingRule && !ruleSaving && !findRecord(rules, editingRule)) showEditedRuleGone();
   filterRules();
   renderFigures();
 }
@@ -2129,14 +2151,13 @@ rulesTableBody.addEventListener('click', async event => {
   else await removeRule(entry);
 });
 
-/** Remove one stored record. The notice keeps the lists before and after it, so Undo puts the record itself back. */
+/** Remove one stored record. The notice keeps what the removal wrote, so Undo puts the record itself back. */
 async function removeRule(entry) {
   clearRulesNotice();
-  if (editingRule && ruleKey(editingRule) === entry.key) resetRuleForm();
+  if (editingRule && findRecord(ruleEntries.map(item => item.rule), editingRule) === entry.rule) resetRuleForm();
   let undo = null;
   try {
-    const before = await LearningCache.getStoredRules();
-    if (await LearningCache.deleteRule(entry.rule)) undo = { before, after: await LearningCache.getStoredRules() };
+    undo = await LearningCache.deleteRule(entry.rule);
   } catch {
     showRulesNotice('Chrome could not remove this rule. Try again.', 'error');
     return;
@@ -2152,7 +2173,7 @@ btnUndoRules.addEventListener('click', async () => {
   clearRulesNotice();
   let restored = false;
   try {
-    restored = await LearningCache.restoreRules(undo.before, undo.after);
+    restored = await LearningCache.restoreRules(undo);
   } catch { /* Reported below as not undone. */ }
   await loadLearnedRules();
   showRulesNotice(restored ? 'Undone. The rules are as they were before.'
@@ -2278,7 +2299,8 @@ function startRuleEdit(rule) {
   newRulePattern.value = rule.pattern.replace(SITE_AND_BELOW, '');
   setRuleScope(SITE_AND_BELOW.test(rule.pattern));
   newRuleCategory.value = rule.category;
-  newRuleColor.value = rule.color || 'blue';
+  // What a save without a choice of colour keeps: older rules of one group can differ.
+  newRuleColor.value = LearningCache.groupColour(ruleEntries.map(entry => entry.rule), rule.category) || rule.color || 'blue';
   colourChosen = false;
   renderNewRuleColor();
   addRuleTitle.textContent = 'Edit a rule';
@@ -2305,14 +2327,15 @@ async function saveRuleForm(confirmedReplace = false) {
 async function saveRule(confirmedReplace) {
   const rawPattern = typedPattern();
   const rawCategory = newRuleCategory.value.trim();
-  const color = newRuleColor.value;
+  const formColour = newRuleColor.value;
+  const keepsColour = !colourChosen;
   const editing = editingRule;
 
   clearRulesNotice();
   hideReplacePrompt();
   if (addRuleStatus) setOutcome(addRuleStatus, '');
   const checked = rawPattern && rawCategory
-    ? LearningCache.normaliseRule({ pattern: rawPattern, category: rawCategory, color })
+    ? LearningCache.normaliseRule({ pattern: rawPattern, category: rawCategory, color: formColour })
     : { error: 'Please enter both a URL pattern and a group name.' };
   if (!checked.rule) {
     if (addRuleStatus) setOutcome(addRuleStatus, checked.error, true);
@@ -2327,15 +2350,16 @@ async function saveRule(confirmedReplace) {
   }
 
   const stored = await LearningCache.getStoredRules();
-  const findStored = key => stored.find(rule => ruleKey(rule) === key);
-  const current = editing && findStored(ruleKey(editing));
+  // A colour that nobody chose must not change the group's other rules.
+  const color = (keepsColour && LearningCache.groupColour(stored, category)) || formColour;
+  const current = editing && findRecord(stored, editing);
   if (editing && !current) {
     showEditedRuleGone();
     return;
   }
   // A rule is only replaced on request: another one with this pattern, or the
   // edited one when it was changed elsewhere since the edit began.
-  const clash = editing && pattern === ruleKey(editing) ? null : findStored(pattern);
+  const clash = stored.find(rule => rule !== current && ruleKey(rule) === pattern);
   const questions = [];
   const differs = other => current.category !== other.category || (current.color || 'blue') !== (other.color || 'blue');
   if (current && differs(editing) && differs({ category, color })) {
@@ -2349,7 +2373,7 @@ async function saveRule(confirmedReplace) {
   }
 
   const result = await LearningCache.applyRules([{ pattern: rawPattern, category: rawCategory, color }],
-    editing ? { replacePattern: editing.pattern } : {});
+    { replaces: [current, clash].filter(Boolean) });
   if (result.stale) {
     showToast('Rules were cleared while saving, so nothing was saved.', 'error');
     return;
@@ -2440,31 +2464,29 @@ btnExportRules.addEventListener('click', async () => {
  * wait in the notice for Keep mine or Use the file.
  */
 async function importRules(entries) {
-  const before = await LearningCache.getStoredRules();
-  const { fresh, differing, ...counts } = compareImport(entries, before);
-  const result = await LearningCache.applyRules(fresh);
+  const { stored, epoch } = await LearningCache.readStored();
+  const { fresh, differing, ...counts } = compareImport(entries, stored);
+  const result = await LearningCache.applyRules(fresh, { epoch });
   if (result.stale) {
     showRulesNotice('Import stopped: rules were cleared while importing. Nothing was saved.', 'error');
     await loadLearnedRules();
     return;
   }
-  const changed = result.added > 0 || result.updated > 0;
-  if (changed) await ExactResultCache.clear();
-  const after = await LearningCache.getStoredRules();
+  const undo = result.undo ?? null;
+  if (undo) await ExactResultCache.clear();
   await loadLearnedRules();
   Object.assign(result, counts, countAlteredRules(fresh));
   const refused = result.invalid || result.repeated || result.unprocessed;
   const altered = result.shortened || result.recoloured || result.keptColours || result.unmatched;
   const summary = describeImport(result, refused ? 'Import incomplete' : altered ? 'Import finished with changes' : 'Import finished');
   const type = refused || altered ? 'warning' : 'success';
-  const undo = changed ? { before, after } : null;
   if (!differing.length) {
     showRulesNotice(summary, type, { undo });
     return;
   }
   const question = differing.length === 1 ? '1 rule in the file differs from yours. Keep yours or use the file?'
     : `${plural(differing.length, 'rule')} in the file differ from yours. Keep yours or use the file?`;
-  showRulesNotice(`${summary} ${question}`, 'warning', { undo, choice: { differing, summary, type } });
+  showRulesNotice(`${summary} ${question}`, 'warning', { undo, choice: { differing, summary, type, epoch } });
 }
 
 btnKeepMine.addEventListener('click', () => {
@@ -2476,26 +2498,25 @@ btnKeepMine.addEventListener('click', () => {
 
 btnUseFile.addEventListener('click', async () => {
   if (!importChoice) return;
-  const { summary, type, differing } = importChoice;
+  const { summary, type, differing, epoch } = importChoice;
   const undo = rulesUndo;
   clearRulesNotice();
   try {
     const entries = differing.map(item => item.entry);
-    const current = await LearningCache.getStoredRules();
-    const result = await LearningCache.applyRules(entries);
+    const result = await LearningCache.applyRules(entries, { epoch });
     if (result.stale) {
       showRulesNotice('Rules were cleared meanwhile, so nothing was replaced.', 'error');
       await loadLearnedRules();
       return;
     }
     await ExactResultCache.clear();
-    const after = await LearningCache.getStoredRules();
     await loadLearnedRules();
     // One Undo takes back the whole import, unless the rules changed elsewhere in between.
-    const untouched = undo && JSON.stringify(undo.after) === JSON.stringify(current);
+    const whole = undo && result.undo && LearningCache.sameRules(undo.after, result.undo.before)
+      ? { ...result.undo, before: undo.before } : result.undo ?? undo;
     const altered = describeAltered(countAlteredRules(entries));
     showRulesNotice(`${summary} ${plural(result.updated + result.added, 'rule')} taken from the file.${altered}`,
-      altered ? 'warning' : type, { undo: { before: untouched ? undo.before : current, after } });
+      altered ? 'warning' : type, { undo: whole });
   } catch (err) {
     showRulesNotice(`Import failed: ${err.message}. Saved rules may be unchanged; check the list.`, 'error');
   }
@@ -2622,7 +2643,7 @@ prefCollapseGroups.addEventListener('change', async (e) => {
 // Reactive Storage Synchronization across windows/popups
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
-  followStoredFields(changes);
+  followStoredFields(changes, areaName);
   if (areaName === 'sync') {
     if (changes.provider) {
       const newProv = resolveProvider(changes.provider.newValue);

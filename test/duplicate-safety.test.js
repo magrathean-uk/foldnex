@@ -11,6 +11,9 @@ function fixture(extra = []) {
   ];
   const initial = tabs.map(tab => ({ ...tab }));
   globalThis.chrome = { tabs: {
+    async query({ windowId }) {
+      return tabs.filter(tab => tab.windowId === windowId && !tab.missing).map(tab => ({ ...tab }));
+    },
     async get(id) {
       const tab = tabs.find(item => item.id === id);
       if (!tab) throw new Error('tab missing');
@@ -41,6 +44,46 @@ test('rechecks the survivor before each removal', async () => {
   };
   assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 0 });
   assert.deepEqual(tabs.map(tab => tab.id), [1, 3]);
+});
+
+test('a copy that is pinned, played or shown between two reads is not closed', async () => {
+  for (const change of [{ pinned: true }, { audible: true }, { active: true }, { splitViewId: 4 }]) {
+    const { tabs, initial } = fixture();
+    tabs.pop();
+    initial.pop();
+    const [survivor, copy] = tabs;
+    const { get, query, remove } = chrome.tabs;
+    let reads = 0;
+    // The person acts just before the second read.
+    const before = read => async argument => {
+      if (++reads === 2) {
+        if (change.active) survivor.active = false;
+        Object.assign(copy, change);
+      }
+      return read(argument);
+    };
+    Object.assign(chrome.tabs, { get: before(get), query: before(query) });
+    const closedAs = [];
+    chrome.tabs.remove = async id => {
+      closedAs.push({ ...copy });
+      return remove(id);
+    };
+    await eliminateDuplicateTabs(initial, 7);
+    const [key] = Object.keys(change);
+    assert.ok(closedAs.every(tab => tab[key] !== change[key]), key);
+  }
+});
+
+test('a drag that hides the tabs for a moment does not keep a copy open', async () => {
+  const { tabs, initial } = fixture();
+  const { query } = chrome.tabs;
+  let tries = 0;
+  chrome.tabs.query = async options => {
+    if (++tries < 3) throw new Error('Tabs cannot be queried right now (user may be dragging a tab).');
+    return query(options);
+  };
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 2, refused: 0 });
+  assert.deepEqual(tabs.map(tab => tab.id), [1]);
 });
 
 test('leaves candidates with a pending navigation or different privacy state', async () => {

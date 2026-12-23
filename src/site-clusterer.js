@@ -390,7 +390,8 @@ function isPrivateNetworkHost(host) {
 function resolveSite(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    // A final dot names the same host.
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
     if (!host) throw new Error('Missing host');
 
     if (isLocalDevelopmentHost(host)) {

@@ -145,7 +145,8 @@ export function sanitizeUrl(rawUrl, { maxPath = 80 } = {}) {
       }
     }
 
-    let host = parsed.hostname.replace(/^www\./, '').toLowerCase();
+    // A final dot names the same host.
+    let host = parsed.hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase();
     let pathname = parsed.pathname.replace(/\/+$/, ''); // strip trailing slashes
     if (pathname.length > maxPath) {
       pathname = pathname.slice(0, maxPath) + '…';
@@ -378,9 +379,16 @@ function decodeLetters(text) {
   });
 }
 
-/** Rules are compared under this key: the readable form in lower case. */
+/**
+ * Rules are compared under this key: the readable form in lower case. A letter
+ * that the matcher does not take for its small form, such as the Turkish İ,
+ * stays as it is, or the saved rule would no longer match its own address.
+ */
 function patternKey(pattern) {
-  return decodeLetters(pattern).toLowerCase();
+  return decodeLetters(pattern).replace(/[A-Z\u0080-\uFFFF]/g, char => {
+    const lower = char.toLowerCase();
+    return lower.length === 1 && foldRuleCase(lower) === foldRuleCase(char) ? lower : char;
+  });
 }
 
 /** Top-level names, registry endings such as co.uk, and hosts shared by many sites. */
@@ -421,7 +429,8 @@ function readPatternHost(pattern) {
 /** A rule prepared for matching, or null when it never matches. */
 function compileRule(rule) {
   if (!isValidRule(rule) || (rule.confidence ?? 1.0) < RULE_MATCH_THRESHOLD) return null;
-  const pattern = decodeLetters(rule.pattern.trim().replace(/\*+/g, '*'));
+  // As in readPage, the final dot of a host does not count.
+  const pattern = decodeLetters(rule.pattern.trim().replace(/\*+/g, '*')).replace(/^([^/]*)\.(?=\/|$)/, '$1');
   const { base, below } = readPatternHost(pattern);
   if (!base) return null;
   // A rule for a site and everything below it is compared as if every address
@@ -448,7 +457,7 @@ function readPage(url) {
   const pageUrl = String(url).replace(/^view-source:/i, '');
   let host;
   try {
-    host = new URL(pageUrl).hostname.replace(/^www\./, '').toLowerCase();
+    host = new URL(pageUrl).hostname.replace(/^www\./, '').replace(/\.$/, '').toLowerCase();
   } catch {
     return null; // a non-standard URL
   }
@@ -751,6 +760,10 @@ export class LearningCache {
    * Entries: { pattern, category, color?, confidence?, matchCount?, createdAt? }.
    * A group name has one colour: the colour chosen last goes to every rule with
    * that name. An entry without a known colour takes the one already in use.
+   * `options.replaces` names the stored records, as getStoredRules returned them,
+   * whose place the entry takes. Two older records can share one pattern, so the
+   * pattern does not say which of them is meant. `undo` in the result is what
+   * restoreRules needs to take a write back.
    */
   static async applyRules(entries, options = {}) {
     const result = { added: 0, updated: 0, invalid: 0, reserved: 0, repeated: 0, unprocessed: 0, total: 0, stale: false };
@@ -770,10 +783,17 @@ export class LearningCache {
       const colours = new Map();
       const now = Date.now();
       let changed = false;
-      // An edit that renames the pattern swaps one record for another, so the
-      // old record's slot counts as free for the capacity check.
-      const replaceKey = typeof options.replacePattern === 'string' ? patternKey(options.replacePattern) : null;
-      const replaced = replaceKey !== null && indexByKey.has(replaceKey) ? next[indexByKey.get(replaceKey)] : null;
+      const places = [];
+      for (const record of options.replaces || []) {
+        const place = next.findIndex((rule, index) => !places.includes(index) && recordText(rule) === recordText(record));
+        if (place >= 0) places.push(place);
+      }
+      // The first record named keeps its place when several have the new pattern.
+      for (const place of [...places].reverse()) {
+        if (typeof next[place]?.pattern === 'string') indexByKey.set(patternKey(next[place].pattern), place);
+      }
+      // These records go, so their slots count as free for the capacity check.
+      const replaced = new Set(places.map(place => next[place]));
 
       for (const entry of list) {
         const { rule, code } = this.normaliseRule(entry);
@@ -787,7 +807,7 @@ export class LearningCache {
 
         const index = indexByKey.get(rule.pattern);
         const previous = index === undefined ? null : next[index];
-        if (previous === null && next.length - (replaced ? 1 : 0) >= this.MAX_RULES) { result.unprocessed++; continue; }
+        if (previous === null && next.length - replaced.size >= this.MAX_RULES) { result.unprocessed++; continue; }
 
         const confidence = typeof entry.confidence === 'number' && entry.confidence >= 0 && entry.confidence <= 1
           ? entry.confidence : 1.0;
@@ -823,15 +843,16 @@ export class LearningCache {
       }
 
       let written = next;
-      if (replaced && (result.added || result.updated) && !seen.has(replaceKey)) {
-        written = next.filter(rule => rule !== replaced);
-      }
+      if (changed) written = next.filter(rule => !replaced.has(rule));
       written = written.map(rule => {
         const color = isValidRule(rule) ? colours.get(rule.category.trim().toLowerCase()) : undefined;
         return color && rule.color !== color ? { ...rule, color } : rule;
       });
       result.total = written.length;
-      if (changed && !await setUnlessReset(epoch, { [this.STORAGE_KEY]: written })) {
+      if (!changed) return;
+      if (await setUnlessReset(epoch, { [this.STORAGE_KEY]: written })) {
+        result.undo = { before: stored, after: written, epoch };
+      } else {
         result.stale = true;
         result.total = stored.length;
       }
@@ -842,7 +863,8 @@ export class LearningCache {
   /**
    * Delete the rules with this pattern, or one stored record as getStoredRules
    * returned it, which also removes a record without a usable pattern. Every
-   * other record stays as it is. Returns whether something was removed.
+   * other record stays as it is. Returns what restoreRules needs to undo it, or
+   * null when nothing was removed.
    */
   static async deleteRule(target, options) {
     const byPattern = typeof target === 'string';
@@ -855,27 +877,34 @@ export class LearningCache {
   }
 
   /**
-   * Undo a change: put `previous` back as the stored list, record by record as
-   * it was. Both lists come from getStoredRules, before and after the change;
-   * nothing is written, and the answer is false, when the rules changed since.
+   * Undo a change: put `before` back as the stored list, record by record as
+   * it was. Both lists and the epoch come from the write itself, so a rule saved
+   * elsewhere just before it is not lost. Nothing is written, and the answer is
+   * false, when the rules changed or were cleared since.
    */
-  static async restoreRules(previous, current, options) {
-    if (!Array.isArray(previous) || !Array.isArray(current)) return false;
-    const listText = list => JSON.stringify(list.map(recordText));
-    return this.rewriteStored(options, stored => (listText(stored) === listText(current) ? previous : stored));
+  static async restoreRules({ before, after, epoch }) {
+    return Boolean(await this.rewriteStored({ epoch }, stored => (this.sameRules(stored, after) ? before : stored)));
   }
 
-  /** Write the list that `change` makes of the stored one, unless both are the same. */
+  /** Whether two lists hold the same stored records, whatever the order of their fields. */
+  static sameRules(list, other) {
+    return JSON.stringify(list.map(recordText)) === JSON.stringify(other.map(recordText));
+  }
+
+  /**
+   * Write the list that `change` makes of the stored one, unless both are the
+   * same. Returns both lists and their epoch, or null when nothing was written.
+   */
   static async rewriteStored(options, change) {
     const origin = await writeOrigin(options);
-    let written = false;
+    let written = null;
     await serializeWrite(async () => {
       const { stored, epoch } = await this.readStored();
       if (epoch !== origin) return;
       const next = change(stored);
       if (next === stored || (next.length === stored.length && next.every((rule, index) => rule === stored[index]))) return;
       if (!await setUnlessReset(epoch, { [this.STORAGE_KEY]: next })) return;
-      written = true;
+      written = { before: stored, after: next, epoch };
       if (await readResetEpoch() !== epoch) return;
       // Plan memory does not depend on rules: rules are applied as
       // locked groups at plan time, so only whole cached results go stale.

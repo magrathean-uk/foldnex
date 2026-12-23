@@ -2205,6 +2205,82 @@ test('Undo puts a removed rule back as it was, also one that was only observed',
   assert.equal(options.byId('btnUndoRules').classList.contains('hidden'), true);
 });
 
+test('Undo keeps a rule that was saved elsewhere at the moment of the removal', async () => {
+  const options = await openOptions({ realRules: savedRules(2) });
+  const remove = RealLearningCache.deleteRule;
+  RealLearningCache.deleteRule = async function (...args) {
+    RealLearningCache.deleteRule = remove;
+    await RealLearningCache.applyRules([{ pattern: 'new.example/*', category: 'New' }]);
+    return remove.apply(this, args);
+  };
+  try { await buttonIn(rowsOf(options)[0], 'Remove').fire('click'); } finally { RealLearningCache.deleteRule = remove; }
+  await options.byId('btnUndoRules').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.pattern), ['site0.example/*', 'site1.example/*', 'new.example/*']);
+});
+
+test('rules cleared elsewhere come back neither with Undo nor with Use the file', async () => {
+  const undone = await openOptions({ realRules: savedRules(1) });
+  await buttonIn(rowsOf(undone)[0], 'Remove').fire('click');
+  await RealLearningCache.resetRules();
+  await undone.byId('btnUndoRules').fire('click');
+  assert.match(noticeText(undone), /^Not undone/);
+  assert.equal(undone.local[RULES_KEY]?.length ?? 0, 0);
+
+  const imported = await openOptions({ realRules: savedRules(1) });
+  await importFile(imported, JSON.stringify([{ pattern: 'site0.example/*', category: 'From the file' }]));
+  await RealLearningCache.resetRules();
+  await imported.byId('btnUseFile').fire('click');
+  assert.match(noticeText(imported), /Rules were cleared meanwhile/);
+  assert.equal(imported.local[RULES_KEY]?.length ?? 0, 0);
+});
+
+test('of two records with the same path in two spellings, the opened one changes, and the other only on request', async () => {
+  const before = [savedRule(1, { pattern: 'a.example/café/*', category: 'Older' }), savedRule(2, { pattern: 'a.example/caf%c3%a9/*', category: 'Coffee' })];
+  for (const [opened, other] of [[0, 'Coffee'], [1, 'Older']]) {
+    const options = await openOptions({ realRules: structuredClone(before) });
+    await buttonIn(rowsOf(options)[opened], 'Edit').fire('click');
+    options.byId('newRuleCategory').value = 'New name';
+    await options.byId('btnAddRule').fire('click');
+    assert.match(options.byId('ruleReplaceText').textContent, new RegExp(`^A rule for .* already sends tabs to “${other}”`));
+    assert.deepEqual(options.local[RULES_KEY], before);
+    await options.byId('btnConfirmReplace').fire('click');
+    assert.deepEqual(options.local[RULES_KEY].map(rule => [rule.pattern, rule.category]), [['a.example/café/*', 'New name']]);
+  }
+  // A new pattern leaves the other record alone without a question.
+  const options = await openOptions({ realRules: structuredClone(before) });
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRulePattern').value = 'a.example/tea/*';
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.category), ['Coffee', 'Older']);
+});
+
+test('a rule that is moved to a group by an edit or a file takes the colour of the group, unless one is chosen', async () => {
+  const before = [savedRule(1, { category: 'Work', color: 'blue' }), savedRule(2, { category: 'Work', color: 'green', updatedAt: 5 }), savedRule(3, { category: 'Home' })];
+  const colours = options => options.local[RULES_KEY].map(rule => rule.color);
+  const open = () => openOptions({ realRules: structuredClone(before) });
+
+  const edited = await open();
+  await buttonIn(rowsOf(edited)[0], 'Edit').fire('click');
+  assert.equal(edited.byId('newRuleColor').value, 'green', 'the form shows what will be saved');
+  edited.byId('newRulePattern').value = 'site1.example/x/*';
+  await edited.byId('btnAddRule').fire('click');
+  assert.deepEqual(colours(edited), ['green', 'blue', 'green']);
+
+  const chosen = await open();
+  await buttonIn(rowsOf(chosen)[0], 'Edit').fire('click');
+  chosen.byId('newRuleColor').value = 'red';
+  await chosen.byId('newRuleColor').fire('change');
+  await chosen.byId('btnAddRule').fire('click');
+  assert.deepEqual(colours(chosen), ['red', 'red', 'blue']);
+
+  const imported = await open();
+  await importFile(imported, JSON.stringify([{ pattern: 'site3.example/*', category: 'Work', color: 'blue' }]));
+  assert.deepEqual(imported.byId('rulesNoticeList').children.map(item => item.textContent),
+    ['site3.example/*: “Home” becomes “Work”, blue becomes green']);
+  await imported.byId('btnUseFile').fire('click');
+  assert.deepEqual(colours(imported), ['green', 'green', 'green']);
+});
+
 test('stored records that are no rules are listed as invalid and can only be removed', async () => {
   const options = await openOptions({ realRules: [null, savedRule(1), { pattern: 7, note: 'hand edited' }] });
   assert.equal(rowsOf(options).length, 3);
@@ -2662,6 +2738,32 @@ test('a model or key stored elsewhere shows in an open form, and Save does not w
     await edited.byId(form.save).fire('click');
     assert.equal(edited.sync[form.modelName], 'typed-model');
     assert.equal(edited.byId(form.status).textContent, 'Saved.');
+  }
+});
+
+test('a key that another device still syncs does not reach the key field', async () => {
+  for (const form of FORMS) {
+    const options = await openOptions({ sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-local-key' } });
+    await options.updateSync({ [form.keyName]: 'synthetic-key-elsewhere' });
+    assert.equal(options.byId(form.key).value, 'synthetic-local-key', form.provider);
+    await options.updateSync({ [form.keyName]: undefined });
+    assert.equal(options.byId(form.key).value, 'synthetic-local-key', form.provider);
+  }
+});
+
+test('a change that lands while a form is being read is shown, and Save does not replace it with the default model', async () => {
+  for (const form of FORMS) {
+    const options = await openOptions({
+      sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-key' }, realRules: [],
+      // Another page stores a model after this read and before its answer is used.
+      savedSettingsResponse: async (_, { [form.modelName]: later, ...earlier }) => {
+        if (!later) await chrome.storage.sync.set({ [form.modelName]: 'newer-model' });
+        return earlier;
+      }
+    });
+    assert.equal(options.byId(form.model).value, 'newer-model', form.provider);
+    await options.byId(form.save).fire('click');
+    assert.equal(options.sync[form.modelName], 'newer-model', form.provider);
   }
 });
 

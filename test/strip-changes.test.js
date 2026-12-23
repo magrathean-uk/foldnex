@@ -687,3 +687,112 @@ test('a new tab that closes just before upkeep places it does not keep the other
     provider.restore();
   }
 });
+
+test('a tab the person took out of its group stays out, also after a kept strip, a refusal and further new tabs', async () => {
+  const W = 852;
+  const tabs = makeTabs(W, 85200, { count: 40 });
+  installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  const run = async (id, title) => {
+    const added = addTab(tabs, id, title);
+    assert.equal((await quiet(() => executeTabGrouping(W, OPENAI))).source, 'plan-upkeep');
+    return added;
+  };
+  try {
+    await executeTabGrouping(W, OPENAI);
+    const travel = tabs[2].groupId;
+    const planned = tabs[8];
+    planned.groupId = -1;
+    const later = await run(85290, 'React hooks testing guide');
+    assert.deepEqual([planned.groupId, later.groupId], [-1, tabs[0].groupId]);
+
+    // The person takes out the tab upkeep placed, whose title then changes by itself.
+    later.groupId = -1;
+    later.title = '(2) React hooks testing guide';
+    const group = chrome.tabs.group;
+    chrome.tabs.group = async () => { throw new Error('Synthetic refusal'); };
+    const refused = await run(85291, 'Rust borrow checker lifetimes');
+    chrome.tabs.group = group;
+    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'plan-upkeep');
+    assert.equal(refused.groupId, tabs[0].groupId, 'the refused tab is tried again');
+    assert.deepEqual([planned.groupId, later.groupId], [-1, -1]);
+
+    tabs[4].groupId = travel;
+    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'kept-changes');
+    const last = await run(85292, 'Kyoto hotel deals in autumn');
+    assert.deepEqual([planned.groupId, later.groupId, tabs[4].groupId, last.groupId], [-1, -1, travel, travel]);
+    assert.equal(provider.requests.length, 1);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('ordinary tabs in the Socials group, dragged there or beside a social tab in a split view, are not new tabs', async () => {
+  for (const [W, split] of [[853, false], [854, true]]) {
+    const tabs = makeTabs(W, W * 100, { count: 15 });
+    const social = addTab(tabs, W * 100 + 80, 'A post');
+    social.url = 'https://x.com/example/status/1';
+    const moved = split ? [tabs[14]] : [tabs[4], tabs[8], tabs[12]];
+    if (split) social.splitViewId = tabs[14].splitViewId = 7;
+    installBrowser(tabs, { liveGroups: true });
+    const provider = installProvider();
+    try {
+      await executeTabGrouping(W, OPENAI);
+      if (!split) {
+        for (const tab of moved) tab.groupId = social.groupId;
+        assert.equal((await executeTabGrouping(W, OPENAI)).source, 'kept-changes');
+      }
+      const added = addTab(tabs, W * 100 + 90, 'React hooks testing guide');
+      assert.equal((await executeTabGrouping(W, OPENAI)).source, 'plan-upkeep');
+      assert.equal(added.groupId, tabs[0].groupId);
+      assert.ok(moved.every(tab => tab.groupId === social.groupId));
+      assert.equal(provider.requests.length, 1);
+    } finally {
+      provider.restore();
+    }
+  }
+});
+
+test('a tab without a slot is still tried after the person moved another tab', async () => {
+  const W = 855;
+  const tabs = makeTabs(W, 85500, { count: 40 });
+  installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider({
+    answer: rows => ({ folders: Array.from({ length: 10 }, (_, index) => ({ name: `Topic ${'ABCDEFGHIJ'[index]}`, ids: rows.map(([id]) => id).filter(id => id % 10 === index) })) })
+  });
+  try {
+    await executeTabGrouping(W, OPENAI);
+    assert.equal(new Set(tabs.map(tab => tab.groupId)).size, 10);
+    addTab(tabs, 85590, 'Sourdough starter hydration');
+    assert.equal((await executeTabGrouping(W, OPENAI)).unplacedTabs, 1);
+    tabs[0].groupId = tabs[1].groupId;
+    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'kept-changes');
+    addTab(tabs, 85591, 'Municipal swimming timetable');
+    const result = await executeTabGrouping(W, OPENAI);
+    assert.deepEqual([result.source, result.unplacedTabs], ['plan-upkeep', 2]);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a tab pinned or moved to another window while an earlier group is placed is left alone', async () => {
+  for (const [W, change] of [[856, { pinned: true }], [857, { windowId: 9857 }]]) {
+    const tabs = makeTabs(W, W * 100);
+    const browser = installBrowser(tabs, { liveGroups: true });
+    const provider = installProvider();
+    const update = chrome.tabGroups.update;
+    chrome.tabGroups.update = async (...details) => {
+      Object.assign(tabs[3], change);
+      return update(...details);
+    };
+    try {
+      const result = await executeTabGrouping(W, OPENAI);
+      assert.equal(result.outcome, 'complete');
+      assert.equal(browser.calls.group.length, 2);
+      assert.ok(browser.calls.group.every(({ tabIds }) => !tabIds.includes(tabs[3].id)));
+      assert.equal(tabs[3].groupId, -1);
+    } finally {
+      provider.restore();
+    }
+  }
+});

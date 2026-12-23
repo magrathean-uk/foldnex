@@ -121,7 +121,7 @@ function duplicateTitle(tab) {
 }
 
 /** Whether a tab is one half of a split view. Chrome reports splitViewId from version 140. */
-function inSplitView(tab) {
+export function inSplitView(tab) {
   return Number.isInteger(tab?.splitViewId) && tab.splitViewId !== (chrome.tabs?.SPLIT_VIEW_ID_NONE ?? -1);
 }
 
@@ -449,15 +449,18 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
   const inWindow = tab => tab.windowId === windowId && Boolean(tab.incognito) === incognito;
   // Both copies as they are now, or null when the candidate must stay open.
   const readPair = async (survivorId, candidateId, joined) => {
-    const liveCandidate = await chrome.tabs.get(candidateId);
-    // Re-read the distinct survivor immediately before each removal.
-    const liveSurvivor = await chrome.tabs.get(survivorId);
+    // One read for both, immediately before each removal: with two, the first
+    // copy could be pinned or start playing during the second.
+    const live = await chrome.tabs.query({ windowId });
+    const liveCandidate = live.find(tab => tab.id === candidateId);
+    const liveSurvivor = live.find(tab => tab.id === survivorId);
+    if (!liveCandidate || !liveSurvivor) return null;
     // The same choice again on the live pair: still one page, and still this
     // copy to close. Joining a group moved the survivor, so its place in the
     // strip no longer counts then.
     const survivor = joined ? { ...liveSurvivor, index: -1 } : liveSurvivor;
-    const [live] = findDuplicateTabs([survivor, liveCandidate].filter(inWindow));
-    return live?.survivor.id === survivorId && live.closing.length > 0 ? { liveCandidate, liveSurvivor } : null;
+    const [found] = findDuplicateTabs([survivor, liveCandidate].filter(inWindow));
+    return found?.survivor.id === survivorId && found.closing.length > 0 ? { liveCandidate, liveSurvivor } : null;
   };
 
   // A group closes with its last tab, so the survivor joins it before the close.
@@ -488,7 +491,8 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
       let joinedGroup = null;
       let proven = false;
       try {
-        let pair = await readPair(survivor.id, candidate.id, joined);
+        // Chrome does not list the tabs either while one is being dragged.
+        let pair = await edit(() => readPair(survivor.id, candidate.id, joined));
         if (pair && needsGroup(pair)) {
           await edit(async recheck => {
             if (recheck) pair = await readPair(survivor.id, candidate.id, joined);
@@ -498,7 +502,7 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
             joinedGroup = groupId;
             joined = true;
           });
-          if (pair) pair = await readPair(survivor.id, candidate.id, joined);
+          if (pair) pair = await edit(() => readPair(survivor.id, candidate.id, joined));
         }
         proven = Boolean(pair);
       } catch (err) {
@@ -798,19 +802,22 @@ function withPages(tabGroups, pages) {
 }
 
 /**
- * The model plan that upkeep counts against: each unlocked tab it covers with
- * a short digest of its title and address, and its groups without locked
- * tabs. No title or URL is kept.
+ * The model plan that upkeep counts against: each unlocked tab with a short
+ * digest of its title and address, and the plan's groups without locked tabs.
+ * A tab the person took out of its group, or put in the group of a rule, is in
+ * none of these groups but still known, so upkeep does not take it for a new
+ * one. `waiting` are tabs that still have to be placed. No title or URL is kept.
  */
-function planBase(groups, fingerprints, locked) {
+function planBase(groups, fingerprints, locked, waiting = []) {
   const lockedIds = new Set((locked || []).flatMap(group => group.tabIds || []));
+  const left = new Set([...lockedIds, ...waiting]);
   const baseGroups = groups
     .filter(group => !isLockedPlanGroup(group))
     .map(group => ({ ...group, tabIds: (group.tabIds || []).filter(id => !lockedIds.has(id)) }))
     .filter(group => group.tabIds.length > 0);
-  const tabs = baseGroups.flatMap(group => group.tabIds)
-    .filter(id => fingerprints.has(id))
-    .map(id => [id, fingerprints.get(id).slice(0, DIGEST_CHARS)]);
+  const tabs = [...fingerprints]
+    .filter(([id]) => !left.has(id))
+    .map(([id, fingerprint]) => [id, fingerprint.slice(0, DIGEST_CHARS)]);
   return { tabs, groups: baseGroups };
 }
 
@@ -2124,7 +2131,8 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
             .filter(id => moves.get(id) === null || (!appliedIds.has(id) && !ownedBefore.has(id)));
           Object.assign(upkeep, { moves, updates, previousOwners });
           // A new tab the last result already placed is not placed again (the
-          // user may have dragged it out); it still counts as new against the base.
+          // user may have dragged it out); while it is in a group it still counts
+          // as new against the base.
           // One that moved to another page since is found by placeUpkeepOnStrip.
           upkeep.newIds = [...new Set([...upkeep.freshIds.filter(id => !appliedIds.has(id)), ...lockedNew])];
           resultSource = 'plan-upkeep';
@@ -2189,6 +2197,12 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
     qualityValues = quality.values;
     qualityCodes = quality.codes;
     qualityAssessed = true;
+    // In a kept strip, a tab without a group that the plan does not know has not
+    // found a slot yet, so later clicks go on trying to place it.
+    const knownPages = new Map(storedBase?.tabs);
+    const waiting = kept && fingerprints
+      ? groupableTabs.filter(tab => !inTabGroup(tab) && knownPages.get(tab.id) !== fingerprints.get(tab.id).slice(0, DIGEST_CHARS)).map(tab => tab.id)
+      : [];
     planForStore = {
       K: keepsPolicy ? MAX_GROUPS : ceiling,
       signature: planSignature(finalGroups),
@@ -2205,7 +2219,7 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
       // review-only click; a click on another scope or engine ends it. New
       // tabs then join the groups as the person has them.
       base: binding && planEngine && (planApplied || resultSource === 'exact-cache' || (kept && storedBase))
-        ? { scope: binding.scope, ...planBase(finalGroups, fingerprints, locked) }
+        ? { scope: binding.scope, ...planBase(finalGroups, fingerprints, locked, waiting) }
         : storedBase
     };
 
@@ -2268,6 +2282,16 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
         if (planForStore.applied) planForStore.applied.groups = finalGroups;
         planForStore.reviewGroupId = onStrip.reviewGroupId;
         planForStore.placements = onStrip.placements;
+        // A tab the last result had in a group and that has none now was taken
+        // out by the person: known from here on, or a later click, which no
+        // longer finds it in that result, would take it for a new tab.
+        const lockedIds = new Set(locked.flatMap(group => group.tabIds || []));
+        const takenOut = storedApplied.groups.flatMap(group => group.tabIds || [])
+          .filter(id => fingerprints.has(id) && !groupedIds.has(id) && !lockedIds.has(id));
+        planForStore.base = {
+          ...storedBase,
+          tabs: [...new Map([...storedBase.tabs, ...takenOut.map(id => [id, fingerprints.get(id).slice(0, DIGEST_CHARS)])])]
+        };
       }
     } else if (kept) {
       if (planForStore) {
@@ -2553,7 +2577,7 @@ function matchLiveGroups(groups, liveTabMap, liveGroups) {
  * With `collapse`, a new group is collapsed unless it holds the active tab:
  * Chrome would leave the page the person is reading for another one.
  * `edit` is the operation's createStripEditor(); `keep` is a further check a
- * tab must pass whenever it is read again before a retry.
+ * tab must pass when it is read again just before it is grouped.
  */
 async function placeGroups(finalGroups, windowId, {
   incognito = false, collapse = false, liveTabs = null, liveGroups = null, edit = createStripEditor(), keep = () => true
@@ -2634,26 +2658,19 @@ async function placeGroups(finalGroups, windowId, {
     attempted++;
     let groupId = null;
     let ids = validTabIds;
-    // The group's ID, or null when a recheck finds no tab left to group.
-    const place = async recheck => {
-      if (recheck) {
-        const survivingIds = [];
-        for (const id of validTabIds) {
-          const t = await chrome.tabs.get(id).catch(goneUnlessDragged);
-          if (t && t.windowId === windowId && !t.pinned && keep(t)) {
-            survivingIds.push(id);
-            liveTabMap.set(id, t);
-          }
-        }
-        ids = survivingIds;
-        if (ids.length === 0) return null;
-        // A live group none of them is in any more may be gone: create one instead.
-        if (kept && !ids.some(id => liveTabMap.get(id).groupId === kept.id)) kept = null;
-      }
+    // The group's ID, or null when no tab is left to group.
+    const place = async () => {
+      // Read every time: while the groups before this one were placed, the
+      // person may have pinned a tab, closed it or moved it to another window.
+      const now = new Map((await chrome.tabs.query({ windowId })).map(tab => [tab.id, tab]));
+      ids = validTabIds.filter(id => now.has(id) && !now.get(id).pinned && keep(now.get(id)));
+      if (ids.length === 0) return null;
+      for (const id of ids) liveTabMap.set(id, now.get(id));
+      // A live group none of them is in any more may be gone: create one instead.
+      if (kept && !ids.some(id => liveTabMap.get(id).groupId === kept.id)) kept = null;
       if (!kept) return chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
-      // The person may have moved the group to another window since it was read.
+      // One of its tabs was just read in this window, so the group is here too.
       const isHere = async () => (await chrome.tabGroups.query({ windowId })).some(group => group.id === kept.id);
-      if (!await isHere()) throw new Error('The group is no longer in this window');
       const joining = ids.filter(id => liveTabMap.get(id).groupId !== kept.id);
       if (joining.length === 0) return kept.id;
       await chrome.tabs.group({ groupId: kept.id, tabIds: joining });
@@ -2669,7 +2686,7 @@ async function placeGroups(finalGroups, windowId, {
       // Group names stay out of logs: they can reveal browsing context.
       console.warn('[Foldnex] Retrying a group after a tab state change:', err?.message);
       try {
-        groupId = await edit(() => place(true));
+        groupId = await edit(place);
       } catch (retryErr) {
         groupsFailed++;
         console.error('[Foldnex] A group could not be placed:', retryErr?.message);

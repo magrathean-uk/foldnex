@@ -168,16 +168,34 @@ test('a pattern accepted by assessPattern matches its own sample through classif
   }
 });
 
-test('replacePattern swaps a record in place and keeps the rest, even at capacity', async () => {
+test('an edited record gives its place to the new one and the rest stays, even at capacity', async () => {
   const records = Array.from({ length: LearningCache.MAX_RULES }, (_, i) => rule(`s${i}.example/*`, `G${i}`));
   const local = installStorage(structuredClone(records));
-  const result = await LearningCache.applyRules([{ pattern: 'moved.example/*', category: 'Moved' }], { replacePattern: 's3.example/*' });
+  const result = await LearningCache.applyRules([{ pattern: 'moved.example/*', category: 'Moved' }], { replaces: [records[3]] });
   assert.deepEqual([result.added, result.unprocessed, result.total], [1, 0, LearningCache.MAX_RULES]);
   assert.ok(!local[KEY].some(r => r.pattern === 's3.example/*'));
   assert.deepEqual(local[KEY].filter(r => r.pattern !== 'moved.example/*'), records.filter(r => r.pattern !== 's3.example/*'));
   // Renaming to the same pattern only updates it.
-  await LearningCache.applyRules([{ pattern: 'S5.example/*', category: 'Same' }], { replacePattern: 's5.example/*' });
+  await LearningCache.applyRules([{ pattern: 'S5.example/*', category: 'Same' }], { replaces: [records[5]] });
   assert.equal(local[KEY].filter(r => r.pattern === 's5.example/*').length, 1);
+});
+
+test('a saved rule keeps a capital letter whose small form is another letter', async () => {
+  for (const letter of ['İ', 'ẞ', 'Ω', 'Å', 'ᾈ', 'É', 'Σ']) {
+    installStorage([]);
+    const url = `https://wiki.example/${encodeURIComponent(letter)}zmir`;
+    await LearningCache.applyRules([{ pattern: url, category: 'Trip' }]);
+    assert.equal((await LearningCache.classifyExplicit([{ id: 1, url }])).matchedTabIds.size, 1, letter);
+  }
+});
+
+test('a host written with its final dot is the same site, in the address and in the rule', async () => {
+  installStorage([rule('*.bank.example/*', 'Bank'), rule('shop.example./*', 'Shop'), rule('*.example./*', 'Everything', { confidence: 0.1 })]);
+  const { matchedTabIds } = await LearningCache.classifyExplicit([
+    'https://bank.example./account', 'https://www.bank.example./', 'https://my.bank.example./x',
+    'https://shop.example./basket', 'https://shop.example/basket', 'https://other.example./'
+  ].map((url, id) => ({ id, url })));
+  assert.deepEqual([...matchedTabIds].sort(), [0, 1, 2, 3, 4]);
 });
 
 test('a rule for a site and everything below it covers the site, the hosts below it and nothing else', async () => {

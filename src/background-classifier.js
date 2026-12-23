@@ -11,7 +11,7 @@
 import { isLoopbackUrl, PROVIDER_CATALOG, providerSettingKey } from './ai-engine.js';
 import { hashToken, WindowPlanStore } from './cache-engine.js';
 import { attachTabs } from './local-engine.js';
-import { buildLockedGroups, getGroupableTabs, getRunScope, loadGroupingSettings } from './grouper.js';
+import { buildLockedGroups, getGroupableTabs, getRunScope, inSplitView, loadGroupingSettings } from './grouper.js';
 import { REVIEW_GROUP_NAME } from './planner.js';
 
 export const NEW_TABS_KEY = 'foldnex_new_tabs_v1';
@@ -39,6 +39,11 @@ export function pageKey(url) {
 /** What a tab taken out of a group stays out for: its page, or the one still on its way. */
 function takenOutKey(tab) {
   return !tab?.url || tab.pendingUrl ? PAGE_PENDING : pageKey(tab.url);
+}
+
+/** Whether Chrome restored a tab, or put it to sleep, without loading its page. */
+function isAsleep(tab) {
+  return tab?.status === 'unloaded' || Boolean(tab?.discarded);
 }
 
 /**
@@ -89,6 +94,9 @@ export async function attachNewTab(tabId, { settings = null, signal = null } = {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab || tab.incognito || tab.pinned || !hasOwnTitle(tab)) return { placed: false, reason: 'tab' };
   if ((tab.groupId ?? NO_GROUP) !== NO_GROUP) return { placed: false, reason: 'grouped' };
+  // Chrome keeps both halves of a split view in one group, so the tab beside
+  // this one would move as well.
+  if (inSplitView(tab)) return { placed: false, reason: 'split' };
   const windowTabs = getGroupableTabs(await chrome.tabs.query({ windowId: tab.windowId }));
   if (windowTabs.some(item => item.incognito) || !windowTabs.some(item => item.id === tab.id)) return { placed: false, reason: 'tab' };
 
@@ -140,7 +148,7 @@ export async function attachNewTab(tabId, { settings = null, signal = null } = {
   const current = await chrome.tabs.get(tab.id).catch(() => null);
   if (!now.autoGroupNewTabs || getRunScope(now).groupingStrategy !== 'task') return { placed: false, reason: 'off' };
   if (!current || current.windowId !== tab.windowId || current.pinned || current.incognito
-    || (current.groupId ?? NO_GROUP) !== NO_GROUP || current.status !== 'complete'
+    || (current.groupId ?? NO_GROUP) !== NO_GROUP || inSplitView(current) || current.status !== 'complete'
     || current.url !== tab.url || (current.pendingUrl || '') !== (tab.pendingUrl || '') || current.title !== tab.title) {
     return { placed: false, reason: 'moved' };
   }
@@ -153,7 +161,8 @@ export async function attachNewTab(tabId, { settings = null, signal = null } = {
  * Tabs opened or navigated to a new page while Auto-group was on ("fresh"),
  * the subset still waiting to be auto-grouped ("candidates", with the window
  * they opened in and when their page had loaded), the page key of each tab
- * taken out of a group, and the page key every open tab last showed. Session
+ * taken out of a group, the page key every open tab last showed, and the
+ * restored tabs that have not loaded yet ("asleep"). Session
  * storage keeps them across service-worker restarts and drops them with the
  * browser session.
  */
@@ -176,7 +185,8 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
           fresh: new Set(Array.isArray(record.fresh) ? record.fresh : []),
           candidates: byTab(record.candidates),
           outKeys: byTab(record.out),
-          pages: byTab(record.pages)
+          pages: byTab(record.pages),
+          asleep: new Set(Array.isArray(record.asleep) ? record.asleep : [])
         };
         return state;
       });
@@ -194,7 +204,8 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
             fresh: [...state.fresh],
             candidates: Object.fromEntries(state.candidates),
             out: Object.fromEntries(state.outKeys),
-            pages: Object.fromEntries(state.pages)
+            pages: Object.fromEntries(state.pages),
+            asleep: [...state.asleep]
           }
         });
       }).catch(() => {});
@@ -240,7 +251,7 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
     },
     async forget(tabId) {
       const s = await ready();
-      const changed = [s.fresh, s.candidates, s.outKeys, s.pages].map(kept => kept.delete(tabId)).some(Boolean);
+      const changed = [s.fresh, s.candidates, s.outKeys, s.pages, s.asleep].map(kept => kept.delete(tabId)).some(Boolean);
       if (changed) await save();
     },
     /** Forget which tabs are new or taken out. The pages stay: they are noted with Auto-group off as well. */
@@ -259,16 +270,25 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
       await save();
     },
     /**
-     * Note the page a tab shows, unless `onlyFirst` and one is known. Returns
-     * the page known before; the write is not waited for.
+     * Note the page a tab shows, unless `onlyFirst` and one is known. `asleep`:
+     * the tab has yet to load it. Returns the page known before; the write is
+     * not waited for.
      */
-    async notePage(tabId, key, { onlyFirst = false } = {}) {
+    async notePage(tabId, key, { onlyFirst = false, asleep = false } = {}) {
       const s = await ready();
       const before = s.pages.get(tabId);
       if (before === key || (onlyFirst && before !== undefined)) return before;
       s.pages.set(tabId, key);
+      if (asleep) s.asleep.add(tabId);
       save();
       return before;
+    },
+    /** A tab loads: whether it was restored asleep and this is its first load. */
+    async wake(tabId) {
+      const s = await ready();
+      const woke = s.asleep.delete(tabId);
+      if (woke) save();
+      return woke;
     },
     /** Whether this browser session had no record yet when it was read. */
     async isFirstRun() {
@@ -334,7 +354,7 @@ export function createBackgroundClassifier({
     if (!await tracker.isFirstRun()) return;
     for (const tab of await globalThis.chrome?.tabs?.query?.({}) || []) {
       const address = tab.pendingUrl || tab.url;
-      if (!tab.incognito && address) await tracker.notePage(tab.id, pageKey(address), { onlyFirst: true });
+      if (!tab.incognito && address) await tracker.notePage(tab.id, pageKey(address), { onlyFirst: true, asleep: isAsleep(tab) });
     }
   }
   noteOpenTabs().catch(() => {});
@@ -437,7 +457,7 @@ export function createBackgroundClassifier({
       if (version !== configuration) return;
       // A tab Chrome restores without loading is not new.
       const address = tab.pendingUrl || tab.url;
-      if (autoGroup && tab.status !== 'unloaded' && !tab.discarded) {
+      if (autoGroup && !isAsleep(tab)) {
         await tracker.markNew(tab.id, {
           grouped: (tab.groupId ?? NO_GROUP) !== NO_GROUP,
           windowId: tab.windowId ?? null,
@@ -446,7 +466,7 @@ export function createBackgroundClassifier({
         });
       } else if (address) {
         // Without an address yet, the first one it reports is noted, not new.
-        await tracker.notePage(tab.id, pageKey(address));
+        await tracker.notePage(tab.id, pageKey(address), { asleep: isAsleep(tab) });
       }
     },
     async noteTabUpdated(tabId, changeInfo = {}, tab = {}, { autoGroup = false } = {}) {
@@ -474,6 +494,8 @@ export function createBackgroundClassifier({
         await tracker.markTakenOut([[tabId, out]]);
       }
 
+      // The first load of a restored tab can end at another address (a redirect).
+      const woke = (typeof changeInfo.url === 'string' || changeInfo.status === 'complete') && await tracker.wake(tabId);
       if (typeof changeInfo.url === 'string') {
         const key = pageKey(changeInfo.url);
         const page = await tracker.notePage(tabId, key);
@@ -482,7 +504,7 @@ export function createBackgroundClassifier({
         // page it already had is a reload, and a tab never seen before is old:
         // new ones are noted as they open.
         const known = out !== undefined || page !== undefined;
-        const reload = key === out || key === page || out === PAGE_PENDING;
+        const reload = woke || key === out || key === page || out === PAGE_PENDING;
         // A same-document change (fragment, history API, a map rewriting its
         // address as it pans) is never a new page.
         const sameDocument = tab?.status === 'complete' && changeInfo.status !== 'loading';

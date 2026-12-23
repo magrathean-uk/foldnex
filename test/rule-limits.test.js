@@ -98,7 +98,7 @@ test('manual additions and imports share one normalisation', () => {
 test('deleting a rule leaves records that cannot be read, and such a record can be deleted by itself', async () => {
   const odd = [{ pattern: 'x'.repeat(300), category: 'Long' }, { pattern: 7, note: 'hand edited' }, null];
   const local = installStorage([odd[0], ...stored(2), odd[1], odd[2]]);
-  assert.equal(await LearningCache.deleteRule('SITE0.example/*'), true);
+  assert.ok(await LearningCache.deleteRule('SITE0.example/*'));
   assert.deepEqual(local[KEY], [odd[0], stored(2)[1], odd[1], odd[2]]);
 
   assert.deepEqual(await LearningCache.getStoredRules(), local[KEY], 'the list for Settings holds every record');
@@ -106,26 +106,25 @@ test('deleting a rule leaves records that cannot be read, and such a record can 
   assert.deepEqual(LearningCache.describeRules(await LearningCache.getStoredRules()).map(state => state.code),
     ['invalid', 'active', 'invalid', 'invalid']);
 
-  assert.equal(await LearningCache.deleteRule((await LearningCache.getStoredRules())[2]), true);
-  assert.equal(await LearningCache.deleteRule(null), true);
+  assert.ok(await LearningCache.deleteRule((await LearningCache.getStoredRules())[2]));
+  assert.ok(await LearningCache.deleteRule(null));
   assert.deepEqual(local[KEY], [odd[0], stored(2)[1]]);
-  assert.equal(await LearningCache.deleteRule('absent.example/*'), false);
+  assert.equal(await LearningCache.deleteRule('absent.example/*'), null);
 });
 
 test('a deleted rule comes back as the record it was, unless the rules changed since', async () => {
   const observed = { ...stored(1)[0], source: 'ai_observation', confidence: 0.4 };
   const local = installStorage([...stored(3).slice(1), observed]);
   const before = await LearningCache.getStoredRules();
-  await LearningCache.deleteRule(observed.pattern);
-  const after = await LearningCache.getStoredRules();
-  assert.equal(after.length, 2);
-  assert.equal(await LearningCache.restoreRules(before, after), true);
+  const removed = await LearningCache.deleteRule(observed.pattern);
+  assert.equal(removed.after.length, 2);
+  assert.equal(await LearningCache.restoreRules(removed), true);
   assert.deepEqual(local[KEY], before);
 
-  await LearningCache.deleteRule(observed.pattern);
+  const undo = await LearningCache.deleteRule(observed.pattern);
   await LearningCache.applyRules([entry('later')]);
   const changed = structuredClone(local[KEY]);
-  assert.equal(await LearningCache.restoreRules(before, after), false);
+  assert.equal(await LearningCache.restoreRules(undo), false);
   assert.deepEqual(local[KEY], changed);
 });
 

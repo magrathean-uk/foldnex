@@ -465,3 +465,49 @@ test('most of a group\'s tabs decide who it is open to, and an even split closes
     worker.restore();
   }
 });
+
+test('a new tab in a split view is left alone, because its other half would move as well', async () => {
+  const worker = installWorker(74, { provider: 'offline', groupingStrategy: 'task', autoGroupNewTabs: true });
+  try {
+    const { add } = placer(worker, 74);
+    const other = add('Quarterly invoice template');
+    const opened = add('React hooks testing library guide');
+    other.splitViewId = opened.splitViewId = 5;
+    assert.equal((await attachNewTab(opened.id)).placed, false);
+
+    // Put into a split view while its place was being chosen.
+    other.splitViewId = opened.splitViewId = -1;
+    const { query } = chrome.tabGroups;
+    chrome.tabGroups.query = async options => {
+      other.splitViewId = opened.splitViewId = 5;
+      return query(options);
+    };
+    assert.equal((await attachNewTab(opened.id)).placed, false);
+    assert.deepEqual(worker.calls.group, []);
+
+    chrome.tabGroups.query = query;
+    other.splitViewId = opened.splitViewId = -1;
+    assert.equal((await attachNewTab(opened.id)).groupId, CODING);
+  } finally {
+    worker.restore();
+  }
+});
+
+test('the first load of a restored tab is not a new page, also when it is redirected after a worker restart', async () => {
+  const created = tab(6830, 68, 0, 'Kyoto hotel deals');
+  const already = { ...tab(6831, 68, 1, 'Kyoto hotel reviews'), status: 'unloaded' };
+  const ungrouped = { ...tab(6832, 68, 2, 'Kyoto hotel near station'), discarded: true };
+  const first = recorder({ open: [already, ungrouped] });
+  await first.classifier.noteTabCreated({ ...created, status: 'unloaded' }, ON);
+  await sleep(5);
+  await first.classifier.noteWindowUngrouped(68);
+  await first.tracker.flushed();
+
+  const { attached, classifier } = recorder({ store: first.store });
+  for (const item of [created, already, ungrouped]) {
+    await load(classifier, Object.assign(item, { discarded: false }), `https://www.site-${item.id}.com/moved`);
+    assert.deepEqual(attached, []);
+    await load(classifier, item, `https://www.site-${item.id}.com/next`);
+    assert.deepEqual(attached.splice(0), [item.id], 'the next page is new');
+  }
+});

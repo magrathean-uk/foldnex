@@ -200,6 +200,7 @@ async function runOperation(kind, windowId, work) {
       ...(closedBeforeFailure > 0 ? { duplicateTabsClosed: closedBeforeFailure } : {})
     };
   } finally {
+    await dropNamesOfRemovedGroups(windowId);
     // A late reply that already settled is not "still waiting".
     const settled = (lateSettledCount.get(windowId) || 0) !== settledBefore;
     showOutcome(windowId, kind, settled && result?.planPending ? { ...result, planPending: false } : result,
@@ -393,6 +394,16 @@ async function learnWaitingNames() {
   await Promise.all(namesInWork);
 }
 
+/** An operation ends: Chrome can report only later that it removed a group under a half-typed name. */
+async function dropNamesOfRemovedGroups(windowId) {
+  const waiting = [...waitingNames.values()].map(({ group }) => group).filter(group => group.windowId === windowId);
+  if (!waiting.length) return;
+  try {
+    const open = new Set((await chrome.tabGroups.query({})).map(group => group.id));
+    for (const { id } of waiting) if (!open.has(id)) dropWaitingName(id);
+  } catch { /* The groups are unknown, so the names keep waiting. */ }
+}
+
 /** Save the name and colour that the person gave these tabs. */
 async function learnGroupLook(group, tabs, epoch) {
   const named = tabs.filter(tab => tab.url);
@@ -477,8 +488,11 @@ chrome.tabGroups.onUpdated.addListener(group => {
 // Clean up memory registry when a tab group is closed
 chrome.tabGroups.onRemoved.addListener((group) => {
   // A name given just before is still learned, before its starting point goes.
+  // While Foldnex works on the window, its own change can have removed the group
+  // under a half-typed name; names from before the click were learned at the start.
+  const working = operations.activeWindow() === group.windowId;
   groupEvents = groupEvents
-    .then(() => learnWaitingName(group.id))
+    .then(() => (working ? dropWaitingName(group.id) : learnWaitingName(group.id)))
     .then(() => removeGroupState(group.id))
     .catch(err => {
       console.warn('[Foldnex] Failed to clear removed group state:', err);

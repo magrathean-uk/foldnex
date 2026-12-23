@@ -94,5 +94,6 @@ test('services are recognised at their newer addresses as well', () => {
   }
   // Socials are kept out of a model request by this check.
   assert.equal(isSocialSite('https://www.threads.com/@example'), true);
+  assert.equal(isSocialSite('https://www.threads.com./@example'), true, 'a final dot names the same host');
   assert.equal(describeSite('https://outlook.cloud.microsoft/mail/').siteName, 'Outlook');
 });

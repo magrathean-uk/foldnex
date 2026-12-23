@@ -126,7 +126,11 @@ test('hints: a share-link token or a session number in the path is masked in eve
     'token=1a2b3c4d5e',
     '%7B1a2b3c4d5e%7D',
     'kJhGfDsAqWeRtYuIoPlMnB', // no digit
-    'aBcD-eFgH_iJkL-mNoPqR' // short parts
+    'aBcD-eFgH_iJkL-mNoPqR', // short parts
+    'SiPYsFaqFDb', // 11 characters, no digit
+    'aB3-xY9_kQ2',
+    'jane.doe@example.com',
+    'jane.doe%40example.com'
   ]) {
     assert.equal(compactUrlHint(`https://files.example.com/share/${id}`), 'files.example.com/share/:id', id);
   }
@@ -139,7 +143,8 @@ test('hints: a share-link token or a session number in the path is masked in eve
 test('hints: words a person can read stay, also long ones with capitals, years or accents', () => {
   for (const segment of [
     'winter-tyres-2026', '2026_FIFA_World_Cup', 'European_Space_Agency', 'NASA_Authorization_Act',
-    'ConcurrentHashMap.html', 'r%C3%A9servation-chambres', 'release-v2026.12.1'
+    '3rd_Infantry_Division_(United_States)', 'iOS_development_guide', 'PhD_thesis_writing_guide', 'McLaren_MP4_Spider_road_car',
+    'ConcurrentHashMap.html', 'HTMLElement', '@example-channel', 'r%C3%A9servation-chambres', 'release-v2026.12.1'
   ]) {
     assert.equal(compactUrlHint(`https://docs.example.com/wiki/${segment}`), `docs.example.com/wiki/${segment}`);
   }
