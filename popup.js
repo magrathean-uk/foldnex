@@ -1183,7 +1183,8 @@ function describeActive(active) {
 function describeRecent(recent, lateReply) {
   const summary = recent.summary || {};
   const closed = Number(summary.duplicateTabsClosed) || 0;
-  const closedNote = closed > 0 ? ` Removed ${plural(closed, 'duplicate tab', 'duplicate tabs')}.` : '';
+  // The estimate from before the cleanup is gone; what stayed open when asked is not.
+  const closedNote = confirmedClosures(closed, 0, Number(summary.duplicateTabsRefused) || 0);
   if (recent.outcome === 'interrupted') {
     return {
       type: 'warning',
@@ -1215,7 +1216,7 @@ function describeRecent(recent, lateReply) {
     return { type: 'success', text: `Reused the earlier grouping for unchanged tabs; nothing was sent.${closedNote}` };
   }
   if (summary.source === 'plan-upkeep') return { type: 'success', text: `${upkeepLine(summary)}${closedNote}` };
-  if (groups === 0) return { type: closed > 0 ? 'success' : 'warning', text: closed > 0 ? `Cleanup complete.${closedNote}` : 'Nothing changed.' };
+  if (groups === 0) return { type: closed > 0 ? 'success' : 'warning', text: closed > 0 ? `Cleanup complete.${closedNote}` : closedNote.trim() || 'Nothing changed.' };
   if (summary.fallbackUsed) {
     return { type: 'warning', text: `Created ${plural(groups, 'group', 'groups')} offline (${fallbackSnippet(summary.fallbackCode)}).${closedNote}` };
   }

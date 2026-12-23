@@ -256,13 +256,18 @@ export function clusterTabs(tabs, { vectors = null, limit = MAX_GROUPS } = {}) {
   return { groups, unassigned, channel };
 }
 
-/** True when more than half of the tabs share one site or one title word. */
+/**
+ * True when more than half of the tabs share one title word or one site. A
+ * service that Foldnex knows by name, such as GitHub or Google Docs, holds many
+ * people's work and is no subject by itself.
+ */
 function sharesSubject(tabs) {
   const counts = new Map();
   for (const tab of tabs) {
     const keys = [...titleTokenDetails(tab).tokens].map(token => `word:${token}`);
-    const site = siteKeyForUrl(tabUrl(tab));
-    if (site) keys.push(`site:${site}`);
+    const url = tabUrl(tab);
+    const site = siteKeyForUrl(url);
+    if (site && !describeSite(url).known) keys.push(`site:${site}`);
     for (const key of keys) counts.set(key, (counts.get(key) || 0) + 1);
   }
   return [...counts.values()].some(count => count * 2 > tabs.length);

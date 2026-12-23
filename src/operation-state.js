@@ -36,7 +36,7 @@ function newOperationId() {
 /** Only fixed, content-free fields of a result survive into the outcome. */
 function summarise(result) {
   const summary = {};
-  for (const key of ['groupsCreated', 'duplicateTabsClosed', 'ungroupedCount', 'remainingGroups', 'unplacedTabs', 'upkeepAttached', 'upkeepReview']) {
+  for (const key of ['groupsCreated', 'duplicateTabsClosed', 'duplicateTabsRefused', 'ungroupedCount', 'remainingGroups', 'unplacedTabs', 'upkeepAttached', 'upkeepReview']) {
     const value = Number(result?.[key]);
     if (Number.isFinite(value) && value >= 0) summary[key] = value;
   }

@@ -143,6 +143,16 @@ test('a window mostly about one shop keeps its large group and the other vector 
   assert.deepEqual(group.tabIds, shop);
 });
 
+test('a service that holds many projects does not make its unrelated tabs one subject', () => {
+  const titles = ['Pontoon mooring', 'Copper kettle', 'Ferry timetable', 'Sourdough starter', 'Velvet cushion', 'Harbour crossing', 'Walnut lamp'];
+  const on = host => titles.map((title, index) => tab(index + 1, title, `https://${host}/team-${index + 1}/page-${index + 1}`));
+  const vectors = new Map(titles.map((_, index) => [index + 1, index < 6 ? axisVector(0, 8, 0.02 * index) : axisVector(6, 8)]));
+  for (const host of ['github.com', 'docs.google.com', 'www.figma.com']) {
+    assert.equal(clusterTabs(on(host), { vectors }).channel, 'words', host);
+  }
+  assert.equal(clusterTabs(on('hearthlane.example'), { vectors }).channel, 'vectors');
+});
+
 test('a window about one project on many sites stays one group when most titles share its name', () => {
   const topics = ['pontoon', 'gangway', 'mooring', 'bulkhead', 'ballast', 'rigging', 'harbourmaster', 'dredging', 'jetty', 'capstan', 'slipway'];
   // One page does not name the project.

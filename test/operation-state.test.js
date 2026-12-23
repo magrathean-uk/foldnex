@@ -63,8 +63,9 @@ test('a provider is named only once a request was dispatched; reuse and local wo
   const sent = (await tracker.snapshot(31)).active;
   assert.equal(sent.dispatched, true);
   assert.equal(sent.provider, 'openai');
-  op.finish({ success: true, groupsCreated: 2, source: 'cloud-plan', provider: 'openai' });
+  op.finish({ success: true, groupsCreated: 2, source: 'cloud-plan', provider: 'openai', duplicateTabsRefused: 1 });
   assert.equal((await tracker.snapshot(31)).recent.provider, 'openai');
+  assert.equal((await tracker.snapshot(31)).recent.summary.duplicateTabsRefused, 1);
 
   const reused = tracker.begin('cleanup', 31);
   reused.phase({ phase: 'placing', reuse: 'exact-cache' });

@@ -1366,6 +1366,11 @@ test('a result finished while the popup was closed is restored briefly, with acc
   assert.match(allText(reused.root), /Synthetic group/);
   assert.equal(sentTypes(reused).includes('TRIGGER_GROUPING'), false, 'restoring a result runs nothing');
 
+  const refused = await open({ recent: recent('complete', { groupsCreated: 2, source: 'local', duplicateTabsClosed: 1, duplicateTabsRefused: 1 }) });
+  assert.match(refused.byId('statusMessage').textContent, /Removed 1 duplicate tab \(1 tab did not close when asked and stays open\)\./);
+  const onlyRefused = await open({ recent: recent('unchanged', { groupsCreated: 0, duplicateTabsClosed: 0, duplicateTabsRefused: 2 }) });
+  assert.match(onlyRefused.byId('statusMessage').textContent, /^Removed no duplicate tabs \(2 tabs did not close when asked and stay open\)\.$/);
+
   const cloud = await open({ recent: recent('complete', { groupsCreated: 3, source: 'cloud-plan' }, { dispatched: true, provider: 'openai' }) });
   assert.match(cloud.byId('statusMessage').textContent, /Created 3 groups from OpenAI's plan/);
 
