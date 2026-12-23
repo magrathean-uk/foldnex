@@ -17,7 +17,7 @@
  */
 
 import { MAX_GROUPS, isGenericGroupName } from './ai-engine.js';
-import { CATEGORY_BY_KEY, CATEGORY_KEYS, GROUP_COLOUR_ORDER, REVIEW_GROUP_NAME } from './label-vocabulary.js';
+import { CATEGORY_BY_KEY, CATEGORY_KEYS, FUNCTION_WORDS, GROUP_COLOUR_ORDER, REVIEW_GROUP_NAME } from './label-vocabulary.js';
 import {
   categoryFromSite,
   categoryFromTitle,
@@ -50,13 +50,6 @@ export const LOCAL_SETTINGS = Object.freeze({
 const LOCAL_FALLBACK_NAME = 'Folder';
 const REVIEW_KEY = 'review';
 const NAME_LIMIT = 30;
-// Single words that name nothing on their own (STOP_WORDS covers the commonest).
-const FUNCTION_WORDS = new Set([
-  'beim', 'mein', 'meine', 'meinen', 'meiner', 'dein', 'deine', 'unser', 'unsere', 'ihre', 'ihr', 'nach', 'über', 'unter',
-  'ohne', 'gegen', 'durch', 'zwischen', 'pour', 'avec', 'dans', 'sans', 'sous', 'chez', 'votre', 'notre', 'mes', 'para',
-  'sobre', 'entre', 'desde', 'hasta', 'nuestro', 'nuestra', 'como', 'voor', 'mijn', 'onze', 'jouw', 'naar', 'everything',
-  'something', 'anything', 'every', 'another', 'again', 'still', 'next', 'last', 'first', 'best', 'like', 'make', 'get'
-]);
 const CJK_NAME = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 /** 'function' or 'short' for a one-word name too weak to stand alone, else null. */
@@ -104,11 +97,15 @@ function tabsOf(tabsById) {
 // Similarity
 // ---------------------------------------------------------------------------
 
-/** Idf of each token over a population of token sets: log((n + 1) / (df + 0.5)). */
-function idfOver(sets) {
+/**
+ * Idf of each token over a population of token sets: log((n + 1) / (df + 0.5)).
+ * `without` lists sets of that population to leave out of both counts.
+ */
+function idfOver(sets, without = []) {
   const df = new Map();
   for (const set of sets) for (const token of set) df.set(token, (df.get(token) || 0) + 1);
-  const n = sets.length;
+  for (const set of without) for (const token of set) df.set(token, df.get(token) - 1);
+  const n = sets.length - without.length;
   const idf = new Map();
   for (const [token, count] of df) idf.set(token, Math.log((n + 1) / (count + 0.5)));
   return idf;
@@ -325,8 +322,10 @@ function clusterWindow(tabs, vectors, limit) {
  * Attach new tabs to existing groups. Each new tab joins the group whose
  * members it is most similar to on average (first best wins a tie) when that
  * mean is at least `theta`; otherwise it is unplaced. Review Later and locked
- * groups never receive tabs. Idf is taken over every tab in `tabsById` plus
- * any new tab missing from it. `newTabs` are tabs or tab ids in `tabsById`.
+ * groups never receive tabs. The population is every tab in `tabsById` plus
+ * any new tab missing from it, and idf for a group is taken over the tabs
+ * outside that group: counted inside it too, the words a group is about would
+ * stop being rare as it grows. `newTabs` are tabs or tab ids in `tabsById`.
  * "Title words" here are the planner's titleTokens: the title's words plus a
  * project token from known hosts (a code host's repository name). That is the
  * channel measured for clustering and for attach (D28), so a new issue in the
@@ -344,15 +343,13 @@ export function attachTabs(groups, newTabs, tabsById, { vectors = null, theta } 
   const population = new Map(tabsOf(tabsById).filter(tab => tab && tab.id !== undefined).map(tab => [tab.id, tab]));
   for (const tab of incoming) if (!population.has(tab.id)) population.set(tab.id, tab);
   const tokens = new Map([...population].map(([id, tab]) => [id, titleTokenDetails(tab).tokens]));
-  const idf = idfOver([...tokens.values()]);
-  const norms = new Map([...tokens].map(([id, set]) => [id, normOf(set, idf)]));
   const weight = useVectors ? LOCAL_SETTINGS.vectors.wordWeight : 1;
-  const similarity = (a, b) => {
+  const similarity = (a, b, idf) => {
     const left = tokens.get(a);
     const right = tokens.get(b);
     let dot = 0;
     for (const token of left) if (right.has(token)) dot += idf.get(token) ** 2;
-    let value = weight * (dot / (norms.get(a) * norms.get(b)));
+    let value = weight * (dot / (normOf(left, idf) * normOf(right, idf)));
     if (useVectors) {
       const va = vectors.get(a);
       const vb = vectors.get(b);
@@ -366,7 +363,8 @@ export function attachTabs(groups, newTabs, tabsById, { vectors = null, theta } 
     members: group && group.kind !== 'review' && !isLockedGroup(group)
       ? (group.tabIds || []).filter(id => tokens.has(id))
       : []
-  })).filter(target => target.members.length > 0);
+  })).filter(target => target.members.length > 0)
+    .map(target => ({ ...target, idf: idfOver([...tokens.values()], target.members.map(id => tokens.get(id))) }));
 
   const placed = new Map();
   const unplaced = [];
@@ -378,7 +376,7 @@ export function attachTabs(groups, newTabs, tabsById, { vectors = null, theta } 
       let count = 0;
       for (const id of target.members) {
         if (id === tab.id) continue;
-        sum += similarity(tab.id, id);
+        sum += similarity(tab.id, id, target.idf);
         count++;
       }
       if (count === 0) continue;

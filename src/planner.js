@@ -24,6 +24,7 @@ import {
   CATEGORY_KEYS,
   DECORATIVE_NAME_WORDS,
   DEMONYMS,
+  FUNCTION_WORDS,
   GENERIC_TOPIC_TOKENS,
   GROUP_COLOUR_ORDER,
   GROUP_NAME_LIMIT,
@@ -231,6 +232,7 @@ function isNoiseToken(token, siteKey) {
   // CJK words carry a whole concept in two characters; Latin needs three.
   if (CJK_SCRIPT.test(token) ? length < 2 : length < 3) return true;
   return STOP_WORDS.has(token)
+    || FUNCTION_WORDS.has(token)
     || GENERIC_TOPIC_TOKENS.has(token)
     || TITLE_LEXICON.has(token)
     || token === siteKey;
@@ -427,8 +429,8 @@ export function groupTokenHashes(group, tokensById) {
  * Clean a model or memory name, or return null when it must not be used:
  * NFKC, only letters, digits, space and & ' ’ · - . , : / + # ( ) ! ? %,
  * 2-30 characters, at most 4 words, not generic, not vague or decorative, not
- * a bare domain, not Review Later, no contradiction with a member's country
- * domain, and not already taken in the window.
+ * a bare domain, not Review Later, not contradicted by its members' country
+ * domains (findRegionalLabelIssues), and not already taken in the window.
  */
 function isVagueName(words) {
   const keys = words.map(word => lower(word).replace(OUTER_PUNCTUATION, '')).filter(Boolean);

@@ -914,7 +914,8 @@ export class LearningCache {
       const signature = await buildGroupSignature(groupTabs);
       const preference = preferenceMap.get(signature);
       resolved.push(preference
-        ? { ...group, name: preference.category, color: preference.color || group.color }
+        // The saved colour is deliberate, also when it equals the automatic one.
+        ? { ...group, name: preference.category, ...(preference.color ? { color: preference.color, colorExplicit: true } : {}) }
         : group);
     }
     return resolved;

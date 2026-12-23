@@ -76,8 +76,8 @@ test('every outcome has its own badge and a title naming operation, outcome and 
   assert.equal(new Set(keys.map(([, key]) => key)).size, keys.length);
 
   assert.equal(shown.get('cleanupGrouped').text, '3G');
-  assert.match(shown.get('cleanupGrouped').title, /created 3 groups/);
-  assert.match(shown.get('cleanupGroupedClosed').title, /created 3 groups; closed 2 duplicate tabs/);
+  assert.match(shown.get('cleanupGrouped').title, /placed 3 groups/);
+  assert.match(shown.get('cleanupGroupedClosed').title, /placed 3 groups; closed 2 duplicate tabs/);
   assert.equal(shown.get('cleanupDuplicateOnly').text, '4D');
   assert.match(shown.get('cleanupDuplicateOnly').title, /closed 4 duplicate tabs; no groups changed/);
   assert.equal(shown.get('cleanupUnchanged').text, '=');

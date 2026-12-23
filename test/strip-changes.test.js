@@ -333,3 +333,82 @@ test('a social page shown as its source is kept out of the request like the page
     provider.restore();
   }
 });
+
+test('a tab joins the live group its plan group keeps once a drag ends; if that group is gone it gets a new one', async () => {
+  const W = 831;
+  const tabs = makeTabs(W, 83100, { count: 8 });
+  const browser = installBrowser(tabs, { liveGroups: true });
+  await executeTabGrouping(W, OFFLINE);
+  const kept = tabs[0].groupId;
+  assert.notEqual(kept, -1);
+  const mates = tabs.filter(tab => tab.groupId === kept);
+
+  const late = addTab(tabs, 83150, mates[0].title);
+  let seen = dragDuring('tabs', 'group', 1);
+  let result = await quiet(() => executeTabGrouping(W, OFFLINE));
+  assert.equal(seen.refused, 1);
+  assert.equal(result.outcome, 'complete');
+  assert.equal(late.groupId, kept);
+
+  const later = addTab(tabs, 83151, mates[0].title);
+  const same = [...mates, late, later];
+  seen = dragDuring('tabs', 'group', 1, () => { for (const tab of same) tab.groupId = -1; });
+  result = await quiet(() => executeTabGrouping(W, OFFLINE));
+  assert.equal(result.outcome, 'complete');
+  assert.notEqual(later.groupId, -1);
+  assert.notEqual(later.groupId, kept, 'a group ID that Chrome no longer knows is not used');
+  assert.ok(same.every(tab => tab.groupId === later.groupId));
+  assert.ok(browser.groups.get(later.groupId).title);
+});
+
+test('a live group that holds more tabs outside the plan than in it keeps its name', async () => {
+  const W = 832;
+  const tabs = makeTabs(W, 83200, { count: 6 });
+  const browser = installBrowser(tabs, { liveGroups: true });
+  const internal = [83250, 83251, 83252, 83253, 83254, 83255, 83256].map((id, i) => {
+    const tab = addTab(tabs, id, `Browser page ${i}`);
+    return Object.assign(tab, { url: `chrome://settings/${i}` });
+  });
+  const mine = await chrome.tabs.group({ tabIds: [...tabs.slice(0, 6), ...internal].map(tab => tab.id), createProperties: { windowId: W } });
+  await chrome.tabGroups.update(mine, { title: 'Browser set-up', color: 'red' });
+  await executeTabGrouping(W, OFFLINE);
+  assert.equal(browser.groups.get(mine).title, 'Browser set-up');
+  assert.ok(internal.every(tab => tab.groupId === mine));
+  assert.ok(tabs.slice(0, 6).every(tab => tab.groupId !== mine));
+});
+
+test('a tab does not follow its group into another window', async () => {
+  for (const moment of ['before', 'during']) {
+    const W = 833;
+    const tabs = makeTabs(W, 83300, { count: 8 });
+    const browser = installBrowser(tabs, { liveGroups: true });
+    await executeTabGrouping(W, OFFLINE);
+    const kept = tabs[0].groupId;
+    const mates = tabs.filter(tab => tab.groupId === kept);
+    const late = addTab(tabs, 83350, mates[0].title);
+    // Chrome moves a group with its tabs, and a tab that joins it goes to its window.
+    const moveAway = () => {
+      for (const tab of mates) tab.windowId = W + 1;
+      Object.assign(browser.groups.get(kept), { windowId: W + 1 });
+    };
+    const { group } = chrome.tabs;
+    const { query } = chrome.tabGroups;
+    let reads = 0;
+    if (moment === 'before') chrome.tabGroups.query = async (...args) => {
+      const found = await query(...args);
+      if (reads++ === 0) moveAway();
+      return found;
+    };
+    chrome.tabs.group = async details => {
+      if (moment === 'during' && details.groupId === kept) moveAway();
+      const id = await group(details);
+      for (const tab of tabs.filter(tab => details.tabIds.includes(tab.id))) tab.windowId = id === kept ? W + 1 : W;
+      return id;
+    };
+    const result = await quiet(() => executeTabGrouping(W, OFFLINE));
+    assert.equal(late.windowId, W, moment);
+    assert.notEqual(late.groupId, kept, moment);
+    assert.ok(mates.every(tab => tab.windowId === W + 1 && tab.groupId === kept), `${moment}: the moved group stays where the person put it`);
+    assert.equal(result.success, true);
+  }
+});

@@ -423,9 +423,9 @@ function closableDuplicates(tabs) {
 const tabsPhrase = n => plural(n, 'tab', 'tabs');
 
 /**
- * The window line: what a click would close and group, and the groups it would
- * take apart. Foldnex cannot tell its own groups from ones made by hand, so it
- * says so. An engine that asks for a plan may instead keep the groups (upkeep,
+ * The window line: what a click would close and group, and the groups it may
+ * rename or take apart. A group that already fits stays. Foldnex cannot tell
+ * its own groups from ones made by hand, so it says so. An engine that asks for a plan may instead keep the groups (upkeep,
  * or a late grouping still waiting).
  */
 function windowLine(facts) {
@@ -436,13 +436,13 @@ function windowLine(facts) {
   const mayKeep = !popupIncognito && usesPlanRequest(loadedSettings || {});
   const made = `${plural(groups, 'group', 'groups')}, ${groups === 1 ? 'even if you made it' : 'including any you made'}.`;
   const sortsAgain = which => (mayKeep
-    ? `A cleanup may sort ${which} again and replace ${made}`
-    : `A cleanup sorts ${which} again and replaces ${made}`);
+    ? `A cleanup may sort ${which} again and rename or replace ${made}`
+    : `A cleanup sorts ${which} again and may rename or replace ${made}`);
   let doing;
   if (closing > 0) {
     doing = `will close ${closing} duplicate ${closing === 1 ? 'tab' : 'tabs'}, `
       + (again
-        ? `then ${mayKeep ? 'may sort' : 'sort'} the other ${groupableAfter} tabs again${loose > 0 ? ` (${loose} not in a group)` : ''} and replace ${made}`
+        ? `then ${mayKeep ? 'may sort' : 'sort'} the other ${groupableAfter} tabs again${loose > 0 ? ` (${loose} not in a group)` : ''} and ${mayKeep ? '' : 'may '}rename or replace ${made}`
         : groupableAfter >= 2
         ? `then group ${groupableAfter}.`
         : `leaving ${groupableAfter === 0 ? 'no groupable tab' : '1 groupable tab'}, so nothing is grouped.`);
@@ -1133,7 +1133,7 @@ function upkeepLine(res) {
     added.length > 0 ? `Added ${added.join(', ')}` : '',
     loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped` : ''
   ].filter(Boolean);
-  const made = created > 0 ? `Created ${plural(created, 'group', 'groups')}` : '';
+  const made = created > 0 ? `Placed ${plural(created, 'group', 'groups')}` : '';
   if (clauses.length === 0) return `${made || 'Kept the groups'}; no request sent.`;
   return `${made ? `${made}. ` : ''}${clauses.join('; ')}; no request sent.`;
 }
@@ -1210,7 +1210,7 @@ function describeRecent(recent, lateReply) {
   }
   if (summary.planOffer) return { type: 'warning', text: `A late grouping for this window is waiting below.${closedNote}` };
   if (lateReply) {
-    return { type: 'warning', text: `${groups > 0 ? `Created ${plural(groups, 'group', 'groups')} on this device.` : 'Nothing changed.'}${closedNote} The model is still answering; its grouping will be offered here.` };
+    return { type: 'warning', text: `${groups > 0 ? `Sorted into ${plural(groups, 'group', 'groups')} on this device.` : 'Nothing changed.'}${closedNote} The model is still answering; its grouping will be offered here.` };
   }
   if (summary.source === 'exact-cache' || summary.source === 'stored-plan') {
     return { type: 'success', text: `Reused the earlier grouping for unchanged tabs; nothing was sent.${closedNote}` };
@@ -1218,12 +1218,12 @@ function describeRecent(recent, lateReply) {
   if (summary.source === 'plan-upkeep') return { type: 'success', text: `${upkeepLine(summary)}${closedNote}` };
   if (groups === 0) return { type: closed > 0 ? 'success' : 'warning', text: closed > 0 ? `Cleanup complete.${closedNote}` : closedNote.trim() || 'Nothing changed.' };
   if (summary.fallbackUsed) {
-    return { type: 'warning', text: `Created ${plural(groups, 'group', 'groups')} offline (${fallbackSnippet(summary.fallbackCode)}).${closedNote}` };
+    return { type: 'warning', text: `Sorted into ${plural(groups, 'group', 'groups')} offline (${fallbackSnippet(summary.fallbackCode)}).${closedNote}` };
   }
-  if (summary.planReviewOnly) return { type: 'warning', text: `No usable task group survived validation. Created ${plural(groups, 'group', 'groups')} locally.${closedNote}` };
+  if (summary.planReviewOnly) return { type: 'warning', text: `No usable task group survived validation. Sorted into ${plural(groups, 'group', 'groups')} locally.${closedNote}` };
   const dispatched = recent.dispatched && summary.source === 'cloud-plan';
   const name = recent.provider === 'gemini_api' ? 'Gemini' : PROVIDER_CATALOG[recent.provider]?.name;
-  return { type: 'success', text: `Created ${plural(groups, 'group', 'groups')}${dispatched && name ? ` from ${name}'s plan` : ' on this device'}.${closedNote}` };
+  return { type: 'success', text: `Sorted into ${plural(groups, 'group', 'groups')}${dispatched && name ? ` from ${name}'s plan` : ' on this device'}.${closedNote}` };
 }
 
 /** Draw the worker's view: active work first, then work in another window, then a result not yet seen. */
@@ -1370,7 +1370,7 @@ btnGroupTabs.addEventListener('click', async () => {
       // Chrome took only part of the grouping: say what exists and what to do.
       const total = res.groupsAttempted || res.groupsCreated;
       const lead = res.groupsCreated > 0
-        ? `${res.groupsCreated} of ${total} ${total === 1 ? 'group' : 'groups'} created.`
+        ? `${res.groupsCreated} of ${total} ${total === 1 ? 'group' : 'groups'} placed.`
         : 'Chrome refused the grouping, so no groups were created.';
       settleCounts();
       showStatus(`${lead}${duplicateSummary} Try again.`, res.outcome === 'failed' ? 'error' : 'warning');
@@ -1395,13 +1395,13 @@ btnGroupTabs.addEventListener('click', async () => {
     const groupCount = plural(res.groupsCreated, 'group', 'groups');
     if (res.planReviewOnly) {
       // A valid answer, not a provider failure: the model filed everything under Review Later.
-      showStatus(`No usable task group survived validation, only Review Later. Created ${groupCount} locally.${duplicateSummary}`, 'warning');
+      showStatus(`No usable task group survived validation, only Review Later. Sorted into ${groupCount} locally.${duplicateSummary}`, 'warning');
     } else if (res.fallbackUsed) {
       // The fixed detail carries at most an HTTP status (never provider wording).
       const httpStatus = fallbackHttpStatus(res.fallbackReason);
       const reasonSnippet = fallbackSnippet(res.fallbackCode);
       const statusDetail = httpStatus ? `, HTTP ${httpStatus}` : '';
-      showStatus(`Created ${groupCount} offline (${reasonSnippet}${statusDetail}).${duplicateSummary}`, 'warning');
+      showStatus(`Sorted into ${groupCount} offline (${reasonSnippet}${statusDetail}).${duplicateSummary}`, 'warning');
     } else {
       const notes = unplacedNote
         + (res.planPending ? ' The model is still answering; its grouping will be offered here.' : '');
@@ -1409,7 +1409,7 @@ btnGroupTabs.addEventListener('click', async () => {
       // 'oversized' alone is a diagnostic, not something to review.
       const review = (res.qualityCodes || []).some(code => REVIEW_CODES.has(code));
       showStatus(
-        `Created ${groupCount}${review ? '; review recommended' : ''}.${duplicateSummary}${notes}`,
+        `Sorted into ${groupCount}${review ? '; review recommended' : ''}.${duplicateSummary}${notes}`,
         review ? 'warning' : 'success'
       );
     }

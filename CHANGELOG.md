@@ -9,7 +9,11 @@ Corrections from the December 2026 review. Permissions are unchanged from 2026.1
 - A cleanup no longer ends in an error when the toolbar badge is set, and the popup has its full width again.
 - A duplicate closes only when address and title are the same, including the part after `#`. A page that asks before it closes stays open and no longer blocks the cleanup; the popup says so, also when it is opened again.
 - When the copy that closes is in a group and the kept one is not, the kept tab takes its place in the group.
-- Before a click the popup says when a cleanup sorts tabs again and replaces groups, including those you made.
+- Before a click the popup says when a cleanup sorts tabs again and may rename or replace groups, including those you made.
+- A cleanup keeps a group that already fits, collapsed or open as you left it, and only adds the missing tabs.
+- A colour you pick after naming a group is remembered with the name.
+- One page from another country no longer costs a group its country name, and your own group names no longer cause "review recommended".
+- Everyday words of more languages no longer join unrelated tabs, and Auto-group keeps adding to a group that fills most of the window.
 - A page without a title no longer sends its address as a title to a model provider.
 - Rules match whatever the query and the length of the path, and a rule added, changed or deleted after a model plan takes effect at the next cleanup.
 - "Try again" after a refused grouping places the plan again. While a tab is dragged, a cleanup waits for about two seconds instead of giving up.

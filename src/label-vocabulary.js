@@ -110,7 +110,12 @@ export const TITLE_LEXICON = new Map([
 ]);
 
 // Function words never make a task or a topic. The first block is the list
-// moved from the old offline clusterer; the rest adds EN, DE, FR, ES and IT.
+// moved from the old offline clusterer; the rest adds the commonest ones of
+// other large languages. Words the tokeniser already drops for their length
+// are not listed, nor are ones that are a topic elsewhere (Dutch 'door' and
+// 'meer', Danish 'men' and 'har', Portuguese 'nas' and 'dos', Polish 'pod',
+// Turkish 'var', Indonesian 'apa' and 'agar'). Dutch 'van' and 'met' are listed
+// all the same: they stand in too many Dutch titles to count as a topic.
 export const STOP_WORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'has', 'he',
   'in', 'is', 'it', 'its', 'of', 'on', 'or', 'that', 'the', 'to', 'was', 'were',
@@ -143,7 +148,76 @@ export const STOP_WORDS = new Set([
   // Italian
   'il', 'gli', 'di', 'della', 'dello', 'delle', 'dei', 'degli', 'alla', 'alle', 'allo',
   'nel', 'nella', 'nelle', 'nei', 'negli', 'dalla', 'per', 'tra', 'fra', 'che',
-  'non', 'sono', 'questo', 'questa', 'quello', 'quella', 'come', 'più', 'anche', 'uno'
+  'non', 'sono', 'questo', 'questa', 'quello', 'quella', 'come', 'più', 'anche', 'uno',
+  // Dutch
+  'het', 'een', 'van', 'met', 'dat', 'dan', 'deze', 'dit', 'niet', 'geen', 'ook', 'maar',
+  'bij', 'uit', 'wat', 'waar', 'wie', 'hoe', 'waarom', 'zijn', 'wordt', 'worden', 'heeft',
+  'hebben', 'kan', 'wel', 'veel', 'hun', 'alle', 'tussen', 'zonder',
+  // Portuguese
+  'uma', 'não', 'são', 'foi', 'aos', 'pelo', 'pela', 'pelos', 'pelas', 'seu', 'sua',
+  'seus', 'suas', 'meu', 'minha', 'nosso', 'nossa', 'você', 'ele', 'ela', 'eles', 'elas',
+  'isso', 'isto', 'esse', 'essa', 'quando', 'onde', 'qual', 'quais', 'quem', 'também',
+  'muito', 'mais', 'mas', 'sem', 'até', 'após', 'está', 'estão', 'ser', 'ter', 'tem',
+  'num', 'numa', 'porque',
+  // Swedish, Danish and Norwegian
+  'och', 'att', 'det', 'som', 'för', 'med', 'till', 'från', 'inte', 'eller', 'ett',
+  'din', 'ditt', 'dina', 'när', 'hur', 'vad', 'vid', 'efter', 'också', 'vår', 'våra',
+  'detta', 'denna', 'utan', 'mellan', 'jag', 'alla', 'ikke', 'til', 'fra', 'jeg', 'hvad',
+  'hva', 'hvor', 'hvordan', 'hvorfor', 'når', 'ved', 'også', 'etter', 'dette', 'denne',
+  'uden', 'uten', 'mellem', 'mellom', 'skal', 'være', 'blir', 'bliver',
+  // Polish
+  'nie', 'się', 'jest', 'dla', 'jak', 'czy', 'oraz', 'lub', 'albo', 'tak', 'ten', 'tego',
+  'tym', 'które', 'który', 'która', 'których', 'przez', 'przed', 'jako', 'gdzie', 'kiedy',
+  'bez', 'może', 'można', 'tylko', 'także', 'również', 'już', 'jego', 'jej', 'twój',
+  'twoja', 'twoje', 'swoje', 'być', 'był', 'była', 'było', 'będzie', 'dlaczego', 'między',
+  // Turkish
+  'bir', 'için', 'ile', 'olarak', 'daha', 'çok', 'gibi', 'kadar', 'veya', 'nasıl',
+  'neden', 'nedir', 'olan', 'değil', 'sonra', 'önce', 'tüm', 'hem', 'ancak', 'hangi',
+  // Indonesian and Malay
+  'yang', 'untuk', 'dengan', 'dari', 'ini', 'itu', 'adalah', 'pada', 'tidak', 'atau',
+  'juga', 'akan', 'bisa', 'dapat', 'lebih', 'dalam', 'oleh', 'karena', 'secara', 'saat',
+  'cara', 'bagaimana', 'anda', 'kami', 'kita', 'sebagai', 'telah', 'sudah',
+  'tentang', 'antara',
+  // Vietnamese
+  'của', 'các', 'cho', 'với', 'không', 'được', 'những', 'một', 'này', 'trong', 'khi',
+  'như', 'tại', 'nào', 'đến', 'cũng', 'bạn', 'hoặc', 'đang', 'rất',
+  // Russian and Ukrainian
+  'для', 'как', 'что', 'это', 'или', 'при', 'все', 'его', 'так', 'чем', 'под', 'над',
+  'без', 'еще', 'ещё', 'если', 'где', 'когда', 'она', 'они', 'был', 'была', 'было', 'были',
+  'быть', 'есть', 'уже', 'только', 'также', 'очень', 'после', 'через', 'между', 'чтобы',
+  'который', 'которая', 'которые', 'мой', 'моя', 'ваш', 'ваша', 'ваши', 'наш', 'наши',
+  'вас', 'вам', 'нас', 'про', 'этот', 'эта', 'эти', 'почему', 'можно',
+  'або', 'від', 'які', 'який', 'яка', 'щоб', 'коли', 'також', 'після', 'під', 'його',
+  'вона', 'вони', 'буде', 'був', 'була', 'було', 'більше', 'між', 'дуже', 'чому',
+  // Arabic
+  'على', 'إلى', 'الى', 'هذا', 'هذه', 'ذلك', 'التي', 'الذي', 'الذين', 'كيف', 'كان', 'كانت',
+  'بين', 'بعد', 'قبل', 'عند', 'لكن', 'حول', 'حتى', 'غير', 'منذ', 'ماذا', 'لماذا', 'أين',
+  'متى', 'خلال',
+  // Hindi
+  'में', 'हैं', 'लिए', 'नहीं', 'कैसे', 'क्या', 'करें', 'करने', 'साथ', 'अपने', 'अपनी', 'बाद',
+  'लेकिन', 'क्यों', 'कहाँ', 'कहां', 'सभी', 'होता', 'होने',
+  // Japanese
+  'する', 'した', 'して', 'です', 'ます', 'ある', 'いる', 'ない', 'なる', 'から', 'まで',
+  'より', 'など', 'こと', 'もの', 'ため', 'よう', 'この', 'その', 'これ', 'それ', 'では',
+  'には', 'とは', 'でも', 'だけ', 'また', 'または', 'および', 'について', 'による', 'として',
+  'という', 'できる', 'ください',
+  // Korean
+  '그리고', '또는', '하는', '있는', '없는', '위한', '대한', '관한', '통한', '어떻게', '하지만',
+  '그러나', '모든', '같은',
+  // Chinese
+  '什么', '什麼', '如何', '怎么', '怎麼', '怎样', '怎樣', '我们', '我們', '你们', '你們', '他们',
+  '他們', '这个', '這個', '那个', '那個', '这些', '這些', '哪些', '可以', '以及', '或者', '因为',
+  '因為', '所以', '但是', '没有', '沒有', '一个', '一個', '自己', '就是', '不是', '还是', '還是',
+  '为什么', '為什麼'
+]);
+
+// Words that name nothing on their own: neither a title token nor a one-word
+// group name (STOP_WORDS covers the commonest).
+export const FUNCTION_WORDS = new Set([
+  'beim', 'mein', 'meine', 'meinen', 'meiner', 'dein', 'deine', 'unser', 'unsere', 'ihre', 'ihr', 'nach', 'über', 'unter',
+  'ohne', 'gegen', 'durch', 'zwischen', 'pour', 'avec', 'dans', 'sans', 'sous', 'chez', 'votre', 'notre', 'mes', 'para',
+  'sobre', 'entre', 'desde', 'hasta', 'nuestro', 'nuestra', 'como', 'voor', 'mijn', 'onze', 'jouw', 'naar', 'everything',
+  'something', 'anything', 'every', 'another', 'again', 'still', 'next', 'last', 'first', 'best', 'like', 'make', 'get'
 ]);
 
 // Topical but too broad to name a task: they appear across unrelated subjects.
