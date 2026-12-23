@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { MAX_GROUPS, PROVIDER_CATALOG, anthropicProfileKnown, buildPlanSystem, buildPlanUser, planMaxAttempts, planReasoningEffort, planRequestBudget, providerSettingKey, planWindowWithCloud } from '../src/ai-engine.js';
+import { MAX_GROUPS, PROVIDER_CATALOG, buildPlanSystem, buildPlanUser, planMaxAttempts, planModelUnknown, planReasoningEffort, planRequestBudget, providerSettingKey, planWindowWithCloud } from '../src/ai-engine.js';
 import { loadWindows } from './lib.mjs';
 import { makeUnit, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
 
@@ -230,7 +230,7 @@ async function main() {
   // The attempts the engine's plan can make (its retry policy), not a flat two.
   const maxAttempts = planMaxAttempts(engine);
   // The output limit the product sends for a window, worked out as planWindowWithCloud does.
-  const outputLimitOf = tabs => planRequestBudget(tabs.length, planReasoningEffort(engine, options.model), engine === 'anthropic' && !anthropicProfileKnown(options.model));
+  const outputLimitOf = tabs => planRequestBudget(tabs.length, planReasoningEffort(engine, options.model), planModelUnknown(engine, options.model));
   // Estimate of one HTTP attempt for a window: input from the prompt's characters / 2 (schema and framing left out), output the limit the product sends.
   const attemptUsd = tabs => {
     const inputBound = Math.ceil((buildPlanSystem(MAX_GROUPS).length + buildPlanUser(tabs).length) / 2);

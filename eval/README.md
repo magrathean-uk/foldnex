@@ -5,7 +5,7 @@ Evidence for `docs/development/grouping-fix-plan.md`. Not product code and not s
 ## Models
 
 Model2Vec static tables from Hugging Face, MIT licence: `minishlab/potion-base-8M`, `-4M` and `-2M`.
-Put each in its own folder under one models directory, holding `model.safetensors`, `tokenizer.json`
+Put each in its own folder under one models directory outside this repository, for example `~/foldnex-models`, holding `model.safetensors`, `tokenizer.json`
 and `config.json` (`huggingface-cli download minishlab/potion-base-4M --local-dir <dir>/potion-base-4M`).
 Model files never go into this repo.
 
