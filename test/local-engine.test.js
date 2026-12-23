@@ -78,7 +78,8 @@ test('clusterTabs with vectors joins tabs whose vectors agree even without share
 });
 
 // ---------------------------------------------------------------------------
-// The oversize rule: a vector cluster over half the window falls back to words
+// The oversize rule: a vector cluster over half the window falls back to words,
+// unless it is one subject that the words would scatter
 // ---------------------------------------------------------------------------
 
 const PAIR_TITLES = ['Lisbon apartment viewing', 'Lisbon apartment rental', 'Revenue forecast sheet', 'Revenue forecast notes',
@@ -91,7 +92,8 @@ test('LOCAL_SETTINGS holds the oversize share at one half', () => {
 
 test('vectors that put over half the window in one cluster give way to title words', () => {
   const tabs = pairTabs(8);
-  // Five of eight tabs share one direction; the words alone pair them up.
+  // Five of eight tabs share one direction; the words alone pair them up, so
+  // the site they all share does not keep the large cluster.
   const lumped = new Map(tabs.map((t, index) => [t.id, index < 5 ? axisVector(0, 8, 0.05 * index) : axisVector(index, 8)]));
   const result = clusterTabs(tabs, { vectors: lumped });
   const words = clusterTabs(tabs);
@@ -105,8 +107,9 @@ test('vectors that put over half the window in one cluster give way to title wor
 });
 
 test('a vector cluster of exactly half or just under keeps the vectors', () => {
-  // No shared words, so only the vectors can group these.
-  const tabs = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel'].map((title, index) => tab(index + 1, title));
+  // No shared words or sites, so only the vectors can group these.
+  const tabs = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel']
+    .map((title, index) => tab(index + 1, title, `https://site-${index + 1}.example/`));
   const vectorsFor = size => new Map(tabs.map((t, index) => [t.id, index < size ? axisVector(0, 8, 0.05 * index) : axisVector(index, 8)]));
   for (const size of [4, 3]) {
     const result = clusterTabs(tabs, { vectors: vectorsFor(size) });
@@ -115,6 +118,39 @@ test('a vector cluster of exactly half or just under keeps the vectors', () => {
     assert.equal(planLocally(tabs, { vectors: vectorsFor(size) }).channel, 'vectors');
   }
   assert.equal(clusterTabs(tabs, { vectors: vectorsFor(5) }).channel, 'words');
+});
+
+test('a window mostly about one shop keeps its large group and the other vector clusters', () => {
+  const products = ['Walnut lamp', 'Copper kettle', 'Linen curtain', 'Oak bookshelf', 'Ceramic vase', 'Velvet cushion',
+    'Marble tray', 'Rattan basket', 'Brass hook', 'Wool blanket', 'Glass carafe', 'Cork coaster'];
+  const tabs = [
+    ...products.map((title, index) => tab(index + 1, `${title} | Hearthlane`, `https://www.hearthlane.example/p/${index + 1}`)),
+    tab(13, 'Ferry timetable', 'https://one.example/x'),
+    tab(14, 'Harbour crossing times', 'https://two.example/y'),
+    tab(15, 'Sourdough starter', 'https://three.example/z')
+  ];
+  const vectors = new Map(tabs.map((t, index) => [t.id, index < 12 ? axisVector(0, 8, 0.02 * index) : axisVector(3, 8)]));
+  vectors.set(15, axisVector(6, 8));
+  const shop = products.map((_, index) => index + 1);
+  // Title words alone leave every tab in Review Later.
+  assert.deepEqual(clusterTabs(tabs).groups, []);
+  const result = clusterTabs(tabs, { vectors });
+  assert.equal(result.channel, 'vectors');
+  assert.deepEqual(membership(result.groups), [shop, [13, 14]]);
+  assert.deepEqual(result.unassigned, [15]);
+  const group = planLocally(tabs, { vectors }).groups.find(item => item.tabIds.includes(1));
+  assert.equal(group.kind, 'folder');
+  assert.deepEqual(group.tabIds, shop);
+});
+
+test('a window about one project on many sites stays one group when most titles share its name', () => {
+  const topics = ['pontoon', 'gangway', 'mooring', 'bulkhead', 'ballast', 'rigging', 'harbourmaster', 'dredging', 'jetty', 'capstan', 'slipway'];
+  // One page does not name the project.
+  const tabs = [...topics.map(topic => `Tidewater ${topic}`), 'Breakwater']
+    .map((title, index) => tab(index + 1, title, `https://site-${index + 1}.example/`));
+  const vectors = new Map(tabs.map((t, index) => [t.id, axisVector(0, 8, 0.02 * index)]));
+  assert.deepEqual(clusterTabs(tabs).groups, []);
+  assert.deepEqual(clusterTabs(tabs, { vectors }), { groups: [{ tabIds: tabs.map(t => t.id) }], unassigned: [], channel: 'vectors' });
 });
 
 test('the packaged table never makes a group over half of a-household or b-expat', () => {
