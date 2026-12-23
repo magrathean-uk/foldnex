@@ -1,4 +1,7 @@
-import { ANTHROPIC_PROFILE_KEY, PROVIDER_CATALOG, registerAnthropicModelProfile } from './ai-engine.js';
+import {
+  ANTHROPIC_PROFILE_KEY, DEFAULT_PROVIDER, OLLAMA_TOKEN_SERVER_KEY, ollamaServer, PROVIDER_CATALOG,
+  registerAnthropicModelProfile, resolveProvider, sendsTabData
+} from './ai-engine.js';
 
 /** Shared settings reads, engine-choice writes, atomic legacy credential migration and the moves off Gemini Nano, the label pipeline and an own OpenAI address. */
 export const PROVIDER_SECRET_KEYS = Object.freeze([
@@ -104,6 +107,73 @@ async function retireOpenaiAddress(preferences) {
   await removeBestEffort(chrome.storage.sync, [RETIRED_OPENAI_ADDRESS]);
 }
 
+// The engine and the strategy that the person last chose or confirmed on this
+// computer: { provider, groupingStrategy }. The settings themselves follow them
+// through Chrome Sync, but a choice made on another computer must not start
+// sending the tabs of this one. No record means an update from a version
+// without one, where the saved settings count as chosen here.
+export const ENGINE_HERE_KEY = 'foldnex_engine_here_v1';
+
+// Set for the browser session by a new installation, so that a record that could
+// not be written is still written as the one of a new installation later.
+const FRESH_INSTALL_KEY = 'foldnex_fresh_install_v1';
+
+const strategyOf = value => (value === 'site' ? 'site' : 'task');
+
+/** The saved engine when it would send tab data and was not chosen on this computer, otherwise null. */
+export function engineToConfirm(settings) {
+  const here = settings?.[ENGINE_HERE_KEY];
+  if (!here || strategyOf(settings.groupingStrategy) === 'site' || !sendsTabData(settings)) return null;
+  const provider = resolveProvider(settings.provider);
+  return here.provider === provider && strategyOf(here.groupingStrategy) === 'task' ? null : provider;
+}
+
+/** The settings a cleanup on this computer runs with: an engine still to be confirmed gives way to Offline smart mode. */
+export function settingsHere(settings) {
+  return { ...settings, provider: engineToConfirm(settings) ? DEFAULT_PROVIDER : resolveProvider(settings?.provider) };
+}
+
+/** Write the record; every caller holds the settings lock. */
+async function writeEngineHere(provider, groupingStrategy) {
+  await chrome.storage.local.set({
+    [ENGINE_HERE_KEY]: { provider: resolveProvider(provider), groupingStrategy: strategyOf(groupingStrategy) }
+  });
+}
+
+/** What follows a choice that is saved already. Without its record the engine asks to be confirmed, so a failure is only logged. */
+async function afterChoice(task) {
+  try {
+    await task();
+  } catch (error) {
+    console.warn('[Foldnex] Could not note the engine chosen on this computer:', error?.message);
+  }
+}
+
+/**
+ * Begin the record where there is none. After an update the saved engine and
+ * strategy count as chosen here; on a `fresh` install they came from another
+ * computer through Sync.
+ */
+export function startEngineRecord({ fresh = false } = {}) {
+  return withSecretLock(async () => {
+    if (fresh) await chrome.storage.session?.set({ [FRESH_INSTALL_KEY]: true }).catch(() => {});
+    if (Object.hasOwn(await chrome.storage.local.get(ENGINE_HERE_KEY), ENGINE_HERE_KEY)) return;
+    const saved = fresh ? {} : await chrome.storage.sync.get(['provider', 'groupingStrategy']);
+    await writeEngineHere(saved.provider, saved.groupingStrategy);
+  });
+}
+
+/** Write the record of a new installation if that failed before. Where it exists, nothing changes. */
+export async function retryEngineRecord() {
+  const session = await chrome.storage.session?.get(FRESH_INSTALL_KEY);
+  if (session?.[FRESH_INSTALL_KEY]) await startEngineRecord({ fresh: true });
+}
+
+/** The person wants the engine chosen on another computer here too. */
+export function confirmEngineHere(provider) {
+  return withSecretLock(() => writeEngineHere(provider, 'task'));
+}
+
 async function removeBestEffort(area, keys) {
   if (!keys.length) return;
   try {
@@ -123,7 +193,7 @@ export function loadSettings() {
   return withSecretLock(async () => {
     await trustLocalStorage();
     const [preferences, local] = await Promise.all([
-      chrome.storage.sync.get(), chrome.storage.local.get([...PROVIDER_SECRET_KEYS, ...RETIRED_LOCAL_KEYS, ANTHROPIC_PROFILE_KEY])
+      chrome.storage.sync.get(), chrome.storage.local.get([...PROVIDER_SECRET_KEYS, OLLAMA_TOKEN_SERVER_KEY, ...RETIRED_LOCAL_KEYS, ANTHROPIC_PROFILE_KEY, ENGINE_HERE_KEY])
     ]);
     const localRetired = RETIRED_LOCAL_KEYS.filter(key => Object.hasOwn(local, key));
     for (const key of localRetired) delete local[key];
@@ -136,6 +206,10 @@ export function loadSettings() {
       if (!Object.hasOwn(local, key) && typeof preferences[key] === 'string') {
         migrated[key] = preferences[key];
       }
+    }
+    // A token saved before its server was noted belongs to the address saved now.
+    if ((migrated.ollamaApiKey || local.ollamaApiKey) && !Object.hasOwn(local, OLLAMA_TOKEN_SERVER_KEY)) {
+      migrated[OLLAMA_TOKEN_SERVER_KEY] = ollamaServer(preferences.ollamaBaseUrl);
     }
     if (Object.keys(migrated).length) {
       await chrome.storage.local.set(migrated);
@@ -155,8 +229,9 @@ export function loadSettings() {
 /**
  * Save `provider` and `setupChoice` (with any keys written alongside them)
  * under the settings lock the Nano move holds, so neither overwrites the other.
- * With `ifUnset`, write only when no engine is saved yet (the install default);
- * resolves to whether it wrote.
+ * An engine also counts as chosen on this computer, and answers the notice about
+ * a retired OpenAI address. With `ifUnset`, write only when no engine is saved
+ * yet (the install default); resolves to whether it wrote.
  */
 export function saveEngineChoice(values, { ifUnset = false } = {}) {
   return withSecretLock(async () => {
@@ -165,13 +240,33 @@ export function saveEngineChoice(values, { ifUnset = false } = {}) {
       if (provider) return false;
     }
     await chrome.storage.sync.set(values);
+    if (values.provider) {
+      await afterChoice(async () => {
+        const saved = await chrome.storage.sync.get(['groupingStrategy', OPENAI_ADDRESS_NOTICE_KEY]);
+        await writeEngineHere(values.provider, saved.groupingStrategy);
+        if (Object.hasOwn(saved, OPENAI_ADDRESS_NOTICE_KEY)) await chrome.storage.sync.remove(OPENAI_ADDRESS_NOTICE_KEY);
+      });
+    }
     return true;
   });
 }
 
+/** Save the grouping strategy. It counts as chosen on this computer; the engine beside it does so only if it did before. */
+export function saveGroupingStrategy(groupingStrategy) {
+  return withSecretLock(async () => {
+    await chrome.storage.sync.set({ groupingStrategy });
+    await afterChoice(async () => {
+      const here = (await chrome.storage.local.get(ENGINE_HERE_KEY))[ENGINE_HERE_KEY];
+      const { provider } = here || await chrome.storage.sync.get(['provider']);
+      await writeEngineHere(provider, groupingStrategy);
+    });
+  });
+}
+
+/** Save credentials on this computer. An Ollama token comes with its server, so one write holds both. */
 export function saveProviderSecrets(values) {
   const secrets = Object.fromEntries(Object.entries(values || {})
-    .filter(([key, value]) => secretKeys.has(key) && typeof value === 'string'));
+    .filter(([key, value]) => (secretKeys.has(key) || key === OLLAMA_TOKEN_SERVER_KEY) && typeof value === 'string'));
   return withSecretLock(async () => {
     if (!Object.keys(secrets).length) return;
     await trustLocalStorage();

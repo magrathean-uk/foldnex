@@ -3,7 +3,7 @@
 //   node eval/probe-llm.mjs prompts <outDir>
 //   node eval/probe-llm.mjs score <answersDir>     (<window>-labels.json, <window>-groups.json)
 import fs from 'node:fs';
-import { MAX_GROUPS } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
 import { LABEL_SYSTEM_ROWS, buildLabelPrompt, formatLabelRows, planGroups } from './legacy-labels.mjs';
 import { describe, fmt, loadWindows, readPlan, score } from './lib.mjs';
 

@@ -4,24 +4,69 @@ This changelog summarises source changes. A version entry does not establish Chr
 
 ## Unreleased
 
-Corrections from the December 2026 review. Permissions are unchanged from 2026.12.1.
+Corrections from the December 2026 review. No permission is added. Access to the engines' addresses is no longer part of the installation: Chrome asks when you choose an engine, and access you already gave stays.
 
-- A cleanup no longer ends in an error when the toolbar badge is set, and the popup has its full width again.
-- A duplicate closes only when address and title are the same, including the part after `#`. A page that asks before it closes stays open and no longer blocks the cleanup; the popup says so, also when it is opened again.
+### Closing duplicates
+
+- A duplicate closes only when address and title are the same, including the part after `#`. Tabs in a split view stay open too.
+- Before a click the popup lists the title and site of the tabs that will close, and counts again while pages load.
+- A page that asks before it closes stays open and no longer blocks the cleanup; the popup says so, also when it is opened again.
 - When the copy that closes is in a group and the kept one is not, the kept tab takes its place in the group.
-- Before a click the popup says when a cleanup sorts tabs again and may rename or replace groups, including those you made.
+
+### Groups
+
 - A cleanup keeps a group that already fits, collapsed or open as you left it, and only adds the missing tabs.
-- A colour you pick after naming a group is remembered with the name.
+- Tabs you moved to another group stay there while the window is unchanged, and tabs you took out of a group stay out.
+- "Ask for a new plan", or "Group again from scratch", beside a reused result plans the window anew.
+- A tab that opened another page is sorted again, groups you made stay apart, and Review Later is recognised under another name.
+- Both tabs of a split view go into one group.
+- Auto-collapse leaves the group with the tab you are looking at open.
+- While you drag a tab, a cleanup waits for about two seconds instead of giving up. "Try again" after a refused grouping places the rest.
+- New tabs that Chrome refuses are reported as not added, and the next cleanup tries them again.
+- A name you give a group is learned once you stop typing, also for groups you made yourself, and a colour you pick later is remembered with it. A name given to one or two tabs no longer jumps to a large group.
 - One page from another country no longer costs a group its country name, and your own group names no longer cause "review recommended".
-- Everyday words of more languages no longer join unrelated tabs, and Auto-group keeps adding to a group that fills most of the window.
-- A page without a title no longer sends its address as a title to a model provider.
-- Rules match whatever the query and the length of the path, and a rule added, changed or deleted after a model plan takes effect at the next cleanup.
-- "Try again" after a refused grouping places the plan again. While a tab is dragged, a cleanup waits for about two seconds instead of giving up.
-- A tab that opened another page is sorted again, groups you made stay apart, and Review Later is recognised under another name. A title that changes by itself no longer discards a late grouping.
-- Offline, a window about one subject keeps its group instead of ending in Review Later, and sites under endings such as `com.ar` or `github.io` get their own names.
-- The toolbar icon follows **Run from toolbar** at once in every tab, and the waiting badges go when the work behind them ends.
-- Settings never saves over a key it could not read. Arrow keys only mark an engine, and a cloud engine without a key does not replace the working one.
-- Claude Opus 5.6 and Sonnet 5.6 work without an extra failed request.
+
+### Grouping on this computer
+
+- A window about one subject keeps its group instead of ending in Review Later, and the same small groups survive a repeat cleanup.
+- Everyday words of more languages no longer join unrelated tabs, nor do titles in other alphabets.
+- Support tickets, build jobs and test fixtures no longer become Events, Jobs or Sports, and a pair from two sites is named after both.
+- Sites under endings such as `com.ar` or `github.io` get their own names, and sites in other alphabets have readable ones.
+- By site category no longer makes many groups of one tab.
+- Auto-group fills a group that holds most of the window or a few tabs of another kind, waits for a page's real title, and leaves restored tabs, tabs in a split view and tabs whose title changes later alone.
+
+### Engines
+
+- An engine chosen on another computer is not used on this one until you confirm it here; until then nothing is sent.
+- The Ollama address can be changed to another port of this computer, and a saved token goes only to the server it was saved for. A server on another computer is no longer used.
+- Messages say what to do when Ollama refuses the extension, when credit is used up and when a key is wrong.
+- More share-link tokens, session numbers and e-mail addresses are masked in the address hint, and a page without a title no longer sends its address as one.
+- No request is sent when only one more group fits.
+- A late grouping stays available when you select another engine or when Chrome placed only part of it, keeps names you gave meanwhile, and says why when it fails.
+- An OpenAI engine that version 1.0.0 pointed at another server becomes Offline smart mode, with a notice.
+- Claude Opus 5.6 and Sonnet 5.6 work without an extra failed request, and models Foldnex does not know get room to think.
+- Usage totals include Gemini's thinking tokens and declined Anthropic attempts.
+
+### Rules
+
+- A rule can cover a site and everything below it. A saved rule such as `*.example.com/*`, inactive until now, starts to match.
+- Rules match whatever the query and the length of the path, also with letters such as ö, and a rule added, changed or deleted takes effect at the next cleanup.
+- A rule's name and colour win over an earlier rename, and all rules of one group share the colour chosen last. A rule cannot use the name Review Later.
+- An import no longer replaces your rules without asking. An import or a removed rule can be undone, and Enter adds a rule.
+
+### Popup, toolbar and Settings
+
+- The popup has its full width again, and a cleanup no longer ends in an error when the toolbar badge is set.
+- Before a click the popup says when a cleanup may rename or replace groups, including those you made. The button is off when there is nothing to close or group.
+- An engine problem gives its reason first and offers its settings or Offline smart mode. After a click on the icon or a shortcut, Settings opens once if the key or the access is the reason.
+- A result is shown once, with its age, and survives a restart of the extension's worker.
+- New badges: `6L` for groups placed on this computer because the engine could not be used, and `BUSY` while another window is being tidied. The icon follows **Run from toolbar** at once in every tab.
+- On a Mac the suggested shortcut is Control+Shift+G, because Chrome uses Command+Shift+G itself. If you already have Foldnex, set it at `chrome://extensions/shortcuts`.
+- Settings lists the saved keys and removes one without choosing its engine, and never saves over a key it could not read.
+- Unsaved text in an engine's form stays while you look at another engine, and arrow keys only mark an engine.
+- A cloud engine without a key does not replace the working one, and choosing an engine in the popup answers the setup card.
+- Last cleanup says in plain words what was done and what Chrome refused. Only the last run is stored; the earlier list of twenty is removed.
+- Settings says when saved settings or rules cannot be read, and whether Chrome allows Foldnex in private windows.
 
 ## 2026.12.1
 
@@ -32,7 +77,7 @@ Fix release, 19 December 2026, from the 18 December 2026 issue batch (#2 to #20)
 - Reopening the popup during or after work shows the real phase or a short result and cannot start a second run. Private windows keep this state in memory only.
 - Late grouping offers state their size and age, can be kept or applied, and are reachable in direct toolbar mode.
 - Toolbar badges and titles are per window with distinct outcomes; shortcuts shown in Settings come from Chrome.
-- Saved rules use one limit and validation policy for typing, import and corrections, and existing rules are never silently dropped. Rules can be edited and show whether each can match.
+- Saved rules use one limit and validation policy for typing and import, and existing rules are never silently dropped. Rules can be edited and show whether each can match.
 - Settings shows the engine actually in use, keeps provider forms stable while switching and refreshing models, shows effective behaviour beside saved preferences, and separates the latest run from provider totals. Run records keep fixed quality codes instead of descriptions that could name groups.
 - Deliberate group colours are kept; only automatic colours rotate.
 - The popup fits Chrome's height limit, and Settings keeps forms usable at intermediate widths.
@@ -54,7 +99,7 @@ Interface release, 3 December 2026, for the existing Chrome Web Store item. Perm
 
 ## 2.4.1
 
-Corrective source candidate, 1 December 2026, for the existing Chrome Web Store item. The Store still delivers 2.0.0.
+Corrective source candidate, 1 December 2026, for the existing Chrome Web Store item. At that time the Store still delivered 2.0.0.
 
 - Duplicate cleanup stays within the initiating Chrome window. It keeps pinned and audible copies and checks that a matching copy is still present immediately before each removal.
 - Removed **Close all groups** from the held 2.4.0 candidate. **Ungroup current window** remains available and leaves tabs open.

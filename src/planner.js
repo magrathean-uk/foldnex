@@ -3,21 +3,15 @@
  *
  * The shared local rules for groups: title tokens, the category a tab's
  * site or title implies, group names and their validation, names carried
- * over from memory, the group ceiling and the validator of a model plan
- * (enforcePlan). Every tie is broken by a stable key, so the same window
- * always gives the same result whatever order its tabs arrive in.
+ * over from memory, which groups the limit keeps, the finished plan
+ * (assemblePlan) and the validator of a model plan (enforcePlan). Every tie is
+ * broken by a stable key, so the same window always gives the same result.
  *
  * Pure module: no chrome.* calls, no storage and no clock.
  */
 
-import {
-  findRegionalLabelIssues,
-  getMaxGroupSize,
-  groupCeiling,
-  isGenericGroupName,
-  MAX_GROUPS
-} from './ai-engine.js';
-import { extractPatternKey, hashToken, normalizeUserGroupName, sanitizeTitle } from './cache-engine.js';
+import { CHROME_GROUP_COLORS, findRegionalLabelIssues, isGenericGroupName, MAX_GROUPS } from './group-policy.js';
+import { extractPatternKey, normalizeUserGroupName, sanitizeTitle } from './cache-engine.js';
 import { describeSite, siteKeyForUrl } from './site-clusterer.js';
 import {
   CATEGORY_BY_KEY,
@@ -32,20 +26,16 @@ import {
   REVIEW_GROUP_NAME,
   STOP_WORDS,
   TITLE_LEXICON,
-  VAGUE_NAME_WORDS,
-  categoryAffinity
+  VAGUE_NAME_WORDS
 } from './label-vocabulary.js';
 
 export { GROUP_NAME_LIMIT, REVIEW_GROUP_NAME };
 
 const REVIEW_KEY = 'review';
-const TOKEN_HASH_LIMIT = 8;
 const USER_FINGERPRINT_OVERLAP = 0.5;
 // The shared tabs must also be at least one in this many of all tabs of both
 // sides, or the name of two tabs would jump to the large group they came from.
 const USER_FINGERPRINT_UNION = 3;
-const MODEL_KEY_JACCARD = 0.5;
-const MODEL_TOKEN_JACCARD = 0.25;
 
 const CODE_HOSTS = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
 const GOVERNMENT_HOST = /(^|\.)(gov|gouv|gob|govt)(\.|$)/;
@@ -55,10 +45,7 @@ const BARE_DOMAIN = /^(?:https?:\/\/.*|(?:[\p{L}\p{N}-]+\.)+(?:com|org|net|io|ai
 // Everything before the first and after the last letter, mark or digit.
 const OUTER_PUNCTUATION = /^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu;
 const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
-const CHROME_COLORS = new Set(['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']);
 const SHORT_BY_NAME = new Map(LABEL_CATEGORIES.map(category => [category.name, category.short]));
-const CATEGORY_RELATIONS = new Map(CATEGORY_KEYS.map(a => [a,
-  new Map(CATEGORY_KEYS.map(b => [b, categoryAffinity(a, b)]))]));
 
 // describeSite category names mapped to label keys. Search & Maps and
 // Reading & News depend on the service and are handled in categoryFromSite.
@@ -96,15 +83,6 @@ function compareStrings(a, b) {
   return 0;
 }
 
-/** Compare two sort keys element by element (numbers and strings). */
-function compareKeys(a, b) {
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] < b[i]) return -1;
-    if (a[i] > b[i]) return 1;
-  }
-  return 0;
-}
-
 function lower(value) {
   return String(value ?? '').trim().toLocaleLowerCase();
 }
@@ -126,12 +104,6 @@ function titleCaseWord(word) {
   return first.toLocaleUpperCase() + rest.join('');
 }
 
-/** The category key in a label value: a bare key, or {c} from caches and inference. */
-function labelKey(value) {
-  const raw = typeof value === 'string' ? value : value?.c;
-  return typeof raw === 'string' && CATEGORY_BY_KEY.has(raw) ? raw : null;
-}
-
 /** Most frequent key in a count map; ties go by vocabulary order. */
 function topCategory(counts) {
   let best = null;
@@ -150,13 +122,12 @@ export function isLockedGroup(group) {
   return group?.locked === true || group?.kind === 'rule' || group?.kind === 'social';
 }
 
-function isReviewGroup(group) {
+export function isReviewGroup(group) {
   return group?.kind === 'review' || lower(group?.name) === lower(REVIEW_GROUP_NAME);
 }
 
 function groupSize(group) {
   if (Array.isArray(group?.tabIds)) return group.tabIds.length;
-  if (Array.isArray(group?.entries)) return group.entries.length;
   return Number(group?.size) || 0;
 }
 
@@ -165,38 +136,12 @@ function categoriesOf(group) {
   if (isReviewGroup(group)) return [];
   if (Array.isArray(group?.categories)) return group.categories.filter(key => CATEGORY_BY_KEY.has(key));
   const keys = new Set();
-  if (Array.isArray(group?.entries)) {
-    for (const entry of group.entries) if (CATEGORY_BY_KEY.has(entry.label)) keys.add(entry.label);
-  } else {
-    for (const key of group?.keys || []) {
-      const category = String(key).startsWith('cat:') ? String(key).slice(4) : null;
-      if (CATEGORY_BY_KEY.has(category)) keys.add(category);
-    }
+  for (const key of group?.keys || []) {
+    const category = String(key).startsWith('cat:') ? String(key).slice(4) : null;
+    if (CATEGORY_BY_KEY.has(category)) keys.add(category);
   }
   if (keys.size === 0 && CATEGORY_BY_KEY.has(group?.dominant)) keys.add(group.dominant);
   return CATEGORY_KEYS.filter(key => keys.has(key));
-}
-
-/** Every category on either side must relate to every category on the other. */
-function compatibleGroups(a, b, minimum = 1) {
-  const left = a?.categories || categoriesOf(a);
-  const right = b?.categories || categoriesOf(b);
-  return left.length > 0 && right.length > 0
-    && left.every(x => right.every(y => (CATEGORY_RELATIONS.get(x)?.get(y) || 0) >= minimum));
-}
-
-function combinedCategories(a, b) {
-  const keys = new Set([...categoriesOf(a), ...categoriesOf(b)]);
-  return CATEGORY_KEYS.filter(key => keys.has(key));
-}
-
-function nameForMerge(a, b) {
-  const categories = combinedCategories(a, b);
-  if (categories.length > 1) {
-    const name = categories.map(key => CATEGORY_BY_KEY.get(key).short).join(' & ');
-    if (name.length <= GROUP_NAME_LIMIT) return name;
-  }
-  return mergedName(a, b);
 }
 
 function lookupTab(tabsById, id) {
@@ -361,14 +306,6 @@ export function categoryFromTitle(title) {
 // Naming
 // ---------------------------------------------------------------------------
 
-/** Short form for 'A & B' names: a category's short, else the first part of an '&' name. */
-export function shortOf(name) {
-  const value = String(name || '');
-  if (SHORT_BY_NAME.has(value)) return SHORT_BY_NAME.get(value);
-  if (value.includes(' & ')) return value.split(' & ')[0];
-  return value;
-}
-
 /**
  * Name for t after it absorbs s. Distinct subjects remain visible even when
  * one side has more tabs. Existing mixed names retain all of their parts.
@@ -410,22 +347,6 @@ export function surfaceName(token, entries) {
 
 function isUsableDeterministicName(name) {
   return Boolean(name) && !isGenericGroupName(name) && lower(name) !== lower(REVIEW_GROUP_NAME);
-}
-
-/**
- * Top token hashes of a group, most frequent first (ties alphabetical). Stored
- * in PlanMemory instead of words, so no title text is persisted.
- */
-export function groupTokenHashes(group, tokensById) {
-  const counts = new Map();
-  for (const id of group?.tabIds || []) {
-    const tokens = tokensById instanceof Map ? tokensById.get(id) : tokensById?.[id];
-    for (const token of tokens || []) counts.set(token, (counts.get(token) || 0) + 1);
-  }
-  return [...counts]
-    .sort((a, b) => b[1] - a[1] || compareStrings(a[0], b[0]))
-    .slice(0, TOKEN_HASH_LIMIT)
-    .map(([token]) => hashToken(token));
 }
 
 /**
@@ -518,52 +439,15 @@ function numberedName(name, taken) {
 }
 
 /**
- * Make names unique. An unlocked group named like a locked group merges into
- * it (as explicit rules always have), unless joinLocked is false: then it is
- * renamed like any other duplicate. Otherwise the smaller duplicate becomes
- * 'Name · Site' when that fits in 30 characters, else 'Name 2'.
- * `locked` may list locked groups or names for input that lost its flags.
+ * Make names unique. Locked groups keep theirs; of the others the smaller
+ * duplicate becomes 'Name · Site' when that fits in 30 characters, else
+ * 'Name 2'.
  */
-export function ensureUniqueNames(groups, locked = [], { tabsById = null, joinLocked = true } = {}) {
+export function ensureUniqueNames(groups, { tabsById = null } = {}) {
   const out = (groups || []).map(group => ({ ...group, tabIds: [...(group.tabIds || [])] }));
-  const lockedKeys = new Set();
-  const lockedNames = new Set();
-  for (const entry of locked || []) {
-    if (typeof entry === 'string') lockedNames.add(lower(entry));
-    else if (entry?.key) lockedKeys.add(entry.key);
-    else if (entry?.name) lockedNames.add(lower(entry.name));
-  }
-
-  const lockedSet = new Set();
-  const lockedByName = new Map();
-  for (const group of out) {
-    const nameKey = lower(group.name);
-    const isLocked = isLockedGroup(group)
-      || (group.key && lockedKeys.has(group.key))
-      || (lockedNames.has(nameKey) && !lockedByName.has(nameKey));
-    if (!isLocked) continue;
-    lockedSet.add(group);
-    if (!lockedByName.has(nameKey)) lockedByName.set(nameKey, group);
-  }
-
-  const kept = [];
-  for (const group of out) {
-    if (!lockedSet.has(group)) {
-      const target = joinLocked ? lockedByName.get(lower(group.name)) : null;
-      if (target) {
-        target.tabIds.push(...group.tabIds);
-        if (Array.isArray(target.keys) && Array.isArray(group.keys)) {
-          target.keys = [...new Set([...target.keys, ...group.keys])].sort();
-        }
-        continue;
-      }
-    }
-    kept.push(group);
-  }
-
-  const taken = new Set([...lockedNames, ...[...lockedSet].map(group => lower(group.name))]);
-  const unlocked = kept
-    .filter(group => !lockedSet.has(group))
+  const taken = new Set(out.filter(isLockedGroup).map(group => lower(group.name)));
+  const unlocked = out
+    .filter(group => !isLockedGroup(group))
     .sort((a, b) => groupSize(b) - groupSize(a) || compareStrings(String(a.key || a.name), String(b.key || b.name)));
   for (const group of unlocked) {
     const nameKey = lower(group.name);
@@ -578,34 +462,12 @@ export function ensureUniqueNames(groups, locked = [], { tabsById = null, joinLo
       : numberedName(group.name, taken);
     taken.add(lower(group.name));
   }
-  return kept;
-}
-
-// ---------------------------------------------------------------------------
-// Plan identity
-// ---------------------------------------------------------------------------
-
-/** Plan identity: every group's sorted keys, sorted and joined. */
-export function planSignature(groups) {
-  return (groups || [])
-    .map(group => [...(group.keys || [group.key || lower(group.name)])].sort().join('+'))
-    .sort()
-    .join('|');
+  return out;
 }
 
 // ---------------------------------------------------------------------------
 // Names from memory
 // ---------------------------------------------------------------------------
-
-function jaccard(a, b) {
-  const left = new Set(a || []);
-  const right = new Set(b || []);
-  // Two groups with no evidence either way do not contradict each other.
-  if (left.size === 0 && right.size === 0) return 1;
-  let shared = 0;
-  for (const value of left) if (right.has(value)) shared++;
-  return shared / (left.size + right.size - shared);
-}
 
 function isNameable(group) {
   return !isLockedGroup(group) && group?.kind !== 'review';
@@ -649,70 +511,49 @@ function matchUserRecordsAsSet(order, userRecords, fingerprintOf, apply) {
   const doneGroups = new Set();
   for (const choice of choices) {
     if (doneGroups.has(choice.group)) continue;
-    if (apply(choice.group, choice.record, 'memory-user')) doneGroups.add(choice.group);
+    if (apply(choice.group, choice.record)) doneGroups.add(choice.group);
   }
 }
 
 /**
- * Carry names over from PlanMemory. User renames apply first, when their tab
- * fingerprints cover at least half of the smaller side and a third of both
- * sides together. Model names apply
- * when candidate keys (Jaccard ≥ 0.5) and token hashes (Jaccard ≥ 0.25) both
- * match, so a 'Japan Trip' name cannot jump to a Paris travel group. Newest
- * records win. Model names go through validateGroupName; a user's own name
- * only needs normalizeUserGroupName (the rule it was stored under) and must
- * not collide with another group, since generic words are the user's choice.
- * With `userMatch: 'set'` (a cached result, D34), user renames are matched to
+ * Carry the names people gave their groups over from PlanMemory, when the tab
+ * fingerprints of a rename cover at least half of the smaller side and a third
+ * of both sides together. Newest records win. The name only needs
+ * normalizeUserGroupName (the rule it was stored under) and must not collide
+ * with another group, since generic words are the person's choice.
+ * With `userMatch: 'set'` (a cached result, D34), renames are matched to
  * all groups at once: each record names only its single strongest group, with
  * more than half of the smaller side and a third of both shared; a tie, or a group a stronger record
  * took, names nothing.
  */
-export function transferNames(groups, memory, { tabsById = null, tokensById = null, fingerprintById = null, userMatch = 'order' } = {}) {
+export function transferNames(groups, memory, { fingerprintById = null, userMatch = 'order' } = {}) {
   const out = (groups || []).map(group => ({ ...group }));
-  const records = (Array.isArray(memory) ? memory : Array.isArray(memory?.names) ? memory.names : [])
-    .filter(record => record && typeof record.n === 'string');
+  const records = (memory?.names || [])
+    .filter(record => record?.s === 'user' && typeof record.n === 'string')
+    .sort((a, b) => (Number(b.t) || 0) - (Number(a.t) || 0));
   if (records.length === 0) return out;
 
-  const newestFirst = (a, b) => (Number(b.t) || 0) - (Number(a.t) || 0);
-  const userRecords = records.filter(record => record.s === 'user').sort(newestFirst);
-  const modelRecords = records.filter(record => record.s !== 'user').sort(newestFirst);
-  const tokensFor = id => {
-    const known = tokensById instanceof Map ? tokensById.get(id) : tokensById?.[id];
-    if (known) return known;
-    const tab = lookupTab(tabsById, id);
-    return tab ? titleTokens(tab) : null;
-  };
-  const tokenSource = new Map();
   const order = out
     .filter(isNameable)
     .sort((a, b) => groupSize(b) - groupSize(a) || compareStrings(String(a.key || a.name), String(b.key || b.name)));
-  const named = new Set();
   const used = new Set();
 
-  const apply = (group, record, source) => {
-    const taken = out.filter(other => other !== group).map(other => other.name);
-    let name = null;
-    if (source === 'memory-user') {
-      const userName = normalizeUserGroupName(record.n);
-      if (userName && !taken.some(other => lower(other) === lower(userName))) name = userName;
-    } else {
-      name = validateGroupName(record.n, group, tabsById, taken);
-    }
-    if (!name) return false;
+  const apply = (group, record) => {
+    const name = normalizeUserGroupName(record.n);
+    if (!name || out.some(other => other !== group && lower(other.name) === lower(name))) return false;
     group.name = name;
-    group.nameSource = source;
-    if (source === 'memory-user' && CHROME_COLORS.has(record.c)) { group.color = record.c; group.colorExplicit = true; }
-    named.add(group);
+    group.nameSource = 'memory-user';
+    if (CHROME_GROUP_COLORS.includes(record.c)) { group.color = record.c; group.colorExplicit = true; }
     used.add(record);
     return true;
   };
 
   const fingerprintOf = id => (fingerprintById instanceof Map ? fingerprintById.get(id) : fingerprintById?.[id]);
-  if (userMatch === 'set') matchUserRecordsAsSet(order, userRecords, fingerprintOf, apply);
+  if (userMatch === 'set') matchUserRecordsAsSet(order, records, fingerprintOf, apply);
   else for (const group of order) {
     const fingerprints = new Set((group.tabIds || []).map(fingerprintOf).filter(Boolean));
     if (fingerprints.size === 0) continue;
-    for (const record of userRecords) {
+    for (const record of records) {
       if (used.has(record)) continue;
       const stored = new Set(Array.isArray(record.f) ? record.f : []);
       const smaller = Math.min(stored.size, fingerprints.size);
@@ -720,117 +561,46 @@ export function transferNames(groups, memory, { tabsById = null, tokensById = nu
       let overlap = 0;
       for (const fingerprint of stored) if (fingerprints.has(fingerprint)) overlap++;
       if (overlap >= USER_FINGERPRINT_OVERLAP * smaller && sharesEnough(overlap, stored.size, fingerprints.size)
-        && apply(group, record, 'memory-user')) break;
-    }
-  }
-
-  for (const group of order) {
-    if (named.has(group)) continue;
-    const keys = group.keys || (group.key ? [group.key] : []);
-    for (const id of group.tabIds || []) tokenSource.set(id, tokensFor(id));
-    const hashes = groupTokenHashes(group, tokenSource);
-    for (const record of modelRecords) {
-      if (used.has(record)) continue;
-      if (jaccard(record.k, keys) < MODEL_KEY_JACCARD) continue;
-      if (jaccard(record.w, hashes) < MODEL_TOKEN_JACCARD) continue;
-      if (apply(group, record, 'memory-model')) break;
+        && apply(group, record)) break;
     }
   }
   return out;
 }
 
 // ---------------------------------------------------------------------------
-// The safety net
+// The finished plan
 // ---------------------------------------------------------------------------
 
 /**
- * Approach the preferred `ceiling` through mutually related categories.
- * Coherent groups may exceed that target up to `hardLimit` (default 10).
- * If unrelated groups exceed the hard maximum, the smallest share a neutral
- * Review Later queue. Explicit rules, Socials and remembered user names stay
- * protected; their count may require the documented protected-groups exception.
- * `n` optionally supplies the full window size when groups omit protected tabs.
+ * The groups that stay within `limit`, in the order given: the largest, and of
+ * equal ones the first by `breakTie`, then by order. Review Later takes one
+ * place as soon as one of the `total` tabs is in no group that stays.
  */
-export function enforceGroupCeiling(groups, {
-  ceiling, hardLimit = MAX_GROUPS, protectedNames = [], dominantOf = null, n = null
-} = {}) {
-  const limit = Math.floor(Number(ceiling));
-  const hard = Math.max(1, Math.min(MAX_GROUPS, Math.floor(Number(hardLimit)) || MAX_GROUPS));
-  const input = groups || [];
-  if (!Number.isFinite(limit) || limit < 1 || (input.length <= limit && input.length <= hard)) return [...input];
+export function keepLargest(groups, limit, total, breakTie = () => 0) {
+  const grouped = groups.reduce((sum, group) => sum + group.tabIds.length, 0);
+  const room = Math.max(0, grouped < total || groups.length > limit ? limit - 1 : limit);
+  if (groups.length <= room) return [...groups];
+  const kept = new Set([...groups]
+    .sort((a, b) => b.tabIds.length - a.tabIds.length || breakTie(a, b))
+    .slice(0, room));
+  return groups.filter(group => kept.has(group));
+}
 
-  const protectedSet = new Set([...(protectedNames || [])].map(lower));
-  const total = Number.isFinite(n) ? n : input.reduce((sum, group) => sum + groupSize(group), 0);
-  const maxSize = getMaxGroupSize(total);
-  let items = input.map((group, index) => {
-    const dominant = labelKey(typeof dominantOf === 'function' ? dominantOf(group) : group.dominant);
-    const known = { ...group, dominant };
-    return {
-      group: known,
-      key: String(group.key || `${lower(group.name)}#${index}`),
-      protected: isLockedGroup(group) || ['memory-user', 'user'].includes(group.nameSource) || protectedSet.has(lower(group.name)),
-      reserved: isReviewGroup(group),
-      categories: categoriesOf(known),
-      counts: new Map(dominant ? [[dominant, groupSize(group)]] : [])
-    };
-  });
-  const size = item => groupSize(item.group);
-  const merge = (target, source) => {
-    const counts = new Map(target.counts);
-    for (const [key, count] of source.counts) counts.set(key, (counts.get(key) || 0) + count);
-    const merged = {
-      ...target.group,
-      name: nameForMerge(target.group, source.group),
-      tabIds: [...target.group.tabIds, ...source.group.tabIds],
-      categories: combinedCategories(target.group, source.group),
-      dominant: topCategory(counts),
-      nameSource: 'deterministic'
-    };
-    if (Array.isArray(target.group.keys) || Array.isArray(source.group.keys)) {
-      merged.keys = [...new Set([...(target.group.keys || []), ...(source.group.keys || [])])].sort();
-    }
-    const replacement = { ...target, group: merged, categories: merged.categories, counts };
-    items = items.filter(item => item !== source).map(item => item === target ? replacement : item);
-  };
-
-  while (items.length > limit) {
-    const mergeable = items.filter(item => !item.protected && !item.reserved);
-    let best = null;
-    for (const source of mergeable) {
-      for (const target of mergeable) {
-        if (source === target || size(source) > size(target) || !compatibleGroups(source.group, target.group)) continue;
-        const combined = size(source) + size(target);
-        if (combined > maxSize) continue;
-        const key = [-categoryAffinity(source.group.dominant, target.group.dominant),
-          combined, `${source.key}|${target.key}`];
-        if (!best || compareKeys(key, best.key) < 0) best = { source, target, key };
-      }
-    }
-    if (!best) break;
-    merge(best.target, best.source);
-  }
-
-  if (items.length > hard) {
-    const smallest = list => [...list].sort((a, b) => size(a) - size(b) || compareStrings(a.key, b.key))[0];
-    let review = items.find(item => !item.protected && item.reserved);
-    if (!review) {
-      review = smallest(items.filter(item => !item.protected));
-      if (review) {
-        review.group = { ...review.group, name: REVIEW_GROUP_NAME, color: 'grey', kind: 'review',
-          key: REVIEW_KEY, dominant: null, categories: [], nameSource: 'deterministic' };
-        review.reserved = true;
-      }
-    }
-    while (review && items.length > hard) {
-      const source = smallest(items.filter(item => item !== review && !item.protected));
-      if (!source) break;
-      review.group = { ...review.group,
-        tabIds: [...review.group.tabIds, ...source.group.tabIds],
-        keys: [...new Set([...(review.group.keys || []), ...(source.group.keys || [])])].sort() };
-      items = items.filter(item => item !== source);
-    }
-  }
-  return items.map(item => item.group);
+/**
+ * The groups of a finished plan: the locked groups as they are, the `named`
+ * ones with the names the person gave them, then Review Later for the
+ * `unassigned` tab IDs, each under a name of its own.
+ */
+export function assemblePlan({ locked = [], named = [], unassigned = [], memory = null, tabsById = null, fingerprintById = null }) {
+  const review = unassigned.length ? [{
+    name: REVIEW_GROUP_NAME, color: 'grey', tabIds: [...unassigned], key: REVIEW_KEY, keys: [REVIEW_KEY],
+    dominant: null, kind: 'review', nameSource: 'deterministic'
+  }] : [];
+  return ensureUniqueNames([
+    ...locked.map(group => ({ ...group, tabIds: [...group.tabIds], locked: true })),
+    ...transferNames(named, memory, { fingerprintById }),
+    ...review
+  ], { tabsById });
 }
 
 // ---------------------------------------------------------------------------
@@ -892,8 +662,8 @@ function localFolderIdentity(tabs, tabsById) {
  * appearance) and the tabs of the rest join Review Later.
  *
  * Names go through validateGroupName; a rejected or duplicate name becomes
- * the deterministic local name. User renames in `memory` win, as in
- * planLocally. Locked groups pass through first. Never throws on any answer.
+ * the deterministic local name. User renames in `memory` win (assemblePlan).
+ * Locked groups pass through first. Never throws on any answer.
  * Returns {groups, unassigned, dropped, folders, reviewOnly}: `folders`
  * counts the model folders applied (0 means the answer gave no usable group);
  * `reviewOnly` marks a valid answer from which no model folder survives.
@@ -915,7 +685,7 @@ export function enforcePlan(answer, tabs, {
   const placed = new Set();
   const kept = [];
   let reviewPlaced = 0;
-  folders.slice(0, folderBudget).forEach((folder, order) => {
+  folders.slice(0, folderBudget).forEach(folder => {
     const rawIds = ownValue(folder, 'ids');
     const ids = [];
     const list = Array.isArray(rawIds) ? rawIds : [];
@@ -932,23 +702,20 @@ export function enforcePlan(answer, tabs, {
     const rawName = ownValue(folder, 'name');
     const name = typeof rawName === 'string' ? rawName : '';
     if (ids.length && lower(name) === lower(REVIEW_GROUP_NAME)) reviewPlaced += ids.length;
-    else if (ids.length) kept.push({ rawName: name, ids, order });
+    else if (ids.length) kept.push({ rawName: name, tabIds: ids });
   });
-  const anyUnassigned = kept.reduce((sum, folder) => sum + folder.ids.length, 0) < rows.length;
-  const room = anyUnassigned || kept.length > limit ? limit - 1 : limit;
-  const survivors = new Set([...kept].sort((a, b) => b.ids.length - a.ids.length || a.order - b.order).slice(0, Math.max(0, room)));
-  const applied = kept.filter(folder => survivors.has(folder));
-  const assigned = new Set(applied.flatMap(folder => folder.ids));
+  const applied = keepLargest(kept, limit, rows.length);
+  const assigned = new Set(applied.flatMap(folder => folder.tabIds));
   const unassigned = rows.map(tab => tab.id).filter(id => !assigned.has(id));
 
   const taken = [...lockedGroups.map(group => group.name), REVIEW_GROUP_NAME];
   const planned = applied.map((folder, index) => {
-    const memberTabs = folder.ids.map(id => byId instanceof Map ? byId.get(id) : byId[id]).filter(Boolean);
+    const memberTabs = folder.tabIds.map(id => byId instanceof Map ? byId.get(id) : byId[id]).filter(Boolean);
     const local = localFolderIdentity(memberTabs, byId);
     const group = {
       name: local.name,
       color: local.color || GROUP_COLOUR_ORDER[index % GROUP_COLOUR_ORDER.length],
-      tabIds: folder.ids,
+      tabIds: folder.tabIds,
       key: `plan:${index}`,
       keys: [`plan:${index}`],
       dominant: local.dominant,
@@ -963,15 +730,8 @@ export function enforcePlan(answer, tabs, {
     if (group.nameSource === 'model') taken.push(group.name);
     return group;
   });
-  const userMemory = memory ? { names: (memory.names || []).filter(record => record?.s === 'user') } : null;
-  const named = transferNames(planned, userMemory, { tabsById: byId, fingerprintById });
-  const review = unassigned.length ? [{
-    name: REVIEW_GROUP_NAME, color: 'grey', tabIds: unassigned, key: REVIEW_KEY, keys: [REVIEW_KEY],
-    dominant: null, kind: 'review', nameSource: 'deterministic'
-  }] : [];
-  const lockedOut = lockedGroups.map(group => ({ ...group, tabIds: [...group.tabIds], locked: true }));
   return {
-    groups: ensureUniqueNames([...lockedOut, ...named, ...review], [], { tabsById: byId, joinLocked: false }),
+    groups: assemblePlan({ locked: lockedGroups, named: planned, unassigned, memory, tabsById: byId, fingerprintById }),
     unassigned,
     dropped: kept.length - applied.length,
     folders: applied.length,

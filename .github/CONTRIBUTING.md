@@ -20,6 +20,8 @@ git diff --check --merge-base origin/main
 
 `npm run check` is the syntax check and stops at the first file with an error. The last command finds whitespace errors and conflict markers in everything since your branch left `main`, committed or not, except new files that are not yet added to Git. A GitHub workflow runs the same three checks on every pull request and on every push to `main`.
 
+`node scripts/browser-check.mjs` runs a cleanup, a second one and Ungroup from the real popup, with made-up pages in a throwaway profile. Run it after a change to a page, the worker or tab handling. It needs Chrome for Testing or Chromium (`--chrome <path>`); `--shots <folder>` keeps pictures.
+
 `npm test` maps to `node --test`. Tests in `test/` cover URL identity, site grouping, the one-request plan prompt and its validation, provider request controls, click timing, the local engine and embedding table, the exact cache, group-name memory, session plans and late-plan offers, local Auto-group, fallback behaviour, and incognito persistence using fixtures and mocked browser APIs. They do not establish that a live provider or Chrome feature works on a particular device.
 
 ## Validate the changed behaviour

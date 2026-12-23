@@ -3,12 +3,13 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import vm from 'node:vm';
 import * as ai from '../src/ai-engine.js';
+import * as policy from '../src/group-policy.js';
 import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
 import * as behaviour from '../src/effective-behaviour.js';
-import { hasOpenaiProfile } from '../src/settings.js';
-import { isLocalOllama } from '../src/background-classifier.js';
+import * as settingsStore from '../src/settings.js';
+import * as resultText from '../src/result-text.js';
 import { enforcePlan } from '../src/planner.js';
-import { ExactResultCache, LearningCache as RealLearningCache } from '../src/cache-engine.js';
+import { ExactResultCache, LearningCache as RealLearningCache, MAX_RULE_CATEGORY_LENGTH } from '../src/cache-engine.js';
 import { describeCommand } from '../src/shortcuts.js';
 
 const OPTIONS_HTML = await readFile(new URL('../options/options.html', import.meta.url), 'utf8');
@@ -20,6 +21,7 @@ const IMPORTED = new Set([...OPTIONS_SOURCE.matchAll(/^import\s*\{([^}]*)\}\s*fr
 const imported = module => Object.fromEntries(Object.entries(module).filter(([name]) => IMPORTED.has(name)));
 const MANIFEST_COMMANDS = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8')).commands;
 const PROVIDER_NAME_XAI = ai.PROVIDER_CATALOG.xai.name;
+const { ENGINE_HERE_KEY } = settingsStore;
 const PROVIDER_USAGE_KEY = 'foldnex_provider_usage_v1';
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -35,7 +37,7 @@ class FakeElement {
     this.name = attributes.name || '';
     this.value = attributes.value || '';
     this.checked = 'checked' in attributes;
-    this.disabled = false;
+    this.disabled = 'disabled' in attributes;
     this.open = false;
     this.children = [];
     this._up = null;
@@ -85,7 +87,13 @@ class FakeElement {
   append(...nodes) { this.children.push(...this.adopt(nodes)); }
   appendChild(node) { this.children.push(...this.adopt([node])); return node; }
   addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+  /** A click on a disabled control does nothing, as in a browser. */
   async fire(type) {
+    if (type === 'click' && this.disabled) return;
+    await this.runHandlers(type);
+  }
+  /** Run the handlers themselves, for a check of what they refuse. */
+  async runHandlers(type) {
     const handlers = [];
     for (let node = this; node; node = node._up) handlers.push(...(node.listeners[type] || []));
     await Promise.all(handlers.map(listener => listener({ target: this, preventDefault() {} })));
@@ -144,6 +152,7 @@ async function openOptions({
   const requests = [];
   const catalogRequests = [];
   const openedTabs = [];
+  const sent = [];
   let settingsReads = 0;
   const warnings = [];
   let summary = usage;
@@ -161,16 +170,20 @@ async function openOptions({
     async remove(keys) { for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key]; }
   });
   const syncArea = makeArea(sync, 'sync');
+  const localArea = makeArea(local, 'local');
   const context = vm.createContext({
     ...imported(ai),
-    hasOpenaiProfile,
+    ...imported(policy),
+    MAX_RULE_CATEGORY_LENGTH,
+    ...imported(settingsStore),
     describeCommand,
     describeQualityCode, normaliseQuality,
     ...imported(behaviour),
+    ...imported(resultText),
     URL, Blob,
-    isLocalOllama,
     // The page's own chrome lives in this context, not in the test's realm.
-    requestProviderHostAccess: provider => ai.requestProviderHostAccess(provider, permissions),
+    requestProviderHostAccess: (provider, baseUrl) => ai.requestProviderHostAccess(provider, baseUrl, permissions),
+    hasProviderHostAccess: (provider, baseUrl) => ai.hasProviderHostAccess(provider, baseUrl, permissions),
     enforcePlan,
     PROVIDER_USAGE_KEY,
     readProviderUsageSummary: async () => summary,
@@ -179,7 +192,14 @@ async function openOptions({
       ? savedSettingsResponse(++settingsReads, { ...sync, ...local })
       : { ...sync, ...local },
     // The settings lock itself is covered in settings.test.js.
-    saveEngineChoice: values => syncArea.set(values),
+    saveEngineChoice: async values => {
+      await syncArea.set(values);
+      if (values.provider) await localArea.set({ [ENGINE_HERE_KEY]: { provider: values.provider, groupingStrategy: sync.groupingStrategy || 'task' } });
+    },
+    saveGroupingStrategy: async groupingStrategy => {
+      await syncArea.set({ groupingStrategy });
+      await localArea.set({ [ENGINE_HERE_KEY]: { provider: local[ENGINE_HERE_KEY]?.provider || sync.provider, groupingStrategy } });
+    },
     saveProviderSecrets: async values => {
       if (saveSecretsResponse) await saveSecretsResponse(values);
       Object.assign(local, values);
@@ -188,21 +208,24 @@ async function openOptions({
     planWindowWithCloud: async (tabs, limit, settings) => {
       requests.push({ tabs, limit, settings });
       if (connectionResponse) return connectionResponse({ tabs, limit, settings }, requests.length);
-      if (connectionError) throw new Error(connectionError);
+      if (connectionError) throw connectionError instanceof Error ? connectionError : new Error(connectionError);
       return { json: { folders: [{ name: 'Project', ids: [0, 1] }] } };
     },
     listProviderModels: async (provider, context) => {
       const request = { provider, ...context };
       catalogRequests.push(request);
       if (catalogResponse) return catalogResponse(request, catalogRequests.length);
-      if (catalogError) throw new Error(catalogError);
+      if (catalogError) throw catalogError instanceof Error ? catalogError : new Error(catalogError);
       return models;
     },
     LearningCache: realRules ? RealLearningCache : Object.create(RealLearningCache, { getStoredRules: { value: async () => rules } }),
     ExactResultCache: realRules ? ExactResultCache : { clear: async () => {} },
     chrome: {
-      storage: { sync: syncArea, local: makeArea(local, 'local'), onChanged: { addListener: listener => storageListeners.push(listener) } },
-      runtime: { getManifest: () => ({ version: '0.0.0', commands: MANIFEST_COMMANDS }) },
+      storage: { sync: syncArea, local: localArea, onChanged: { addListener: listener => storageListeners.push(listener) } },
+      runtime: {
+        getManifest: () => ({ version: '0.0.0', commands: MANIFEST_COMMANDS }),
+        async sendMessage(message) { sent.push(message); return { ok: true }; }
+      },
       ...(commands === undefined ? {} : { commands: { async getAll() { if (commands instanceof Error) throw commands; return commands; } } }),
       tabs: { async create(details) { openedTabs.push(details.url); } },
       ...(privateAccess === undefined ? {} : { extension: { isAllowedIncognitoAccess: async () => privateAccess } }),
@@ -239,7 +262,7 @@ async function openOptions({
   if (bootFails) assert.equal(warnings.length, 1, 'the failed first read is logged');
   else assert.deepEqual(warnings, [], 'settings initialization should succeed');
   return {
-    root, sync, local, requests, scrollLog, catalogRequests, openedTabs,
+    root, sync, local, requests, scrollLog, catalogRequests, openedTabs, sent,
     byId: id => context.document.getElementById(id),
     async navigateHash(hash) {
       if (location.hash === hash) return;
@@ -306,7 +329,7 @@ test('minor 2: diagnostics show a plan run as a model run', async () => {
   await options.updateRun({ ...run, source: 'plan-failed', promptTokens: 0, completionTokens: 0, reasoningTokens: null, fallbackCode: 'quota' });
   assert.equal(options.byId('diagSource').textContent, 'Local grouping, because the late plan failed');
   assert.equal(options.byId('diagTokens').textContent, 'Not reported by the provider');
-  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider quota or rate limit was reached');
+  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider reported that a rate limit, a quota or the credit is used up');
   await options.updateRun({ ...run, source: 'plan-failed', fallbackCode: null });
   assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The reason was not recorded');
 });
@@ -376,10 +399,10 @@ test('a saved legacy engine stays selected and can be changed from the keyboard-
   assert.equal(options.local.groqApiKey, 'synthetic-key');
 });
 
-test('a saved remote Ollama endpoint is identified as legacy with its destination', async () => {
+test('a saved Ollama address on another computer is shown as not used, and stays until the person changes it', async () => {
   const options = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.match(options.byId('compatibleBaseUrlNote').textContent, /Legacy.*eligible.*ollama\.example\.com.*By task cleanup in regular windows/);
-  assert.equal(options.byId('providerSelectorMode').textContent, 'Legacy');
+  assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved address is not used.*runs locally/);
+  assert.equal(options.byId('ollamaBaseUrl').value, 'https://ollama.example.com/v1');
   assert.doesNotMatch(options.byId('providerSelectorDescription').textContent, /Local/);
   assert.equal(options.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
   assert.equal(options.sync.ollamaBaseUrl, 'https://ollama.example.com/v1');
@@ -420,8 +443,226 @@ test('model catalog and connection test errors never render echoed API credentia
   assert.doesNotMatch(openai.byId('toast').textContent, /synthetic-provider-echoed-key/);
 
   const gemini = await openOptions({ sync: { provider: 'gemini_api' }, catalogError: `Provider body: ${secret}`, storedLocal: { geminiApiKey: 'synthetic-key' } });
-  assert.equal(gemini.byId('geminiModelsStatus').textContent, 'Model catalogue request failed. Check the model and provider status.');
-  assert.doesNotMatch(gemini.byId('geminiModelsStatus').textContent, /synthetic-provider-echoed-key/);
+  assert.equal(gemini.byId('compatibleModelsStatus').textContent, 'Model catalogue request failed. Check the model and provider status.');
+  assert.doesNotMatch(gemini.byId('compatibleModelsStatus').textContent, /synthetic-provider-echoed-key/);
+});
+
+test('Settings names a failure as a cleanup does: a bad Gemini key, used-up credit, a refusing or absent Ollama, missing access', async () => {
+  const failure = (status, message, extra = {}) => Object.assign(new Error(message), { status }, extra);
+  const badKey = failure(400, 'HTTP 400: API key not valid. Please pass a valid API key.');
+  const gemini = await openOptions({ sync: { provider: 'gemini_api' }, catalogError: badKey, connectionError: badKey, storedLocal: { geminiApiKey: 'synthetic-key' } });
+  assert.equal(gemini.byId('compatibleModelsStatus').textContent, 'API key missing or rejected. Check the key.');
+  await gemini.byId('btnTestCompatible').fire('click');
+  assert.equal(gemini.byId('compatibleTestStatus').textContent, 'Test failed. API key missing or rejected. Check the key.');
+
+  const cases = [
+    ['deepseek', failure(402, 'HTTP 402: synthetic'), /credit of your provider account is used up/],
+    ['openai', failure(403, 'HTTP 403: synthetic'), /^This account cannot access the selected model\.$/],
+    ['openai', new TypeError('Failed to fetch'), /^The provider could not be reached/],
+    ['openai', Object.assign(new Error('synthetic'), { code: 'permission' }), /^Allow access to api\.openai\.com first/],
+    ['ollama', failure(403, 'HTTP 403: synthetic', { code: 'origin' }), /^Ollama refused the extension\. Start it with OLLAMA_ORIGINS=chrome-extension:\/\/\* and try again\.$/],
+    ['ollama', new TypeError('Failed to fetch'), /^Ollama could not be reached.*OLLAMA_ORIGINS/]
+  ];
+  for (const [provider, catalogError, words] of cases) {
+    const options = await openOptions({ sync: { provider }, catalogError, storedLocal: { [`${provider}ApiKey`]: 'synthetic-key' } });
+    assert.match(options.byId('compatibleModelsStatus').textContent, words, provider);
+  }
+});
+
+test('Gemini asks Chrome for its host on Test and Save, and a refusal sends no test and is said beside the button', async () => {
+  const asked = [];
+  let grant = false;
+  const permissions = { request(query) { asked.push(query.origins[0]); return Promise.resolve(grant); }, async contains() { return grant; } };
+  const options = await openOptions({ sync: { provider: 'gemini_api' }, permissions });
+  options.byId('compatibleApiKey').value = 'synthetic-key';
+  const testing = options.byId('btnTestCompatible').fire('click');
+  assert.deepEqual(asked, ['https://generativelanguage.googleapis.com/*'], 'asked inside the click');
+  await testing;
+  assert.equal(options.requests.length, 0);
+  assert.match(options.byId('compatibleTestStatus').textContent, /^Test not run\. Chrome did not allow access to generativelanguage\.googleapis\.com/);
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(asked.length, 2);
+  assert.equal(options.local.geminiApiKey, 'synthetic-key', 'the key is saved either way');
+  assert.match(options.byId('compatibleSaveStatus').textContent, /^Saved, but Chrome did not allow access/);
+  grant = true;
+  await options.byId('btnTestCompatible').fire('click');
+  assert.equal(options.requests.length, 1);
+});
+
+test('a new grant loads the models that were refused before it, and the status word follows', async () => {
+  const added = [];
+  let grant = false;
+  const permissions = {
+    request: () => Promise.resolve(grant), async contains() { return grant; },
+    onAdded: { addListener: listener => added.push(listener) }, onRemoved: { addListener() {} }
+  };
+  const options = await openOptions({
+    permissions, storedLocal: { openaiApiKey: 'synthetic-key' },
+    catalogResponse: async () => { if (!grant) throw Object.assign(new Error('synthetic'), { code: 'permission' }); return ['gpt-6']; }
+  });
+  assert.equal(options.byId('figEngineStatus').textContent, 'Access needed');
+  assert.match(options.byId('compatibleModelsStatus').textContent, /^Allow access to api\.openai\.com first/);
+  grant = true;
+  for (const listener of added) listener();
+  await flush();
+  await flush();
+  assert.equal(options.byId('figEngineStatus').textContent, 'Configured');
+  assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['', 'gpt-6']);
+});
+
+test('the Ollama address is checked and completed before Save, and a token never goes to another server', async () => {
+  const asked = [];
+  const permissions = { request(query) { asked.push(query.origins[0]); return Promise.resolve(true); }, async contains() { return true; } };
+  const options = await openOptions({ sync: { provider: 'ollama' }, storedLocal: { ollamaApiKey: 'synthetic-token' }, permissions });
+  const field = options.byId('ollamaBaseUrl');
+  const edit = async value => { field.value = value; await field.fire('input'); await field.fire('change'); };
+  const save = () => options.byId('btnSaveCompatible').fire('click');
+  assert.equal(field.value, 'http://localhost:11434/v1');
+  assert.equal(options.byId('ollamaAddressSection').classList.contains('hidden'), false);
+
+  await edit('https://ollama.example.com/v1');
+  assert.equal(options.catalogRequests.at(-1).apiKey, '', 'the token of the saved server leaves the form with its address');
+  for (const refused of ['https://ollama.example.com/v1', 'http://user:word@localhost:11434/v1', 'localhost:11434']) {
+    await edit(refused);
+    await save();
+    assert.equal(options.sync.ollamaBaseUrl, undefined, refused);
+    assert.match(options.byId('compatibleSaveStatus').textContent, /^Use an address on this computer/, refused);
+  }
+  assert.equal(options.local.ollamaApiKey, 'synthetic-token');
+
+  await edit('http://localhost:11434/v1');
+  assert.equal(options.byId('compatibleApiKey').value, 'synthetic-token', 'back at its own server the token returns');
+
+  asked.length = 0;
+  await edit('http://127.0.0.1:8080');
+  assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved token is for http:\/\/localhost:11434,/);
+  assert.equal(options.catalogRequests.at(-1).apiKey, '');
+  await save();
+  assert.equal(options.sync.ollamaBaseUrl, 'http://127.0.0.1:8080/v1');
+  assert.equal(options.local.ollamaApiKey, '');
+  assert.equal(options.byId('compatibleBaseUrlNote').classList.contains('hidden'), true);
+  assert.deepEqual(asked, [], 'Chrome can be asked only about the address in the manifest');
+
+  await options.byId('btnDefaultOllamaAddress').fire('click');
+  assert.equal(field.value, 'http://localhost:11434/v1');
+  assert.equal(options.byId('compatibleSaveStatus').textContent, 'Not saved.');
+  await save();
+  assert.equal(options.sync.ollamaBaseUrl, 'http://localhost:11434/v1');
+  assert.deepEqual(asked, ['http://localhost:11434/*']);
+
+  await options.selectProvider('groq');
+  assert.equal(options.byId('ollamaAddressSection').classList.contains('hidden'), true, 'no other engine has an address to edit');
+});
+
+const OLLAMA_ALLOWED = { request: () => Promise.resolve(true), async contains() { return true; } };
+/** Settings with an Ollama at port 11434 and its token, and the actions that the token tests share. */
+async function openOllama({ token = 'synthetic-token', address = 'http://localhost:11434/v1', ...rest } = {}) {
+  const options = await openOptions({
+    sync: { provider: 'ollama', ollamaBaseUrl: address }, storedLocal: { ollamaApiKey: token }, permissions: OLLAMA_ALLOWED, ...rest
+  });
+  const edit = async (id, value) => {
+    const field = options.byId(id);
+    field.value = value;
+    await field.fire('input');
+    await field.fire('change');
+  };
+  const listed = () => { const { baseUrl, apiKey } = options.catalogRequests.at(-1); return [baseUrl, apiKey]; };
+  return { options, edit, listed, save: () => options.byId('btnSaveCompatible').fire('click') };
+}
+
+test('a saved Ollama token leaves the form when Sync brings the address of another server, and returns with its own', async () => {
+  const { options, listed } = await openOllama();
+  const refresh = () => options.byId('btnRefreshCompatibleModels').fire('click');
+  await options.updateSync({ ollamaBaseUrl: 'http://localhost:9999/v1' });
+  await refresh();
+  assert.deepEqual(listed(), ['http://localhost:9999/v1', '']);
+  assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved token is for http:\/\/localhost:11434,/);
+  await options.updateSync({ ollamaBaseUrl: 'http://localhost:11434/v1' });
+  await refresh();
+  assert.deepEqual(listed(), ['http://localhost:11434/v1', 'synthetic-token']);
+  assert.equal(options.byId('compatibleBaseUrlNote').textContent, '');
+});
+
+test('the same host with another scheme is another server for the Ollama token', async () => {
+  const { options, edit, listed, save } = await openOllama({ address: 'http://localhost/v1' });
+  await edit('ollamaBaseUrl', 'https://localhost/v1');
+  assert.deepEqual(listed(), ['https://localhost/v1', '']);
+  await save();
+  assert.equal(options.local.ollamaApiKey, '');
+});
+
+test('a token typed for a new Ollama address is saved for that server, also when it is the same text', async () => {
+  const { options, edit, save } = await openOllama();
+  await edit('ollamaBaseUrl', 'http://127.0.0.1:11434/v1');
+  assert.equal(options.byId('compatibleApiKey').value, '');
+  await edit('compatibleApiKey', 'synthetic-token');
+  await save();
+  assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved.');
+  assert.deepEqual([options.sync.ollamaBaseUrl, options.local.ollamaApiKey, options.local.ollamaTokenServer],
+    ['http://127.0.0.1:11434/v1', 'synthetic-token', 'http://127.0.0.1:11434']);
+});
+
+test('a new token is not used for the old Ollama address when the new address could not be saved', async () => {
+  let refuse = false;
+  const { options, edit, save } = await openOllama({ syncSetHook: () => { if (refuse) throw new Error('synthetic refusal'); } });
+  await edit('ollamaBaseUrl', 'http://127.0.0.1:8080/v1');
+  await edit('compatibleApiKey', 'synthetic-new-token');
+  refuse = true;
+  await save();
+  assert.equal(options.byId('compatibleSaveStatus').textContent, 'Could not save. Try again.');
+  assert.equal(options.sync.ollamaBaseUrl, 'http://localhost:11434/v1');
+  assert.equal(ai.engineSettings({ ...options.sync, ...options.local }).apiKey, '');
+  refuse = false;
+  await save();
+  assert.equal(ai.engineSettings({ ...options.sync, ...options.local }).apiKey, 'synthetic-new-token');
+});
+
+test('a connection test stops when the Ollama address changes while Chrome asks for access', async () => {
+  let answer;
+  const permissions = { ...OLLAMA_ALLOWED, request: () => new Promise(resolve => { answer = resolve; }) };
+  const { options } = await openOllama({ permissions });
+  const testing = options.byId('btnTestCompatible').fire('click');
+  await flush();
+  await options.updateSync({ ollamaBaseUrl: 'http://127.0.0.1:9999/v1' });
+  answer(true);
+  await testing;
+  assert.equal(options.requests.length, 0);
+  assert.equal(options.byId('btnTestCompatible').disabled, false);
+});
+
+test('an Ollama token saved in another window does not enter a form with the address of another server', async () => {
+  const { options, edit, listed } = await openOllama({ token: '' });
+  await edit('ollamaBaseUrl', 'http://127.0.0.1:8080/v1');
+  await options.updateLocal({ ollamaApiKey: 'synthetic-token' });
+  await options.byId('btnRefreshCompatibleModels').fire('click');
+  assert.deepEqual(listed(), ['http://127.0.0.1:8080/v1', '']);
+});
+
+test('a typed Ollama token keeps the address it was typed for when Sync brings another', async () => {
+  const { options, edit, listed } = await openOllama();
+  await edit('compatibleApiKey', 'synthetic-new-token');
+  await options.updateSync({ ollamaBaseUrl: 'http://localhost:9999/v1' });
+  await options.byId('btnRefreshCompatibleModels').fire('click');
+  assert.deepEqual(listed(), ['http://localhost:11434/v1', 'synthetic-new-token']);
+  assert.match(options.byId('compatibleSaveStatus').textContent, /changed elsewhere meanwhile/);
+});
+
+test('a strategy chosen in the popup leaves an engine draft open in Settings', async () => {
+  const options = await openOptions({
+    sync: { provider: 'openai', groupingStrategy: 'site' }, permissions: OLLAMA_ALLOWED,
+    storedLocal: { openaiApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'site' } }
+  });
+  await options.selectProvider('groq');
+  options.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await options.byId('compatibleApiKey').fire('input');
+  // The setting and the record of this computer arrive one after the other.
+  await options.updateSync({ groupingStrategy: 'task' });
+  await options.updateLocal({ [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'task' } });
+  assert.match(options.byId('pendingEngineNote').textContent, /^Draft, not saved: Groq\. Foldnex keeps using OpenAI /);
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), false);
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.local.groqApiKey, 'synthetic-groq-key');
+  assert.equal(options.sync.provider, 'groq');
 });
 
 test('full catalog selects show every model independently of the configured text and keep custom models', async () => {
@@ -449,14 +690,12 @@ test('full catalog selects show every model independently of the configured text
   assert.equal(picker.value, '');
 
   const gemini = await openOptions({ sync: { provider: 'gemini_api', geminiModel: 'custom-gemini-deployment' }, models: ['gemini-flash-a', 'gemini-pro-b'], storedLocal: { geminiApiKey: 'synthetic-key' } });
-  assert.equal(gemini.byId('geminiModelOptions').tagName, 'SELECT');
-  assert.deepEqual(gemini.byId('geminiModelOptions').children.map(option => option.value), ['', 'gemini-flash-a', 'gemini-pro-b']);
-  assert.equal(gemini.byId('geminiModel').value, 'custom-gemini-deployment');
-  assert.equal(gemini.byId('geminiCustomModel').classList.contains('hidden'), false);
-  for (const [key, button] of [['geminiApiKey', 'btnTestGemini'], ['compatibleApiKey', 'btnTestCompatible']]) {
-    const row = options.root.querySelectorAll('.api-key-row').find(element => element.descendants().some(child => child.id === key));
-    assert.ok(row.descendants().some(child => child.id === button), 'test is adjacent to its key input');
-  }
+  assert.equal(gemini.byId('compatibleModelOptions').tagName, 'SELECT');
+  assert.deepEqual(gemini.byId('compatibleModelOptions').children.map(option => option.value), ['', 'gemini-flash-a', 'gemini-pro-b']);
+  assert.equal(gemini.byId('compatibleModel').value, 'custom-gemini-deployment');
+  assert.equal(gemini.byId('compatibleCustomModel').classList.contains('hidden'), false);
+  const row = options.root.querySelectorAll('.api-key-row').find(element => element.descendants().some(child => child.id === 'compatibleApiKey'));
+  assert.ok(row.descendants().some(child => child.id === 'btnTestCompatible'), 'test is adjacent to its key input');
 });
 
 test('committed credential edits fetch fresh catalogs without trusting old account caches', async () => {
@@ -481,7 +720,7 @@ test('committed credential edits fetch fresh catalogs without trusting old accou
 
 test('successful connection tests refresh catalogs and distinguish a catalog failure from grouping success', async () => {
   const options = await openOptions({ storedLocal: { openaiApiKey: 'synthetic-stored-key' }, catalogResponse: async (_request, number) => {
-    if (number === 2) throw new Error('HTTP 503: synthetic-private-provider-body');
+    if (number === 2) throw Object.assign(new Error('HTTP 503: synthetic-private-provider-body'), { status: 503 });
     return number === 1 ? ['initial-model'] : ['refreshed-model', 'another-model'];
   } });
   options.byId('compatibleApiKey').value = 'synthetic-test-key';
@@ -497,12 +736,12 @@ test('successful connection tests refresh catalogs and distinguish a catalog fai
   assert.equal(options.byId('compatibleModel').value, 'gpt-6-luna');
 
   const gemini = await openOptions({ sync: { provider: 'gemini_api' }, storedLocal: { geminiApiKey: 'synthetic-stored-key' } });
-  gemini.byId('geminiApiKey').value = 'synthetic-gemini-key';
-  await gemini.byId('geminiApiKey').fire('change');
+  gemini.byId('compatibleApiKey').value = 'synthetic-gemini-key';
+  await gemini.byId('compatibleApiKey').fire('change');
   assert.equal(gemini.catalogRequests.length, 2);
-  await gemini.byId('btnTestGemini').fire('click');
+  await gemini.byId('btnTestCompatible').fire('click');
   assert.equal(gemini.catalogRequests.length, 3);
-  assert.equal(gemini.byId('toast').textContent, 'Gemini grouping test passed.');
+  assert.equal(gemini.byId('toast').textContent, 'Google Gemini grouping test passed.');
 });
 
 test('a connection test whose answer leaves no usable folder fails, with one plan request', async () => {
@@ -593,10 +832,8 @@ test('Test and Save results name the tested model and go when the settings they 
 });
 
 test('a key edited while Save still stores the previous one is not reported as saved', async () => {
-  for (const [provider, field, button, status, stored] of [
-    ['openai', 'compatibleApiKey', 'btnSaveCompatible', 'compatibleSaveStatus', 'openaiApiKey'],
-    ['gemini_api', 'geminiApiKey', 'btnSaveGemini', 'geminiSaveStatus', 'geminiApiKey']
-  ]) {
+  const [field, button, status] = ['compatibleApiKey', 'btnSaveCompatible', 'compatibleSaveStatus'];
+  for (const [provider, stored] of [['openai', 'openaiApiKey'], ['gemini_api', 'geminiApiKey']]) {
     const save = deferred();
     const options = await openOptions({ sync: { provider }, saveSecretsResponse: () => save.promise });
     options.byId(field).value = 'synthetic-key-one';
@@ -694,7 +931,7 @@ test('a synced endpoint override for a fixed provider is never shown, used or sa
 
 test('Settings marks a saved Ollama address the resolver refuses as not used', async () => {
   const refused = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://192.168.1.20:11434/v1' } });
-  assert.equal(refused.byId('compatibleBaseUrl').value, 'http://192.168.1.20:11434/v1');
+  assert.equal(refused.byId('ollamaBaseUrl').value, 'http://192.168.1.20:11434/v1');
   assert.match(refused.byId('compatibleBaseUrlNote').textContent, /not used.*runs locally/i);
   assert.equal(refused.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
   const local = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://localhost:11434/v1' } });
@@ -878,6 +1115,7 @@ test('clearing the last run also removes the list earlier versions kept but leav
   await options.byId('btnClearDiagnostics').fire('click');
   assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false);
   assert.equal(Object.hasOwn(options.local, 'foldnex_run_history_v1'), false);
+  assert.deepEqual(options.sent.map(message => message.type), ['CLEAR_FINISHED_OPERATIONS'], 'the worker drops the results it keeps for the popup');
   assert.equal(options.local.foldnex_provider_usage_v1.calls, 2);
   assert.equal(options.local.foldnex_learned_rules.length, 1);
   // Cleared is not the same as never recorded, and rules and usage stay.
@@ -1095,7 +1333,7 @@ test('a synced OpenAI selection does not start an interactive draft', async () =
 });
 
 test('Cloud setup opens a new OpenAI draft at Standard', async () => {
-  const options = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#engine' });
+  const options = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#openai' });
   assert.equal(options.byId('prefOpenaiPriority').checked, false);
   assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
 });
@@ -1176,11 +1414,7 @@ test('a new OpenAI draft preserves a configured working engine and switching els
 });
 
 test('looking at any cloud engine without a saved key keeps the working engine until its key is saved', async () => {
-  for (const [provider, field, save] of [
-    ['anthropic', 'compatibleApiKey', 'btnSaveCompatible'],
-    ['xai', 'compatibleApiKey', 'btnSaveCompatible'],
-    ['gemini_api', 'geminiApiKey', 'btnSaveGemini']
-  ]) {
+  for (const provider of ['anthropic', 'xai', 'gemini_api']) {
     const options = await openOptions({
       sync: { provider: 'groq', setupChoice: 'cloud' },
       storedLocal: { groqApiKey: 'synthetic-groq-key' }
@@ -1199,8 +1433,8 @@ test('looking at any cloud engine without a saved key keeps the working engine u
     assert.equal(options.byId('providerSelectorName').textContent, name);
     assert.equal(options.sync.provider, 'groq');
 
-    options.byId(field).value = 'synthetic-new-key';
-    await options.byId(save).fire('click');
+    options.byId('compatibleApiKey').value = 'synthetic-new-key';
+    await options.byId('btnSaveCompatible').fire('click');
     assert.equal(options.sync.provider, provider, 'saving the key switches');
     assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
   }
@@ -1342,7 +1576,7 @@ test('selected Ollama is Configured only when the endpoint resolver accepts its 
   assert.equal(statusOf(local, 'ollama').textContent, 'Configured');
   assert.equal(statusOf(local, 'ollama').classList.contains('st-ok'), true);
   const remote = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.equal(statusOf(remote, 'ollama').textContent, 'Configured');
+  assert.equal(statusOf(remote, 'ollama').textContent, 'Address refused');
 });
 
 test('the engine register shows a status word per engine and the bands show figures from saved data', async () => {
@@ -1370,7 +1604,7 @@ test('the engine register shows a status word per engine and the bands show figu
   assert.equal(options.byId('figEngineLastRun').textContent, '14 Nov 2026');
   assert.equal(options.byId('figRulesSaved').textContent, '2');
   assert.equal(options.byId('figRulesActive').textContent, '1', 'the imported record below the threshold is not active');
-  assert.equal(options.byId('figStrategy').textContent, 'By site');
+  assert.equal(options.byId('figStrategy').textContent, 'By site category');
   assert.equal(options.byId('figToolbar').textContent, 'Awaiting setup', 'no setup answer is saved in this fixture');
   assert.equal(options.byId('figAutoGroup').textContent, 'Off');
 
@@ -1593,7 +1827,11 @@ test('a cancelled reset keeps every rule and its confirmation names rules and gr
 });
 
 test('a later explicit offline choice supersedes Cloud setup and survives reopening at #engine', async () => {
-  const options = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#engine' });
+  // An older Cloud answer beside a local engine does not bring OpenAI forward: #engine shows the engine in use.
+  const contradictory = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#engine' });
+  assert.equal(contradictory.byId('providerSelectorName').textContent, 'Offline smart mode');
+  assert.equal(contradictory.byId('pendingEngineNote').classList.contains('hidden'), true);
+  const options = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#openai' });
   assert.equal(options.byId('providerSelectorName').textContent, 'OpenAI');
   await options.selectProvider('offline');
   assert.equal(options.sync.provider, 'offline');
@@ -1707,20 +1945,20 @@ test('switching providers starts masked, with matching sections and no stale out
   assert.equal(failing.byId('btnRefreshCompatibleModels').textContent, 'Refresh models');
 });
 
-test('a failed first read keeps the Gemini form closed until Try again fills it', async () => {
+test('a form whose engine is chosen while settings cannot be read stays closed until Try again fills it', async () => {
   const options = await openOptions({
     sync: { provider: 'gemini_api', geminiModel: 'saved-gemini' }, storedLocal: { geminiApiKey: 'synthetic-gemini-key' }, bootFails: true,
-    savedSettingsResponse: async (number, values) => { if (number === 1) throw new Error('read failed'); return values; }
+    savedSettingsResponse: async (number, values) => { if (number <= 2) throw new Error('read failed'); return values; }
   });
   await options.selectProvider('gemini_api');
-  assert.equal(options.byId('btnSaveGemini').disabled, true);
-  await options.byId('btnSaveGemini').fire('click');
+  assert.equal(options.byId('btnSaveCompatible').disabled, true);
+  await options.byId('btnSaveCompatible').fire('click');
   assert.equal(options.local.geminiApiKey, 'synthetic-gemini-key');
   assert.equal(options.sync.geminiModel, 'saved-gemini');
-  await options.byId('btnRefreshGeminiModels').fire('click');
-  assert.equal(options.byId('geminiApiKey').value, 'synthetic-gemini-key');
-  assert.equal(options.byId('geminiModel').value, 'saved-gemini');
-  assert.equal(options.byId('btnSaveGemini').disabled, false);
+  await options.byId('btnRefreshCompatibleModels').fire('click');
+  assert.equal(options.byId('compatibleApiKey').value, 'synthetic-gemini-key');
+  assert.equal(options.byId('compatibleModel').value, 'saved-gemini');
+  assert.equal(options.byId('btnSaveCompatible').disabled, false);
 });
 
 test('a failed first read shows no engine as chosen, so Offline smart mode can still be chosen', async () => {
@@ -1980,10 +2218,8 @@ test('Test and Save show distinct busy and outcome states and the form explains 
   const save = deferred();
   const options = await openOptions({ connectionResponse: () => test.promise, saveSecretsResponse: () => save.promise });
   assert.match(options.root.descendants().map(e => e.textContent).join(' '), /Test connection sends one grouping request made of two synthetic tabs/);
-  for (const panel of ['panel-gemini-details', 'panel-compatible-details']) {
-    const text = options.byId(panel).descendants().map(element => element.textContent).join(' ');
-    assert.match(text, /The key you type is sent to [^.]* to list models, even before you save\./, panel);
-  }
+  const explained = options.byId('panel-compatible-details').descendants().map(element => element.textContent).join(' ');
+  assert.match(explained, /The key you type is sent to [^.]* to list models, even before you save\./);
   options.byId('compatibleApiKey').value = 'synthetic-key';
   const testing = options.byId('btnTestCompatible').fire('click');
   await flush();
@@ -2013,11 +2249,11 @@ test('Test and Save show distinct busy and outcome states and the form explains 
   assert.equal(failing.byId('compatibleTestStatus').classList.contains('is-warning'), true);
 
   const gemini = await openOptions({ sync: { provider: 'gemini_api' } });
-  gemini.byId('geminiApiKey').value = 'synthetic-gemini-key';
-  await gemini.byId('btnSaveGemini').fire('click');
-  assert.match(gemini.byId('geminiSaveStatus').textContent, /^Saved/);
-  await gemini.byId('btnTestGemini').fire('click');
-  assert.match(gemini.byId('geminiTestStatus').textContent, /Test passed/);
+  gemini.byId('compatibleApiKey').value = 'synthetic-gemini-key';
+  await gemini.byId('btnSaveCompatible').fire('click');
+  assert.match(gemini.byId('compatibleSaveStatus').textContent, /^Saved/);
+  await gemini.byId('btnTestCompatible').fire('click');
+  assert.match(gemini.byId('compatibleTestStatus').textContent, /Test passed/);
 });
 
 test('the displayed effort is the one every request sends, and stored preferences survive Save', async () => {
@@ -2544,7 +2780,7 @@ test('out-of-order catalogue answers: the newer request wins even when the older
   });
   const select = options.byId('compatibleModelOptions');
   const a = options.byId('btnRefreshCompatibleModels').fire('click');
-  const b = options.byId('btnRefreshCompatibleModels').fire('click');
+  const b = options.byId('btnRefreshCompatibleModels').runHandlers('click');
   await flush();
   newer.resolve(['gpt-6', 'newer-model']);
   await b;
@@ -2563,7 +2799,7 @@ test('Settings shows the shortcuts Chrome has assigned and labels suggested defa
 
   const unassigned = await openOptions({ commands: [{ name: 'group-tabs', shortcut: '' }, { name: 'ungroup-tabs', shortcut: '' }] });
   assert.equal(unassigned.byId('shortcutTabKeys').classList.contains('hidden'), true);
-  assert.match(unassigned.byId('shortcutTabNote').textContent, /^Not assigned\. Suggested default, not active: Alt \+ G \(Mac ⌘⇧G\)$/);
+  assert.match(unassigned.byId('shortcutTabNote').textContent, /^Not assigned\. Suggested default, not active: Alt \+ G \(Mac ⌃⇧G\)$/);
   assert.match(unassigned.byId('shortcutUngroupNote').textContent, /Suggested default, not active: Alt \+ U/);
 
   const unreadable = await openOptions({ commands: new Error('synthetic failure') });
@@ -2670,14 +2906,14 @@ test('provider totals show HTTP attempts, known service tiers, and unknown usage
 });
 
 test('a form without a key is an empty form: no request, no warning and an open model field', async () => {
-  for (const [provider, prefix] of [['openai', 'compatible'], ['anthropic', 'compatible'], ['gemini_api', 'gemini']]) {
+  for (const provider of ['openai', 'anthropic', 'gemini_api']) {
     const options = await openOptions({ sync: { provider } });
     assert.equal(options.catalogRequests.length, 0, provider);
-    assert.equal(options.byId(`${prefix}ModelsStatus`).textContent, 'Add a key to load the provider’s live catalogue.');
-    assert.equal(options.byId(`${prefix}ModelsStatus`).classList.contains('is-warning'), false);
-    assert.equal(options.byId(`${prefix}CustomModel`).classList.contains('hidden'), false);
-    assert.equal(options.byId(`${prefix}ModelFull`).classList.contains('hidden'), true, 'the ID stands in its field already');
-    assert.equal(options.byId(`${prefix}SaveStatus`).textContent, '');
+    assert.equal(options.byId('compatibleModelsStatus').textContent, 'Add a key to load the provider’s live catalogue.');
+    assert.equal(options.byId('compatibleModelsStatus').classList.contains('is-warning'), false);
+    assert.equal(options.byId('compatibleCustomModel').classList.contains('hidden'), false);
+    assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), true, 'the ID stands in its field already');
+    assert.equal(options.byId('compatibleSaveStatus').textContent, '');
   }
   for (const provider of ['openrouter', 'ollama']) {
     const options = await openOptions({ sync: { provider } });
@@ -2696,10 +2932,11 @@ test('a model that needs the Responses API says so beside the model, where Save 
   assert.equal(options.byId('btnSaveCompatible').disabled, false);
 });
 
-const FORMS = [
-  { provider: 'openai', key: 'compatibleApiKey', model: 'compatibleModel', save: 'btnSaveCompatible', status: 'compatibleSaveStatus', keyName: 'openaiApiKey', modelName: 'openaiModel' },
-  { provider: 'gemini_api', key: 'geminiApiKey', model: 'geminiModel', save: 'btnSaveGemini', status: 'geminiSaveStatus', keyName: 'geminiApiKey', modelName: 'geminiModel' }
-];
+// One form for every engine; Gemini's setting names do not start with its ID.
+const FORMS = ['openai', 'gemini_api'].map(provider => ({
+  provider, key: 'compatibleApiKey', model: 'compatibleModel', save: 'btnSaveCompatible', status: 'compatibleSaveStatus',
+  keyName: ai.providerSettingKey(provider, 'apiKey'), modelName: ai.providerSettingKey(provider, 'model')
+}));
 const type = async (options, id, value) => {
   options.byId(id).value = value;
   await options.byId(id).fire('input');
@@ -2815,16 +3052,15 @@ test('a key that cannot stand in a request header is refused before it is saved,
   const refused = /character that a key cannot have/;
   for (const key of ['synthetic-key\u200b1', 'synthetic\u2026key', 'synthetic key']) {
     for (const form of FORMS) {
-      const prefix = form.provider === 'openai' ? 'compatible' : 'gemini';
       const options = await openOptions({ sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-old-key' } });
       const before = options.catalogRequests.length;
       await type(options, form.key, key);
       await options.byId(form.key).fire('change');
-      assert.match(options.byId(`${prefix}ModelsStatus`).textContent, refused);
+      assert.match(options.byId('compatibleModelsStatus').textContent, refused);
       await options.byId(form.save).fire('click');
       assert.match(options.byId(form.status).textContent, refused);
-      await options.byId(prefix === 'gemini' ? 'btnTestGemini' : 'btnTestCompatible').fire('click');
-      assert.match(options.byId(`${prefix}TestStatus`).textContent, refused);
+      await options.byId('btnTestCompatible').fire('click');
+      assert.match(options.byId('compatibleTestStatus').textContent, refused);
       assert.equal(options.local[form.keyName], 'synthetic-old-key');
       assert.deepEqual([options.requests.length, options.catalogRequests.length], [0, before]);
       // Clearing the field and saving still removes the key.
@@ -2930,15 +3166,105 @@ test('the active legacy engine is shown first and its disclosures open', async (
 
 test('actionable errors stay beside their controls until resolved', async () => {
   const gemini = await openOptions({ sync: { provider: 'gemini_api' } });
-  await gemini.byId('btnTestGemini').fire('click');
-  assert.match(gemini.byId('geminiTestStatus').textContent, /Enter a Gemini API key/);
-  assert.equal(gemini.byId('geminiTestStatus').classList.contains('is-warning'), true);
+  await gemini.byId('btnTestCompatible').fire('click');
+  assert.match(gemini.byId('compatibleTestStatus').textContent, /Enter a Google Gemini API key/);
+  assert.equal(gemini.byId('compatibleTestStatus').classList.contains('is-warning'), true);
   const rules = await openOptions();
   await rules.byId('btnAddRule').fire('click');
   const status = rules.byId('addRuleStatus');
   assert.notEqual(status.textContent, '');
   assert.equal(status.classList.contains('is-warning'), true);
   assert.equal(status.getAttribute('role'), 'alert');
+});
+
+test('an engine chosen on another computer is not the active one here until it is confirmed', async () => {
+  const hidden = options => options.byId('engineNotice').classList.contains('hidden');
+  const options = await openOptions({
+    sync: { provider: 'offline', groupingStrategy: 'task' },
+    storedLocal: { openaiApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } }
+  });
+  assert.equal(hidden(options), true);
+  await options.updateSync({ provider: 'openai' });
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.equal(options.byId('providerSelectorName').textContent, 'Offline smart mode');
+  assert.equal(options.catalogRequests.length, 0, 'the saved key is not used');
+  assert.equal(hidden(options), false);
+  assert.match(options.byId('engineNoticeText').textContent, /^OpenAI was chosen for By task on another computer\./);
+  assert.equal(options.byId('btnEngineNotice').textContent, 'Use OpenAI here too');
+  await options.byId('btnEngineNotice').fire('click');
+  assert.deepEqual({ ...options.local[ENGINE_HERE_KEY] }, { provider: 'openai', groupingStrategy: 'task' });
+  assert.equal(options.byId('figEngine').textContent, 'OpenAI');
+  assert.equal(hidden(options), true);
+
+  // Without a key on this computer the button opens the form, and the engine in use stays.
+  const keyless = await openOptions({
+    sync: { provider: 'groq' }, storedLocal: { [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } }
+  });
+  await keyless.byId('btnEngineNotice').fire('click');
+  assert.equal(keyless.byId('figEngine').textContent, 'Offline smart mode');
+  assert.equal(keyless.byId('providerSelectorName').textContent, 'Groq');
+  keyless.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await keyless.byId('btnSaveCompatible').fire('click');
+  assert.equal(keyless.byId('figEngine').textContent, 'Groq');
+  assert.equal(hidden(keyless), true);
+
+  // By task chosen elsewhere, on a computer that was set to By site category.
+  const site = await openOptions({
+    sync: { provider: 'openai', groupingStrategy: 'site' },
+    storedLocal: { openaiApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'site' } }
+  });
+  assert.equal(hidden(site), true);
+  await site.updateSync({ groupingStrategy: 'task' });
+  assert.equal(hidden(site), false);
+});
+
+test('a saved key is removed without choosing its engine and without a request', async () => {
+  const confirmPrompts = [];
+  const options = await openOptions({
+    sync: { provider: 'offline', setupChoice: 'offline' }, confirmPrompts,
+    storedLocal: { groqApiKey: 'synthetic-groq-key', openaiOAuthToken: 'synthetic-token' }
+  });
+  const buttons = () => options.byId('savedKeysList').querySelectorAll('button');
+  assert.deepEqual(buttons().map(button => button.getAttribute('aria-label')), ['Remove saved key: OpenAI', 'Remove saved key: Groq']);
+  await buttons()[1].fire('click');
+  assert.match(confirmPrompts[0], /Groq/);
+  assert.equal(options.local.groqApiKey, '', 'an empty value keeps an old synced copy away');
+  await buttons()[0].fire('click');
+  assert.deepEqual([options.local.openaiApiKey, options.local.openaiOAuthToken], ['', '']);
+  assert.equal(options.byId('savedKeys').classList.contains('hidden'), true);
+  assert.equal(options.sync.provider, 'offline');
+  assert.deepEqual([options.requests.length, options.catalogRequests.length], [0, 0]);
+
+  // The engine in use loses its key: the page says so and offers the engine that needs none.
+  const active = await openOptions({ sync: { provider: 'groq', setupChoice: 'cloud' }, storedLocal: { groqApiKey: 'synthetic-groq-key' } });
+  assert.equal(active.byId('engineNotice').classList.contains('hidden'), true);
+  await active.byId('savedKeysList').querySelector('button').fire('click');
+  assert.match(active.byId('engineNoticeText').textContent, /^Groq is the active engine but has no saved key/);
+  await active.byId('btnEngineNotice').fire('click');
+  assert.deepEqual([active.sync.provider, active.sync.setupChoice], ['offline', 'offline']);
+  assert.equal(active.byId('engineNotice').classList.contains('hidden'), true);
+
+  const kept = await openOptions({ sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-groq-key' }, confirmAnswer: false });
+  await kept.byId('savedKeysList').querySelector('button').fire('click');
+  assert.equal(kept.local.groqApiKey, 'synthetic-groq-key');
+});
+
+test('a Save that Chrome refuses says so beside the button and gives the form back, for every engine', async () => {
+  for (const provider of ['openai', 'gemini_api', 'anthropic']) {
+    let fail = true;
+    const options = await openOptions({ sync: { provider }, saveSecretsResponse: async () => { if (fail) throw new Error('synthetic write failure'); } });
+    options.byId('compatibleApiKey').value = 'synthetic-key';
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.byId('compatibleSaveStatus').textContent, 'Could not save. Try again.', provider);
+    assert.equal(options.byId('compatibleSaveStatus').classList.contains('is-warning'), true);
+    assert.match(options.byId('toast').textContent, /^Could not save .* settings\. Try again\.$/);
+    assert.equal(options.byId('btnSaveCompatible').disabled, false);
+    assert.equal(options.byId('btnSaveCompatible').textContent, 'Save provider');
+    assert.equal(options.byId('compatibleApiKey').value, 'synthetic-key');
+    fail = false;
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved.', provider);
+  }
 });
 
 test('layout: forms stack by their own width, Rules gets spare width and the toast never blocks fields', () => {

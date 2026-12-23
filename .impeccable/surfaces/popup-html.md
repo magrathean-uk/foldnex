@@ -27,7 +27,7 @@ Use [DESIGN.md](../../docs/architecture/design.md), `tokens.css` and the current
 
 Place the current-window task first. A concise header leads to the cleanup action, followed by the strategy, engine or local state, memory summary, and quiet settings link. Use titled groups and thin rules to organise information. Engine choices are one list in Settings, with the legacy engines folded away and a shared configuration panel.
 
-State results directly: groups created, duplicates removed, fallback used, or setup required. Do not expose raw titles, URLs, prompts, credentials, or provider response bodies in the surface.
+State results directly: groups created, duplicates removed, fallback used, or setup required. List the pages that will close by title and site only, as text. Do not expose full addresses, prompts, credentials, or provider response bodies in the surface.
 
 ## Verification
 

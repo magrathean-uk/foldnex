@@ -28,6 +28,7 @@ import {
   resolveProviderEndpoint
 } from '../src/ai-engine.js';
 import { executeTabGrouping } from '../src/grouper.js';
+import { describeResult } from '../src/result-text.js';
 import { loadSettings } from '../src/settings.js';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -298,17 +299,18 @@ test('without the host permission nothing is sent: plan, catalogue and a cleanup
   console.warn = () => {};
   try {
     assert.equal(await hasProviderHostAccess('anthropic'), false);
-    assert.equal(await hasProviderHostAccess('openai'), true, 'install-time hosts need no check');
+    assert.equal(await hasProviderHostAccess('offline'), true, 'an engine that sends nothing needs no check');
     await assert.rejects(planWindowWithCloud(rows, 2, ANTHROPIC, { recordUsage: false }), error => error.code === 'permission');
     await assert.rejects(listProviderModels('anthropic', { apiKey: KEY }), error => error.code === 'permission');
-    const result = await executeTabGrouping(951, ANTHROPIC);
+    const phases = [];
+    const result = await executeTabGrouping(951, ANTHROPIC, { onPhase: phase => phases.push(phase) });
     assert.equal(api.requests.length, 0, 'no request without the permission');
     assert.ok(checks.every(query => query.origins?.[0] === 'https://api.anthropic.com/*'));
     assert.equal(result.success, true);
     assert.equal(result.fallbackUsed, true);
     assert.equal(result.fallbackCode, 'permission');
     assert.ok(result.groupsCreated > 0, 'the cleanup ran locally');
-    assert.match(result.message, /not allowed\. Allow it in Settings/);
+    assert.ok(!phases.some(phase => phase.dispatched), 'and none is announced, so the person reads that nothing was sent');
     assert.equal(local.foldnex_last_run.fallbackCode, 'permission');
     assert.equal(local.foldnex_last_run.modelCalls.plan, 0);
   } finally {
@@ -487,17 +489,17 @@ test('a refusal and a cut-off answer fall back locally with their own classes', 
   }
 });
 
-test('requestProviderHostAccess asks Chrome synchronously for Anthropic only', async () => {
+test('requestProviderHostAccess asks Chrome synchronously for the chosen engine, and not for one that sends nothing', async () => {
   const asked = [];
   const permissions = { request(query) { asked.push(query); return Promise.resolve(true); } };
-  const pending = requestProviderHostAccess('anthropic', permissions);
+  const pending = requestProviderHostAccess('anthropic', '', permissions);
   assert.equal(asked.length, 1, 'the request is made before any await');
   assert.deepEqual(asked[0], { origins: ['https://api.anthropic.com/*'] });
   assert.equal(await pending, true);
-  assert.equal(await requestProviderHostAccess('openai', permissions), true);
-  assert.equal(asked.length, 1, 'engines with install-time hosts never ask');
-  assert.equal(await requestProviderHostAccess('anthropic', { request: () => Promise.reject(new Error('no')) }), false);
-  assert.equal(await requestProviderHostAccess('anthropic', { request() { throw new Error('no'); } }), false);
+  assert.equal(await requestProviderHostAccess('offline', '', permissions), true);
+  assert.equal(asked.length, 1);
+  assert.equal(await requestProviderHostAccess('anthropic', '', { request: () => Promise.reject(new Error('no')) }), false);
+  assert.equal(await requestProviderHostAccess('anthropic', '', { request() { throw new Error('no'); } }), false);
 });
 
 test('M1: the grant is checked before every catalogue page and before the compatibility retry', async () => {
@@ -533,18 +535,22 @@ test('M1: the grant is checked before every catalogue page and before the compat
 
   // A cleanup that loses access mid-way says the request may already have been sent.
   const tabs = makeTabs(970, 97000);
-  installBrowser(tabs);
+  const { local } = installBrowser(tabs);
   registerAnthropicModelProfile({ model: 'claude-effort-m1', ...EFFORT_ONLY });
   setPermission(count => count <= 1);
   const cleanup = installAnthropic({ fail: payload => (payload.output_config?.effort ? { message: 'rejected', param: 'output_config.effort' } : null) });
   const warn = console.warn;
   console.warn = () => {};
   try {
-    const result = await executeTabGrouping(970, { ...ANTHROPIC, anthropicModel: 'claude-effort-m1' });
+    const phases = [];
+    const result = await executeTabGrouping(970, { ...ANTHROPIC, anthropicModel: 'claude-effort-m1' }, { onPhase: phase => phases.push(phase) });
     assert.equal(cleanup.requests.length, 1);
     assert.equal(result.fallbackCode, 'permission');
-    assert.match(result.message, /withdrawn while the request was running/);
-    assert.doesNotMatch(result.message, /nothing was sent/);
+    assert.ok(phases.some(phase => phase.dispatched), 'the request is announced as sent');
+    assert.equal(local.foldnex_last_run.modelCalls.plan, 1, 'and recorded');
+    const { text } = describeResult('cleanup', { ...result, dispatched: true, engineName: 'Claude' });
+    assert.match(text, /withdrawn while the request was running/);
+    assert.doesNotMatch(text, /nothing was sent/);
   } finally {
     console.warn = warn;
     cleanup.restore();

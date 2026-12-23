@@ -58,22 +58,31 @@ FILES=(
   src/ai-engine.js
   src/background-classifier.js
   src/cache-engine.js
+  src/click-budget.js
   src/debug-trace.js
+  src/duplicates.js
+  src/effective-behaviour.js
   src/embedder.js
+  src/group-policy.js
   src/group-state.js
   src/grouper.js
   src/label-vocabulary.js
+  src/late-plan.js
   src/local-engine.js
+  src/locked-groups.js
   src/operation-state.js
   src/planner.js
   src/provider-usage.js
   src/result-text.js
   src/run-quality.js
-  src/effective-behaviour.js
+  src/run-record.js
+  src/run-scope.js
   src/settings.js
   src/shortcuts.js
   src/site-clusterer.js
+  src/strip.js
   src/toolbar.js
+  src/window-memory.js
   icons/icon16.png
   icons/icon32.png
   icons/icon48.png

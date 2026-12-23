@@ -103,7 +103,7 @@ const liveTitle = (browser, tab) => browser.groups.get(tab.groupId)?.title;
 test('items 5 and 9: upkeep places only the new tabs into the live groups and keeps hand moves and renames', async () => {
   const W = 704;
   const tabs = makeTabs(W, 70400, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);

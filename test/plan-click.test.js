@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildPlanSystem, MAX_GROUPS } from '../src/ai-engine.js';
-import { PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
+import { buildPlanSystem } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
 import { applyPlanOffer, executeTabGrouping, getPlanOffer, PLAN_CLICK_BUDGET_MS } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, membership, OLLAMA, OPENAI, sleep, waitFor } from './plan-harness.js';
@@ -174,9 +174,10 @@ test('closing duplicates takes no time from the model', async () => {
   tabs.push({ ...tabs[0], id: 31090, index: 8, active: false });
   installBrowser(tabs);
   // The close alone takes longer than the budget leaves for the answer.
+  const remove = chrome.tabs.remove;
   chrome.tabs.remove = async id => {
     await sleep(1200);
-    tabs.splice(tabs.findIndex(tab => tab.id === id), 1);
+    await remove(id);
   };
   const provider = installProvider();
   try {
@@ -213,9 +214,8 @@ test('a provider failure or an unusable answer falls back locally with no offer 
 
 test('a private window on a cloud engine or Ollama sends no request, gets the local result and writes nothing', async () => {
   const tabs = makeTabs(307, 30700, { incognito: true });
-  const { local, session } = installBrowser(tabs);
+  const { writes, calls } = installBrowser(tabs);
   const provider = installProvider();
-  const isPlanState = key => key.startsWith(WindowPlanStore.KEY_PREFIX) || key.startsWith(PlanOfferStore.KEY_PREFIX);
   try {
     for (const settings of [OPENAI, OLLAMA]) {
       const result = await executeTabGrouping(307, settings);
@@ -226,8 +226,8 @@ test('a private window on a cloud engine or Ollama sends no request, gets the lo
       assert.equal(provider.requests.length, 0, 'nothing leaves a private window');
     }
     assert.equal(await getPlanOffer(307), null);
-    assert.deepEqual(local, {});
-    assert.ok(!Object.keys(session).some(isPlanState));
+    assert.ok(calls.update.some(update => update.title), 'the groups got their names');
+    assert.deepEqual(writes, { local: [], session: [] }, 'and no name is stored, not even for a moment');
   } finally {
     provider.restore();
   }

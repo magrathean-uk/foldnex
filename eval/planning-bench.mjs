@@ -101,19 +101,17 @@ async function measure(size, warm) {
     if (warm) await loadTable();
     const tableCost = await timed(() => loadTable());
     out.tableMs = tableCost.ms;
-    const tableLoad = loadTable();
 
     const snapshot = await timed(async () => getGroupableTabs(await chrome.tabs.query({ windowId })));
     out.snapshot = snapshot;
     const groupable = snapshot.value;
-    await tableLoad;
 
-    out.planning = await timed(() => groupByPlan(groupable, [], OPENAI, { windowId, tableLoad }));
+    out.planning = await timed(() => groupByPlan(groupable, [], OPENAI, { windowId }));
     unserve();
     provider.restore();
     const failing = installProvider({ status: 500 });
     const reserve = serveTable();
-    out.fallback = await timed(() => groupByPlan(groupable, [], OPENAI, { windowId, tableLoad }));
+    out.fallback = await timed(() => groupByPlan(groupable, [], OPENAI, { windowId }));
     reserve();
     failing.restore();
     out.offline = await timed(() => clusterTabs(groupable));

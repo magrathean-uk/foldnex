@@ -112,17 +112,21 @@ test('new 3: Ungroup cancels pending plan work for the window and clears its off
     provider.restore();
   }
 
-  // A request in flight produces no offer.
+  // A request in flight is stopped, and neither offered nor reported as failed.
   const flying = makeTabs(605, 60500);
   installBrowser(flying);
   const inFlight = installProvider({ delayMs: 300 });
+  const failures = [];
   try {
-    const click = await executeTabGrouping(605, OPENAI, { budgetMs: 100, onPlanOffer: id => offers.push(id) });
+    const click = await executeTabGrouping(605, OPENAI, { budgetMs: 100, onPlanOffer: id => offers.push(id), onPlanFailed: id => failures.push(id) });
     assert.equal(click.source, 'plan-pending');
     assert.equal(inFlight.requests.length, 1);
+    assert.equal(inFlight.requests[0].aborted, false);
     await ungroupAllTabs(605);
+    assert.equal(inFlight.requests[0].aborted, true);
     await sleep(400);
     assert.deepEqual(offers, []);
+    assert.deepEqual(failures, []);
     assert.equal(await PlanOfferStore.get(605), null);
   } finally {
     inFlight.restore();

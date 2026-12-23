@@ -58,7 +58,7 @@ function installProvider({ hold = true, returnedTier = null } = {}) {
     return { ok: true, async json() {
       return gemini
         ? { candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }],
-          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 12, totalTokenCount: 112, cachedContentTokenCount: 20, thoughtsTokenCount: 5 } }
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 12, totalTokenCount: 117, cachedContentTokenCount: 20, thoughtsTokenCount: 5 } }
         : { model: payload.model, choices: [{ message: { content: JSON.stringify(answer) } }], usage, service_tier: returnedTier ?? payload.service_tier };
     } };
   };

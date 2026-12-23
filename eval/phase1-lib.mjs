@@ -3,7 +3,8 @@
 // recording format: one unit per window and repeat, in the format the Phase 0 tooling reads.
 import fs from 'node:fs';
 import path from 'node:path';
-import { MAX_GROUPS, PLAN_EXAMPLE_NAME, buildPlanSystem, buildPlanUser, planJsonSchema } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
+import { PLAN_EXAMPLE_NAME, buildPlanSystem, buildPlanUser, planJsonSchema } from '../src/ai-engine.js';
 import { readPlan, score } from './lib.mjs';
 
 export { PLAN_EXAMPLE_NAME };

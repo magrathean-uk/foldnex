@@ -8,6 +8,7 @@
 export const FALLBACK_REASONS = {
   quota: 'the engine\'s quota is used up',
   auth: 'the API key is missing or was rejected',
+  origin: 'Ollama refused the extension',
   timeout: 'the engine did not answer in time',
   permission: 'access to the engine is not allowed in Chrome',
   refusal: 'the provider declined this window',
@@ -15,6 +16,9 @@ export const FALLBACK_REASONS = {
   rejected: 'the provider rejected the request',
   network: 'the provider could not be reached'
 };
+
+/** The start setting that lets the extension use an Ollama server. */
+export const OLLAMA_ORIGINS_SETTING = 'OLLAMA_ORIGINS=chrome-extension://*';
 
 /** Sources of a result that kept or put back an earlier grouping instead of planning anew. */
 const REUSED_SOURCES = new Set(['exact-cache', 'stored-plan', 'plan-upkeep', 'kept-changes']);
@@ -60,6 +64,9 @@ function engineReason({ fallbackCode, fallbackHttpStatus, fallbackReason, dispat
   }
   // The number alone, never the wording it stood in.
   const httpStatus = whole(fallbackHttpStatus ?? /\bHTTP ([1-5]\d{2})\b/.exec(String(fallbackReason || ''))?.[1]);
+  // Ollama has no account and no key: only its own setting lets the extension in.
+  if (fallbackCode === 'origin') return `${FALLBACK_REASONS.origin}, HTTP 403; start it with ${OLLAMA_ORIGINS_SETTING} and try again`;
+  if (httpStatus === 402) return 'the credit of your provider account is used up, HTTP 402';
   return `${FALLBACK_REASONS[fallbackCode] || 'the engine failed'}${httpStatus ? `, HTTP ${httpStatus}` : ''}`;
 }
 
@@ -111,7 +118,8 @@ function shortfall(r) {
     r.source !== 'plan-upkeep' && loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped.` : ''
   ].filter(Boolean);
   let lead = '';
-  if (total > created) lead = created > 0 ? `${created} of ${total} groups placed.` : 'Chrome refused the grouping, so no groups were created.';
+  if (total > created && created === 0 && r.source === 'plan-upkeep') lead = 'The groups already here were kept.';
+  else if (total > created) lead = created > 0 ? `${created} of ${total} groups placed.` : 'Chrome refused the grouping, so no groups were created.';
   else if (r.source === 'plan-upkeep') lead = upkeepLine(r);
   else if (created > 0) lead = `${groupsPhrase(created)} placed.`;
   if (total <= created && missing.length === 0) missing.push('Chrome did not make every change.');

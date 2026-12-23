@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { MAX_GROUPS, planOutputBudget } from '../src/ai-engine.js';
+import { planOutputBudget } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
 import { ExactResultCache, LearningCache, PlanMemory, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer } from '../src/grouper.js';
 import { enforcePlan, validateGroupName } from '../src/planner.js';
@@ -244,17 +245,21 @@ test('finding 8: an oversized raw folder name is rejected before normalising and
   assert.ok(performance.now() - startedAt < 1000);
 });
 
-test('finding 9: a closed window gets no offer and no announcement', async () => {
+test('finding 9: closing the window stops its request, with no offer and no announcement', async () => {
   const tabs = makeTabs(520, 52000);
   installBrowser(tabs);
   const provider = installProvider({ delayMs: 200 });
-  const offers = [];
+  const told = [];
   try {
-    await executeTabGrouping(520, OPENAI, { ...LATE, onPlanOffer: id => offers.push(id) });
-    tabs.length = 0;
-    await cancelPlanWork(520);
+    const click = await executeTabGrouping(520, OPENAI, { ...LATE, onPlanOffer: id => told.push(['offer', id]), onPlanFailed: id => told.push(['failed', id]) });
+    assert.equal(click.source, 'plan-pending');
+    assert.equal(provider.requests.length, 1);
+    assert.equal(provider.requests[0].aborted, false);
+    // The tabs are still listed, so only the cancellation can end the work.
+    cancelPlanWork(520);
+    assert.equal(provider.requests[0].aborted, true, 'the running request is stopped');
     await sleep(350);
-    assert.deepEqual(offers, []);
+    assert.deepEqual(told, []);
     assert.equal(await PlanOfferStore.get(520), null);
   } finally {
     provider.restore();
@@ -596,7 +601,7 @@ test('a URL rule keeps its name and colour over an earlier rename of the same ta
 
 test('a rule saved while the answer is out takes effect at the next cleanup of the unchanged window', async () => {
   const tabs = makeTabs(538, 53800);
-  const { local } = installBrowser(tabs, { liveGroups: true });
+  const { local } = installBrowser(tabs);
   await LearningCache.ensureSchema();
   const provider = installProvider({
     answer: rows => {
@@ -639,7 +644,7 @@ test('an exact result made with rules is found again after Chrome gave the tabs 
 
 test('a fresh cleanup asks for a new plan once, whatever result is stored, and its answer replaces the earlier one', async () => {
   const tabs = makeTabs(540, 54000, { count: 20 });
-  const { local } = installBrowser(tabs, { liveGroups: true });
+  const { local } = installBrowser(tabs);
   let name = 'Side Project';
   const answer = rows => {
     const { folders } = topicFolders(rows);

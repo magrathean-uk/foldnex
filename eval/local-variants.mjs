@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clusterTabs, LOCAL_SETTINGS } from '../src/local-engine.js';
-import { MAX_GROUPS } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
 import { REVIEW_GROUP_NAME } from '../src/label-vocabulary.js';
 import { titleTokenDetails } from '../src/planner.js';
 import { planGroups } from './legacy-labels.mjs';

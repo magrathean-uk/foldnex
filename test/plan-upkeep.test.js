@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { LearningCache, PlanMemory, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
+import { LearningCache, PlanMemory } from '../src/cache-engine.js';
 import { executeTabGrouping } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, membership, OPENAI } from './plan-harness.js';
@@ -21,7 +21,7 @@ const without = (groups, ids) => membership(groups.map(group => ({ tabIds: group
 test('one new tab of twenty joins a plan group or Review Later with no request, and a repeat click sends nothing', async () => {
   const W = 501;
   const tabs = makeTabs(W, 50100, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     const plan = await executeTabGrouping(W, OPENAI);
@@ -77,19 +77,23 @@ test('past 10% new tabs (a changed title counts) the click requests a new plan',
 test('new tabs accumulate against the last model plan across upkeep clicks; closed tabs drop out', async () => {
   const W = 503;
   const tabs = makeTabs(W, 50300, { count: 20 });
-  installBrowser(tabs);
+  const browser = installBrowser(tabs);
+  const titleOf = tab => browser.groups.get(tab.groupId)?.title;
   const provider = installProvider();
   try {
     await executeTabGrouping(W, OPENAI);
     const closed = tabs.splice(5, 1)[0];
-    addTab(tabs, 50390, 'React hooks reference testing guide');
+    const coding = addTab(tabs, 50390, 'React hooks reference testing guide');
     const first = await executeTabGrouping(W, OPENAI);
     assert.equal(first.source, 'plan-upkeep');
     assert.ok(!first.groups.some(group => group.tabIds.includes(closed.id)), 'a closed tab drops out');
+    assert.equal(titleOf(coding), 'Side Project', 'the new tab is in its group on the strip');
 
-    addTab(tabs, 50391, 'Cheap flights to Tokyo in spring');
+    const travel = addTab(tabs, 50391, 'Cheap flights to Tokyo in spring');
     const second = await executeTabGrouping(W, OPENAI);
     assert.equal(second.source, 'plan-upkeep', '2 new of 20 is within 10%');
+    assert.equal(titleOf(travel), 'Japan Holiday');
+    assert.equal(titleOf(coding), 'Side Project');
     assert.equal(provider.requests.length, 1);
 
     addTab(tabs, 50392, 'Rust borrow checker lifetimes');
@@ -104,7 +108,7 @@ test('new tabs accumulate against the last model plan across upkeep clicks; clos
 test('a group the user renamed keeps its name through upkeep', async () => {
   const W = 504;
   const tabs = makeTabs(W, 50400, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   try {
     const plan = await executeTabGrouping(W, OPENAI);
@@ -128,17 +132,15 @@ test('a group the user renamed keeps its name through upkeep', async () => {
 test('an incognito window gets no upkeep and stores nothing', async () => {
   const W = 505;
   const tabs = makeTabs(W, 50500, { count: 20, incognito: true });
-  const { local, session } = installBrowser(tabs);
+  const { writes } = installBrowser(tabs);
   const provider = installProvider();
-  const isPlanState = key => key.startsWith(WindowPlanStore.KEY_PREFIX) || key.startsWith(PlanOfferStore.KEY_PREFIX);
   try {
     await executeTabGrouping(W, OPENAI);
     addTab(tabs, 50590, 'React hooks reference testing guide').incognito = true;
     const result = await executeTabGrouping(W, OPENAI);
     assert.equal(provider.requests.length, 0, 'a private click sends nothing');
     assert.equal(result.source, 'offline');
-    assert.deepEqual(local, {});
-    assert.ok(!Object.keys(session).some(isPlanState));
+    assert.deepEqual(writes, { local: [], session: [] });
   } finally {
     provider.restore();
   }

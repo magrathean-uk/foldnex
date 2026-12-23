@@ -29,12 +29,18 @@ export function describeToolbar({ enabled, setupAnswered }) {
   return line(setupAnswered ? STATE_LINES.toolbar.on : STATE_LINES.toolbar.waiting);
 }
 
+/** The line beside the button that lets an engine chosen on another computer be used on this one. */
+export function describeEngineElsewhere(name) {
+  return `${name} was chosen for By task on another computer. Tabs on this computer are grouped on this device, and nothing is sent to ${name}, until you choose to use it here too.`;
+}
+
 const FALLBACK_REASONS = {
   permission: 'Chrome access for this engine was not allowed',
   refusal: 'The provider declined this window',
   max_tokens: 'The answer was cut off at its output limit',
   timeout: 'The provider took too long',
-  quota: 'The provider quota or rate limit was reached',
+  quota: 'The provider reported that a rate limit, a quota or the credit is used up',
+  origin: 'Ollama refused the extension',
   auth: 'The provider did not accept the key',
   network: 'The request could not be sent',
   rejected: 'The provider rejected the request',

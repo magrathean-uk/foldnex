@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { ExactResultCache, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, changeOutcome, executeTabGrouping, getPlanOffer, ungroupAllTabs } from '../src/grouper.js';
+import { describeResult } from '../src/result-text.js';
 
 import { installBrowser, makeTabs, OPENAI, installProvider, waitFor } from './plan-harness.js';
 
@@ -53,7 +54,7 @@ test('cleanup with one group refused is partial and counts only confirmed groups
   assert.equal(result.groups.length, total - 1, 'the register shows the live groups only');
   assert.ok(result.plannedGroups.length === total);
   assert.equal(liveGroupIds(tabs).size, total - 1);
-  assert.match(result.message, /only part/);
+  assert.match(describeResult('cleanup', result).text, new RegExp(`^${total - 1} of ${total} groups placed\\.`));
   const record = local.foldnex_last_run;
   assert.equal(record.outcome, 'partial');
   assert.equal(record.groupsCreated, total - 1);
@@ -117,7 +118,6 @@ test('a later failure keeps the confirmed duplicate closures on the error', asyn
   tabs[1].url = tabs[2].url;
   tabs[1].title = tabs[2].title;
   installBrowser(tabs);
-  chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
   const query = chrome.tabs.query;
   let reads = 0;
   chrome.tabs.query = async q => { if (++reads > 2) throw new Error('Tabs unavailable'); return query(q); };
@@ -132,7 +132,6 @@ test('duplicate-only cleanup reports and records its closures, but not from a pr
     tabs[0].active = false;
     tabs[1].active = true;
     const { local } = installBrowser(tabs);
-    chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
     const result = await quiet(() => executeTabGrouping(706, OFFLINE));
     assert.equal(result.duplicateTabsClosed, 1);
     assert.equal(result.outcome, 'complete');
@@ -152,7 +151,6 @@ test('duplicate-only cleanup reports and records its closures, but not from a pr
 test('closing duplicates while a late plan is still out leaves a record', async () => {
   const tabs = makeTabs(715, 71500);
   const { local } = installBrowser(tabs);
-  chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
   let release;
   const provider = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
   try {
@@ -210,7 +208,7 @@ test('a result that cannot be stored does not turn a finished cleanup or Apply i
 
 test('a click after Chrome refused part of a model plan places the whole plan, with no request', async () => {
   const tabs = makeTabs(713, 71300, { count: 20 });
-  const browser = installBrowser(tabs, { liveGroups: true });
+  const browser = installBrowser(tabs);
   const provider = installProvider();
   const group = chrome.tabs.group;
   try {
@@ -233,7 +231,7 @@ test('a click after Chrome refused part of a model plan places the whole plan, w
 
 test('a By site category cleanup ends the stored model plan', async () => {
   const tabs = makeTabs(714, 71400, { count: 20 });
-  installBrowser(tabs, { liveGroups: true });
+  installBrowser(tabs);
   const provider = installProvider();
   try {
     await quiet(() => executeTabGrouping(714, OPENAI));
@@ -266,7 +264,8 @@ test('a partly applied late grouping reports what exists, is not recorded as app
     assert.equal(result.reason, 'failed');
     assert.equal(result.outcome, 'partial');
     assert.equal(result.groupsCreated, offer.groups.length - 1);
-    assert.match(result.message, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups placed\\. Apply again to finish`));
+    assert.equal(result.groupsAttempted, offer.groups.length);
+    assert.match(describeResult('apply', result).text, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups placed\\. .*Apply again to finish`));
     assert.equal(result.groups.length, result.groupsCreated);
     assert.equal(result.offerKept, true);
     const waiting = await PlanOfferStore.get(707);

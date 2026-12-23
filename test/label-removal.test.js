@@ -28,7 +28,7 @@ function watchReads(area) {
   return reads;
 }
 
-test('the engine scopes that stored plans and remembered names are keyed by keep their values', () => {
+test('the engine scopes that stored plans and results are keyed by keep their values', () => {
   const cases = [
     [{ provider: 'openai' }, 'labels-v2:openai:c257ac56:764509af', 'plan-v1-window:task:labels-v2:openai:52b02614:764509af:plan'],
     [{ provider: 'offline' }, 'labels-v2:offline:489c616e:ec8b9928', 'plan-v1-window:task:labels-v2:offline:489c616e:ec8b9928:local-v1'],
@@ -40,7 +40,6 @@ test('the engine scopes that stored plans and remembered names are keyed by keep
   for (const [settings, scope, cacheScope] of cases) {
     assert.equal(labelCacheScope(settings), scope);
     const run = getRunScope({ ...settings, groupingStrategy: 'task' });
-    assert.equal(run.labelScope, scope);
     assert.equal(run.cacheScope, cacheScope);
   }
   assert.equal('acceptEnginesFor' in grouper, false, 'the label cache\'s engine filter went with it');
@@ -121,7 +120,7 @@ for (const method of ['exact', 'stored']) {
   test(`a rename of a group with dragged-in tabs stays on its own cohort when the plan is placed again (${method})`, async () => {
     const W = method === 'exact' ? 9105 : 9106;
     const tabs = makeTabs(W, W * 100, { count: 11 });
-    const { local } = installBrowser(tabs, { liveGroups: true });
+    const { local } = installBrowser(tabs);
     const provider = installProvider();
     try {
       const first = await executeTabGrouping(W, OPENAI);

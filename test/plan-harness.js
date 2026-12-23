@@ -15,13 +15,13 @@ export async function waitFor(check, timeoutMs = 3000) {
 export function makeArea(store, writes) {
   return {
     async get(keys) {
-      if (keys === undefined || keys === null) return { ...store };
+      if (keys === undefined || keys === null) return structuredClone(store);
       const list = Array.isArray(keys) ? keys : [keys];
-      return Object.fromEntries(list.filter(key => key in store).map(key => [key, store[key]]));
+      return structuredClone(Object.fromEntries(list.filter(key => key in store).map(key => [key, store[key]])));
     },
     async set(values) {
       writes?.push(...Object.keys(values));
-      Object.assign(store, values);
+      Object.assign(store, structuredClone(values));
     },
     async remove(keys) {
       for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key];
@@ -47,70 +47,91 @@ export function makeTabs(windowId, startId, { incognito = false, count = 8 } = {
   }));
 }
 
+const asList = value => (Array.isArray(value) ? value : [value]);
+
 /**
- * Chrome for one window: storage areas that record their writes, tabs and tab
- * groups. With `liveGroups`, tabs.group joins an existing group by groupId,
- * and tabGroups.query lists the groups that still have members, with the
- * titles set on them.
+ * Chrome for one or more windows: storage areas that record their writes, tabs
+ * and tab groups. It refuses what Chrome refuses: a call that names an unknown
+ * tab or group changes nothing and throws. A group exists while a tab is in it,
+ * also when a test only sets a tab's groupId. `calls` holds what was asked for,
+ * with `calls.pinned` for each pinned tab that was put in a group, which
+ * unpins it.
  */
-export function installBrowser(tabs, { liveGroups = false } = {}) {
+export function installBrowser(tabs, { sync = {} } = {}) {
   const local = {};
   const session = {};
   const writes = { local: [], session: [] };
-  const calls = { group: [], update: [] };
+  const calls = { group: [], update: [], remove: [], pinned: [] };
   const groups = new Map();
   let nextGroupId = 7000;
+  const findTabs = ids => asList(ids).map(id => {
+    const tab = tabs.find(item => item.id === id);
+    if (!tab) throw new Error(`No tab with id: ${id}.`);
+    return tab;
+  });
+  const liveGroup = id => {
+    const member = tabs.find(tab => tab.groupId === id);
+    if (id === -1 || !member) return null;
+    if (!groups.has(id)) groups.set(id, { id, windowId: member.windowId, title: '', color: 'grey' });
+    return groups.get(id);
+  };
+  const findGroup = id => {
+    const group = liveGroup(id);
+    if (!group) throw new Error(`No group with id: ${id}.`);
+    return group;
+  };
   globalThis.chrome = {
     storage: {
       local: makeArea(local, writes.local),
       session: makeArea(session, writes.session),
-      sync: makeArea({})
+      sync: makeArea(sync)
     },
     tabs: {
       async query(query = {}) {
         return tabs
           .filter(tab => query.windowId === undefined || tab.windowId === query.windowId)
+          .filter(tab => query.groupId === undefined || tab.groupId === query.groupId)
           .map(tab => ({ ...tab }));
       },
       async get(id) {
-        const tab = tabs.find(item => item.id === id);
-        if (!tab) throw new Error(`No tab with id: ${id}`);
-        return { ...tab };
+        return { ...findTabs(id)[0] };
       },
-      async remove() {},
+      async remove(ids) {
+        calls.remove.push(...asList(ids));
+        for (const tab of findTabs(ids)) tabs.splice(tabs.indexOf(tab), 1);
+      },
       async group(details) {
         calls.group.push(JSON.parse(JSON.stringify(details)));
-        const groupId = liveGroups && Number.isInteger(details.groupId) ? details.groupId : nextGroupId++;
-        if (!groups.has(groupId)) groups.set(groupId, { id: groupId, windowId: details.createProperties?.windowId ?? tabs[0]?.windowId, title: '', color: 'grey' });
-        for (const id of details.tabIds) {
-          const tab = tabs.find(item => item.id === id);
-          if (tab) tab.groupId = groupId;
+        const joining = findTabs(details.tabIds);
+        const target = details.groupId === undefined
+          ? { id: nextGroupId++, windowId: details.createProperties?.windowId ?? joining[0].windowId, title: '', color: 'grey' }
+          : findGroup(details.groupId);
+        groups.set(target.id, target);
+        for (const tab of joining) {
+          if (tab.pinned) calls.pinned.push(tab.id);
+          Object.assign(tab, { groupId: target.id, windowId: target.windowId, pinned: false });
         }
-        return groupId;
+        return target.id;
       },
       async ungroup(ids) {
-        for (const id of Array.isArray(ids) ? ids : [ids]) {
-          const tab = tabs.find(item => item.id === id);
-          if (tab) tab.groupId = -1;
-        }
+        for (const tab of findTabs(ids)) tab.groupId = -1;
       }
     },
     tabGroups: {
       TAB_GROUP_ID_NONE: -1,
       async query(query = {}) {
-        if (!liveGroups) return [];
-        return [...groups.values()]
-          .filter(group => query.windowId === undefined || group.windowId === query.windowId)
-          .filter(group => tabs.some(tab => tab.groupId === group.id))
+        return [...new Set(tabs.map(tab => tab.groupId ?? -1))]
+          .map(liveGroup)
+          .filter(group => group && (query.windowId === undefined || group.windowId === query.windowId))
           .map(group => ({ ...group }));
       },
       async update(id, details) {
         calls.update.push({ id, ...details });
-        if (groups.has(id)) Object.assign(groups.get(id), details);
+        return { ...Object.assign(findGroup(id), details) };
       }
     }
   };
-  return { local, session, writes, calls, groups };
+  return { local, session, sync, writes, calls, groups };
 }
 
 /** Folders by title topic: coding rows and travel rows. */
@@ -123,21 +144,27 @@ export function topicFolders(rows) {
 /**
  * An OpenAI-compatible provider. Plan requests (the plan system prompt) get
  * answer(rows); `delayMs` holds the answer, `gate` (a promise) holds it until
- * the test releases it; `status` fails it.
+ * the test releases it; `status` fails it. Every call is in `requests`, also
+ * one this stand-in cannot read, and one that is aborted rejects as fetch does.
  */
 export function installProvider({ answer = topicFolders, delayMs = 0, status = 200, raw = null, gate = null } = {}) {
   const original = globalThis.fetch;
   const requests = [];
-  globalThis.fetch = async (url, options) => {
+  globalThis.fetch = async (url, options = {}) => {
+    const { signal } = options;
+    const request = { url, options, payload: null, system: '', user: '', rows: [], signal, aborted: false };
+    requests.push(request);
+    signal?.throwIfAborted();
+    const aborted = new Promise((_, reject) => {
+      signal?.addEventListener('abort', () => { request.aborted = true; reject(signal.reason); }, { once: true });
+    });
+    aborted.catch(() => {});
     const payload = JSON.parse(options.body);
-    const system = payload.messages[0].content;
     const user = payload.messages.at(-1).content;
     const rows = user.includes('{"tabs":') ? JSON.parse(user.slice(user.indexOf('{"tabs":'))).tabs : [];
-    const request = { url, payload, system, user, rows, signal: options.signal, aborted: false };
-    options.signal?.addEventListener('abort', () => { request.aborted = true; }, { once: true });
-    requests.push(request);
-    if (delayMs > 0) await sleep(delayMs);
-    if (gate) await gate;
+    Object.assign(request, { payload, system: payload.messages[0].content, user, rows });
+    if (delayMs > 0) await Promise.race([sleep(delayMs), aborted]);
+    if (gate) await Promise.race([gate, aborted]);
     if (status !== 200) {
       return { ok: false, status, statusText: 'Server error', async json() { return { error: { message: 'Upstream failure' } }; } };
     }

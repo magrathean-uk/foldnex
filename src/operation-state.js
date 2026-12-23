@@ -292,6 +292,17 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     if (known) await persist();
   }
 
+  /**
+   * The person cleared the last run: no ordinary window keeps how its last
+   * operation ended. One in progress stays, and so does a reply still awaited.
+   */
+  async function clearFinished() {
+    await restored;
+    for (const [windowId, outcome] of recent) if (outcome.incognito === false) recent.delete(windowId);
+    lateFailures.clear();
+    await persist();
+  }
+
   /** The window closed: nothing about it is kept. */
   function forgetWindow(windowId) {
     const had = [recent, lateWaiting, lateFailures].map(entries => entries.delete(windowId)).some(Boolean);
@@ -327,6 +338,7 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     snapshot,
     lateSettled,
     markShown,
+    clearFinished,
     forgetWindow,
     isBusy: () => active !== null,
     /** The window the running operation works on, or null. */

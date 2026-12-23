@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { loadWindows } from '../eval/lib.mjs';
 import { applyGroups, planGroupsOf } from '../eval/scoring.mjs';
-import { MAX_GROUPS } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
 import { enforcePlan, REVIEW_GROUP_NAME, validateGroupName } from '../src/planner.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

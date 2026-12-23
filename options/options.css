@@ -290,6 +290,10 @@ details.provider-group[open] > summary::before { transform: rotate(45deg); }
 details.provider-group > summary:hover { background: var(--tint-hover); color: var(--text); }
 details.provider-group > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
 
+/* Engines with a saved key, each with its button to remove it */
+.saved-keys { margin: 0; padding: 0; list-style: none; }
+.saved-key { display: flex; min-height: var(--target); align-items: center; justify-content: space-between; gap: var(--space-3); padding: 0 var(--opt-pad); border-top: .5px solid var(--hairline); overflow-wrap: anywhere; }
+
 /* ---------- Forms ---------- */
 .form-group {
   display: grid;

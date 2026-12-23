@@ -2,6 +2,7 @@
  * Foldnex - rules, stored results, remembered group names, plans and offers.
  */
 
+import { CHROME_GROUP_COLORS } from './group-policy.js';
 import { CATEGORY_KEYS, GROUP_NAME_LIMIT, REVIEW_GROUP_NAME } from './label-vocabulary.js';
 
 // Strict allowlist: Only retain non-sensitive semantic parameters relevant for grouping
@@ -37,14 +38,13 @@ const WINDOW_PLAN_PREFIX = 'foldnex_window_plan_v1:';
 const WINDOW_PLAN_VERSION = 1;
 const PLAN_OFFER_PREFIX = 'foldnex_plan_offer_v1:';
 const PLAN_OFFER_VERSION = 1;
-// Mirrors CHROME_GROUP_COLORS in ai-engine.js; importing it here would create an import cycle.
-const CHROME_COLORS = new Set(['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']);
+const CHROME_COLORS = new Set(CHROME_GROUP_COLORS);
 const CATEGORY_KEY_SET = new Set(CATEGORY_KEYS);
 export const MAX_RULE_PATTERN_LENGTH = 200;
 /** Records below this confidence are left out of the matching index. */
 const RULE_MATCH_THRESHOLD = 0.6;
 /** Longest group name a rule keeps; normaliseRule shortens anything longer. */
-const MAX_RULE_CATEGORY_LENGTH = 40;
+export const MAX_RULE_CATEGORY_LENGTH = 40;
 
 // Endings under which unrelated sites live, so no rule may cover all of one.
 // Close to the lists in site-clusterer.js, kept here because importing that
@@ -513,7 +513,6 @@ function recordText(record) {
 export class LearningCache {
   static STORAGE_KEY = 'foldnex_learned_rules';
   static MAX_RULES = 300;
-  static MAX_RULE_CATEGORY_LENGTH = MAX_RULE_CATEGORY_LENGTH;
 
   static async ensureSchema() {
     const data = await chrome.storage.local.get([LEARNING_SCHEMA_KEY, this.STORAGE_KEY, RESET_EPOCH_KEY]);
@@ -641,7 +640,7 @@ export class LearningCache {
     if (!input || typeof input !== 'object') return { error: 'Each rule must be an object.' };
     if (typeof input.pattern !== 'string' || typeof input.category !== 'string'
       || !input.pattern.trim() || !input.category.trim()) {
-      return { error: 'Please enter both a URL pattern and a category name.' };
+      return { error: 'Please enter both a URL pattern and a group name.' };
     }
     const pattern = patternKey(input.pattern.trim())
       .replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\*{2,}/g, '*')
@@ -1112,7 +1111,7 @@ function planGroupMetadata(group) {
   if (group?.dominant !== undefined) metadata.dominant = CATEGORY_KEY_SET.has(group.dominant) ? group.dominant : null;
   if (group?.kind !== undefined) metadata.kind = ['task', 'category', 'folder', 'site', 'split', 'rule', 'social', 'review'].includes(group.kind) ? group.kind : null;
   if (typeof group?.locked === 'boolean') metadata.locked = group.locked;
-  if (['deterministic', 'model', 'memory-model', 'memory-user', 'user'].includes(group?.nameSource)) metadata.nameSource = group.nameSource;
+  if (['deterministic', 'model', 'memory-user', 'user'].includes(group?.nameSource)) metadata.nameSource = group.nameSource;
   return metadata;
 }
 

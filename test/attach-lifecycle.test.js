@@ -9,6 +9,7 @@ import { PlanOfferStore, tabSetSignature } from '../src/cache-engine.js';
 import { getRunScope, lockedPartitionKey } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeArea, makeTabs, OPENAI } from './plan-harness.js';
+import { sendMessage } from './background-harness.js';
 
 let instance = 0;
 
@@ -43,7 +44,7 @@ test('a pause invalidates an admission still reading its candidates', async () =
 /** The review's worker probe: an attach whose chrome.tabs.group call is already issued. */
 async function workerWithIssuedAttach(windowId, { settleAfterMs }) {
   const tabs = makeTabs(windowId, windowId * 10, { count: 8 });
-  const { session } = installBrowser(tabs, { liveGroups: true });
+  const { session } = installBrowser(tabs);
   const worker = {};
   const event = name => ({ addListener(listener) { worker[name] = listener; } });
   const settings = { ...OPENAI, autoGroupNewTabs: true, setupChoice: 'cloud' };
@@ -82,7 +83,7 @@ async function workerWithIssuedAttach(windowId, { settleAfterMs }) {
   fresh.status = 'complete';
   const attach = worker.updated(fresh.id, { status: 'complete' }, { ...fresh });
   await dispatched.promise;
-  const message = body => new Promise(resolve => worker.message(body, {}, response => resolve({ response, settled: state.settled })));
+  const message = async body => ({ response: await sendMessage(worker, body), settled: state.settled });
   return { tabs, fresh, oldGroup, settings, provider, attach, message };
 }
 

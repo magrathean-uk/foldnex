@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { eliminateDuplicateTabs } from '../src/grouper.js';
+import { eliminateDuplicateTabs, executeTabGrouping } from '../src/grouper.js';
+
+import { installBrowser, makeTabs } from './plan-harness.js';
 
 function fixture(extra = []) {
   const tabs = [
@@ -113,11 +115,90 @@ test('preserves a duplicate when its survivor moves, disappears, or starts navig
 });
 
 test('preserves originally or currently protected copies and a newly active copy', async () => {
+  // With the first copy pinned, the audible one is not simply the copy that stays.
+  for (const pinned of [false, true]) {
+    const { tabs, initial } = fixture();
+    tabs[0].pinned = initial[0].pinned = pinned;
+    initial[1].audible = true;
+    tabs[2].active = true;
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
+    assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+  }
+});
+
+test('a copy that is pinned, starts to play, becomes active, moves away or disappears after the window was read is not closed', async () => {
+  const changes = {
+    pinned: tabs => { tabs[1].pinned = true; },
+    playing: tabs => { tabs[1].audible = true; },
+    active: tabs => { tabs[1].active = true; },
+    'in another window': tabs => { tabs[1].windowId = 8; },
+    gone: tabs => { tabs.splice(1, 1); }
+  };
+  // A pinned first copy stays the better one, so only the candidate's own state protects it.
+  for (const pinned of [false, true]) {
+    for (const [name, change] of Object.entries(changes)) {
+      const { tabs, initial } = fixture();
+      tabs[0].pinned = initial[0].pinned = pinned;
+      const asked = [];
+      const remove = chrome.tabs.remove;
+      chrome.tabs.remove = id => { asked.push(id); return remove(id); };
+      change(tabs);
+      assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 0 }, name);
+      assert.deepEqual(asked, [3], `${name}: only the copy that did not change is closed`);
+    }
+  }
+});
+
+test('copies in another window are neither closed nor counted as the copy that stays', async () => {
+  for (const incognito of [false, true]) {
+    const page = { url: 'https://example.test/page', incognito };
+    // The pinned one would be the copy that stays, were it in this window.
+    const { tabs, initial } = fixture([{ id: 4, windowId: 8, index: 0, pinned: true, ...page }, { id: 5, windowId: 8, index: 1, ...page }]);
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 2, refused: 0 });
+    assert.deepEqual(tabs.map(tab => tab.id), [1, 4, 5]);
+
+    const single = fixture([{ id: 4, windowId: 8, index: 0, active: true, ...page }]);
+    for (const list of [single.tabs, single.initial]) list.splice(1, 2);
+    assert.deepEqual(await eliminateDuplicateTabs(single.initial, 7), { closed: 0, refused: 0 });
+    assert.deepEqual(single.tabs.map(tab => tab.id), [1, 4]);
+  }
+});
+
+test('a copy the person closes at the same moment is not counted as closed by Foldnex', async () => {
   const { tabs, initial } = fixture();
-  initial[1].audible = true;
-  tabs[2].active = true;
-  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
-  assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+  const remove = chrome.tabs.remove;
+  chrome.tabs.remove = async id => {
+    await remove(id);
+    if (id === 2) throw new Error('No tab with id: 2.');
+  };
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 0 });
+  assert.deepEqual(tabs.map(tab => tab.id), [1]);
+});
+
+test('a cleanup keeps every page whose address differs only in its query, path case, final slash, port or host', async () => {
+  const addresses = [
+    'https://video.example.com/watch?v=one', 'https://video.example.com/watch?v=two', 'https://video.example.com/watch?v=one&t=9',
+    'https://video.example.com/watch?t=9&v=one', 'https://video.example.com/watch', 'https://video.example.com/watch/',
+    'https://video.example.com/Watch', 'https://video.example.com:8443/watch', 'https://clips.example.com/watch'
+  ];
+  for (const [windowId, incognito, groupingStrategy] of [[761, false, 'task'], [762, true, 'task'], [763, false, 'site']]) {
+    const tabs = makeTabs(windowId, windowId * 100, { count: addresses.length, incognito });
+    tabs.forEach((tab, i) => Object.assign(tab, { title: 'Example Video', url: addresses[i] }));
+    // The same pages in another window are not copies either.
+    const elsewhere = tabs.map(tab => ({ ...tab, id: tab.id + 50, windowId: 769 }));
+    const all = [...tabs, ...elsewhere];
+    const { calls } = installBrowser(all);
+    const settings = { provider: 'offline', groupingStrategy };
+    const result = await executeTabGrouping(windowId, settings);
+    assert.deepEqual(calls.remove, []);
+    assert.equal(result.duplicateTabsClosed, 0);
+    assert.ok(elsewhere.every(tab => tab.groupId === -1), 'the other window is left alone');
+
+    // One real copy, to show that this window does close duplicates.
+    all.push({ ...tabs[1], id: windowId * 100 + 40, index: addresses.length });
+    assert.equal((await executeTabGrouping(windowId, settings)).duplicateTabsClosed, 1);
+    assert.deepEqual(calls.remove, [windowId * 100 + 40]);
+  }
 });
 
 test('a pending-only copy cannot replace the last committed copy', async () => {

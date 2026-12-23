@@ -8,11 +8,12 @@
  * engine, from the tab events the classifier below watches.
  */
 
-import { isLoopbackUrl, PROVIDER_CATALOG, providerSettingKey } from './ai-engine.js';
 import { hashToken, WindowPlanStore } from './cache-engine.js';
 import { attachTabs } from './local-engine.js';
-import { buildLockedGroups, getGroupableTabs, getRunScope, inSplitView, loadGroupingSettings } from './grouper.js';
+import { buildLockedGroups } from './locked-groups.js';
 import { REVIEW_GROUP_NAME } from './planner.js';
+import { getRunScope, loadGroupingSettings } from './run-scope.js';
+import { getGroupableTabs, inSplitView } from './strip.js';
 
 export const NEW_TABS_KEY = 'foldnex_new_tabs_v1';
 const NO_GROUP = -1;
@@ -22,14 +23,6 @@ const RETRY_MS = 1000;
 const TITLE_SETTLE_MS = 10_000;
 /** Stands for the page of a tab taken out of a group before that page arrived. */
 const PAGE_PENDING = 'pending';
-
-export { isLoopbackUrl };
-
-/** Ollama on a loopback address: its tab data stays on this device. */
-export function isLocalOllama(settings = {}) {
-  if (settings?.provider !== 'ollama') return false;
-  return isLoopbackUrl(settings[providerSettingKey('ollama', 'baseUrl')] || PROVIDER_CATALOG.ollama.baseUrl);
-}
 
 /** Address identity for "a new page": the URL without its fragment, hashed. */
 export function pageKey(url) {
@@ -76,7 +69,9 @@ function hasOwnTitle(tab) {
  * member titles it is most like (attachTabs, title words only). Nothing
  * reaching the threshold leaves it ungrouped. No group is created, no tab the
  * user placed is moved, no other window is touched, a private window is left
- * alone, and no provider request is sent on any engine.
+ * alone, and no provider request is sent on any engine. A half of a split view
+ * is left alone too: Chrome keeps both halves in one group, so moving one tab
+ * would move the other or end the split view.
  */
 
 const lowerName = value => String(value || '').toLocaleLowerCase();
