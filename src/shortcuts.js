@@ -1,8 +1,9 @@
 /**
  * Keyboard shortcuts as Chrome reports them (`chrome.commands.getAll`). The
  * manifest's suggested keys are only defaults: Chrome leaves a command
- * unassigned when another extension holds the key, and the user can change
- * either at chrome://extensions/shortcuts.
+ * unassigned when another extension holds the key or Chrome uses it itself, as
+ * it does Command+Shift+G on a Mac, and the user can change either at
+ * chrome://extensions/shortcuts.
  */
 
 const MAC_SYMBOLS = { Command: '⌘', MacCtrl: '⌃', Ctrl: '⌃', Alt: '⌥', Option: '⌥', Shift: '⇧' };

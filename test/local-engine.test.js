@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 
-import { MAX_GROUPS } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
 import { embedWindow, parseTable, TABLE_PATH, urlWords } from '../src/embedder.js';
 import { LOCAL_SETTINGS, attachTabs, clusterTabs, planLocally } from '../src/local-engine.js';
 import { REVIEW_GROUP_NAME, titleTokens, validateGroupName } from '../src/planner.js';

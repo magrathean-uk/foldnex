@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import './plan-harness.js';
-import { classifyProviderFailure } from '../src/grouper.js';
+import { classifyProviderFailure } from '../src/ai-engine.js';
 
 const httpError = (status, message = `Provider API HTTP ${status}: words from the provider`) => Object.assign(new Error(message), { status });
 
@@ -17,6 +17,10 @@ test('HTTP statuses map to their codes and carry the status in the detail', () =
     // A 403 is not always a key problem (access, region, a proxy): named by status only.
     [httpError(403), 'provider_error', 'Provider returned HTTP 403'],
     [httpError(429), 'quota', 'Provider returned HTTP 429'],
+    // The credit of the account is used up: no outage.
+    [httpError(402), 'quota', 'Provider returned HTTP 402'],
+    // Ollama's 403 is marked where it arrives: it has no accounts.
+    [Object.assign(httpError(403), { code: 'origin' }), 'origin', 'Provider returned HTTP 403'],
     [httpError(500), 'provider_error', 'Provider returned HTTP 500'],
     [httpError(529), 'provider_error', 'Provider returned HTTP 529'],
     // Gemini answers a bad key with 400 and says so: still an authentication failure.

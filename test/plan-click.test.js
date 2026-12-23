@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildPlanSystem, MAX_GROUPS } from '../src/ai-engine.js';
+import { buildPlanSystem } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
 import { applyPlanOffer, executeTabGrouping, getPlanOffer, PLAN_CLICK_BUDGET_MS } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, membership, OLLAMA, OPENAI, sleep, waitFor } from './plan-harness.js';

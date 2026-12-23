@@ -226,11 +226,10 @@ test('the setup card marks the saved engine Current and says where Ollama runs',
   }
   assert.equal(loopback.byId('setupKeepCopy').textContent, 'Runs through the Ollama server on this device, which can itself run cloud models.');
 
-  // Ollama at another address is not on this device, and the card says so.
+  // A server on another computer is not used, and the card names none.
   const remote = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
   assert.equal(remote.choice('keep').classList.contains('hidden'), false);
-  assert.doesNotMatch(remote.byId('setupKeepCopy').textContent, /on this device/);
-  assert.match(remote.byId('setupKeepCopy').textContent, /another address \(ollama\.example\.com\).*Eligible.*By task cleanup in regular windows/);
+  assert.match(remote.byId('setupKeepCopy').textContent, /not used, so cleanup runs locally/);
 
   // A saved address the resolver refuses is not named as a recipient.
   const refused = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://192.168.1.20:11434/v1' } });
@@ -251,7 +250,7 @@ test('Cloud setup without a saved key keeps the engine and opens Settings; with 
   await sleep(10);
   assert.equal(popup.sync.setupChoice, 'cloud');
   assert.equal(popup.sync.provider, 'offline');
-  assert.deepEqual(popup.created.map(tab => tab.url), ['chrome-extension://foldnex/options/options.html#engine']);
+  assert.deepEqual(popup.created.map(tab => tab.url), ['chrome-extension://foldnex/options/options.html#openai']);
   assert.equal(popup.byId('setupCard').classList.contains('hidden'), true);
   assert.equal(popup.byId('btnGroupTabs').disabled, false);
 
@@ -313,7 +312,7 @@ test('opening the popup migrates legacy Sync credentials without reviving an exp
   assert.equal(Object.hasOwn(cleared.sync, 'groqApiKey'), false);
   await cleared.choice('cloud').click();
   assert.equal(cleared.sync.provider, 'offline');
-  assert.deepEqual(cleared.created.map(tab => tab.url), ['chrome-extension://foldnex/options/options.html#engine']);
+  assert.deepEqual(cleared.created.map(tab => tab.url), ['chrome-extension://foldnex/options/options.html#openai']);
 });
 
 test('saved cloud credentials mean configured without claiming an authenticated connection', async () => {
@@ -399,13 +398,12 @@ test('the badge follows a failed cleanup immediately, including a private result
   assert.equal(Object.hasOwn(popup.local, 'foldnex_last_run'), false);
 });
 
-test('stored cleanup failure changes refresh the badge and remote Ollama copy identifies data transfer', async () => {
+test('stored cleanup failure changes refresh the badge, and the Ollama copy says where titles go', async () => {
   const popup = await openPopup({
-    sync: { provider: 'ollama', ollamaModel: 'selected-model', ollamaBaseUrl: 'https://ollama.example.com/v1' }
+    sync: { provider: 'ollama', ollamaModel: 'selected-model', ollamaBaseUrl: 'http://127.0.0.1:8080/v1' }
   });
   assert.equal(popup.byId('engineBadge').textContent, 'Ollama configured');
-  assert.doesNotMatch(popup.byId('engineHint').textContent, /on this device/);
-  assert.match(popup.byId('engineHint').textContent, /sends eligible tab titles \(up to 160 characters\) and host\/path hints to Ollama/);
+  assert.match(popup.byId('engineHint').textContent, /^Sends tab titles and host\/path hints to the Ollama server on this device/);
   await chrome.storage.local.set({ foldnex_last_run: {
     provider: 'ollama', model: 'selected-model', strategy: 'task', fallbackCode: 'timeout'
   } });
@@ -655,10 +653,8 @@ test('the popup names only the endpoint a request would use: no legacy override,
   assert.doesNotMatch(allText(groq.root), /legacy-override/);
   assert.match(groq.byId('engineHint').textContent, /hints to Groq when you group/);
 
-  const remote = await openPopup({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.match(remote.byId('engineHint').textContent, /to Ollama at ollama\.example\.com during By task cleanup in regular windows/);
-
   for (const ollamaBaseUrl of [
+    'https://ollama.example.com/v1',
     'http://192.168.1.20:11434/v1',
     'http://@localhost:11434/v1',
     'https://ollama.example.com/v1?token=synthetic',
@@ -1257,7 +1253,7 @@ test('local modes say grouping stays local; cloud names the recipient, what is s
   const loopback = await openPopup({ windowTabs, sync: { provider: 'ollama', setupChoice: 'offline' } });
   assert.match(loopback.byId('decisionDestination').textContent, /Ollama server on this device.*cloud models/);
   const remote = await openPopup({ windowTabs, sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.test/v1', setupChoice: 'cloud' } });
-  assert.match(remote.byId('decisionDestination').textContent, /remote Ollama server at ollama\.example\.test/);
+  assert.match(remote.byId('decisionDestination').textContent, /Ollama address is refused.*nothing is sent/);
   const refused = await openPopup({ windowTabs, sync: { provider: 'ollama', ollamaBaseUrl: 'http://ollama.example.test/v1', setupChoice: 'cloud' } });
   assert.match(refused.byId('decisionDestination').textContent, /Ollama address is refused.*nothing is sent/);
 });

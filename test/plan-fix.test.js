@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { MAX_GROUPS, planOutputBudget } from '../src/ai-engine.js';
+import { planOutputBudget } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
 import { ExactResultCache, LearningCache, PlanMemory, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer } from '../src/grouper.js';
 import { enforcePlan, validateGroupName } from '../src/planner.js';

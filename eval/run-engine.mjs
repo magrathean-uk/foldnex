@@ -11,7 +11,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { MAX_GROUPS, PROVIDER_CATALOG, buildPlanSystem, buildPlanUser, planMaxAttempts, planModelUnknown, planReasoningEffort, planRequestBudget, providerSettingKey, planWindowWithCloud } from '../src/ai-engine.js';
+import { MAX_GROUPS } from '../src/group-policy.js';
+import { PROVIDER_CATALOG, buildPlanSystem, buildPlanUser, planMaxAttempts, planModelUnknown, planReasoningEffort, planRequestBudget, providerSettingKey, planWindowWithCloud } from '../src/ai-engine.js';
 import { loadWindows } from './lib.mjs';
 import { makeUnit, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
 

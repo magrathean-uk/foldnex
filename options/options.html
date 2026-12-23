@@ -66,6 +66,12 @@
 
         <div class="sheet">
           <div class="sheet-main">
+            <!-- An engine chosen on another computer, or an engine in use without a key. -->
+            <div id="engineNotice" class="note wash-warn pending-engine-note hidden" role="status">
+              <span id="engineNoticeText"></span>
+              <button id="btnEngineNotice" class="lnk" type="button">Use Offline smart mode</button>
+            </div>
+
             <!-- Shown while first-run Cloud setup waits for a key; the saved engine stays active until then. -->
             <div id="pendingEngineNote" class="note wash-warn pending-engine-note hidden" role="status"></div>
 
@@ -78,59 +84,7 @@
                 <span id="providerSelectorMode" class="status st-n">Engine</span>
               </div>
 
-              <!-- Google Gemini -->
-              <div id="panel-gemini-details" class="provider-settings-box hidden" tabindex="-1">
-                <h3 class="visually-hidden">Google Gemini configuration</h3>
-                <div class="form-group">
-                  <label for="geminiApiKey">API key</label>
-                  <div class="ctl">
-                    <div class="api-key-row">
-                      <div class="input-with-action">
-                        <input type="password" id="geminiApiKey" class="form-input" autocomplete="off" placeholder="AIzaSy...">
-                        <button type="button" id="btnToggleGeminiKey" class="icon-input-btn" aria-label="Show Gemini API key" title="Show API key"><span class="material-symbols-rounded" aria-hidden="true">visibility</span></button>
-                      </div>
-                      <button id="btnTestGemini" class="btn line" type="button">Test connection</button>
-                    </div>
-                    <span class="form-help">Get a key from <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. Stored only in Chrome local storage on this device. The key you type is sent to Google to list models, even before you save.</span>
-                    <span class="form-help">Test connection sends one grouping request made of two synthetic tabs (example.com addresses). None of your tabs are sent.</span>
-                    <span id="geminiTestStatus" class="form-help action-status" role="status" aria-live="polite"></span>
-                  </div>
-                </div>
-
-                <div class="form-group">
-                  <label for="geminiModelOptions">Model</label>
-                  <div class="ctl">
-                    <div class="model-picker-row">
-                      <select id="geminiModelOptions" class="form-select" aria-describedby="geminiModelsStatus"><option value="">Custom model…</option></select>
-                      <button id="btnRefreshGeminiModels" class="btn line" type="button">Refresh models</button>
-                    </div>
-                    <div id="geminiCustomModel" class="custom-model-field">
-                      <label for="geminiModel">Custom model ID</label>
-                      <input type="text" id="geminiModel" class="form-input" autocomplete="off" placeholder="gemini-flash-lite-latest">
-                    </div>
-                    <code id="geminiModelFull" class="model-full hidden"></code>
-                    <span id="geminiModelsStatus" class="form-help" role="status" aria-live="polite">Add a key to load the provider’s live catalogue.</span>
-                  </div>
-                </div>
-
-                <details class="engine-more">
-                  <summary>Details</summary>
-                  <div class="form-group">
-                    <span class="form-label">Reasoning effort</span>
-                    <div class="ctl">
-                      <span id="geminiReasoningEffort" class="form-text">–</span>
-                      <span id="geminiReasoningHelp" class="form-help"></span>
-                    </div>
-                  </div>
-                </details>
-
-                <div class="act">
-                  <span id="geminiSaveStatus" class="form-help action-status" role="status" aria-live="polite"></span>
-                  <button id="btnSaveGemini" class="btn fill" type="button">Save Gemini settings</button>
-                </div>
-              </div>
-
-              <!-- OpenAI-compatible and Anthropic providers -->
+              <!-- The one form of every engine that sends a request -->
               <div id="panel-compatible-details" class="provider-settings-box hidden" tabindex="-1">
                 <h3 id="compatibleProviderTitle" class="visually-hidden">Provider configuration</h3>
                 <div class="form-group">
@@ -143,6 +97,7 @@
                       </div>
                       <button id="btnTestCompatible" class="btn line" type="button">Test connection</button>
                     </div>
+                    <span id="geminiKeyHelp" class="form-help hidden">Get a key from <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>.</span>
                     <span class="form-help">Stored only in Chrome local storage on this device. The key you type is sent to this provider’s address to list models, even before you save.</span>
                     <span class="form-help">Test connection sends one grouping request made of two synthetic tabs (example.com addresses). None of your tabs are sent.</span>
                     <span id="compatibleTestStatus" class="form-help action-status" role="status" aria-live="polite"></span>
@@ -163,6 +118,18 @@
                     <code id="compatibleModelFull" class="model-full hidden"></code>
                     <span id="compatibleModelNote" class="form-help is-warning hidden" role="status">This model requires the OpenAI Responses API. Choose a Chat Completions model.</span>
                     <span id="compatibleModelsStatus" class="form-help" role="status" aria-live="polite">Add a key to load the provider’s live catalogue.</span>
+                  </div>
+                </div>
+
+                <div id="ollamaAddressSection" class="form-group hidden">
+                  <label for="ollamaBaseUrl">API address</label>
+                  <div class="ctl">
+                    <div class="inline">
+                      <input type="text" id="ollamaBaseUrl" class="form-input" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="ollamaAddressHelp">
+                      <button id="btnDefaultOllamaAddress" class="btn line" type="button">Use the default address</button>
+                    </div>
+                    <span id="ollamaAddressHelp" class="form-help">Ollama must run on this computer, on any port. Foldnex cannot use a server on another computer. If the server changes, the saved token is removed.</span>
+                    <span class="form-help">Ollama accepts the extension only when it is started with OLLAMA_ORIGINS=chrome-extension://*.</span>
                   </div>
                 </div>
 
@@ -197,7 +164,7 @@
                       <span id="compatibleReasoningHelp" class="form-help"></span>
                     </div>
                   </div>
-                  <div class="form-group">
+                  <div id="fixedAddressRow" class="form-group">
                     <label for="compatibleBaseUrl">API address</label>
                     <div class="ctl">
                       <output id="compatibleBaseUrl" class="form-text"></output>
@@ -256,6 +223,15 @@
             </section>
 
             </details>
+
+            <!-- Shown while a key is saved for any engine, in use or not. -->
+            <section id="savedKeys" class="ssec hidden" aria-labelledby="savedKeysTitle">
+              <div class="sechead">
+                <h2 id="savedKeysTitle" class="sectitle">Saved keys</h2>
+              </div>
+              <ul id="savedKeysList" class="saved-keys"></ul>
+              <div class="note">Removing a key deletes it from this computer. It neither changes the engine in use nor contacts the provider.</div>
+            </section>
           </div>
 
           <div class="sheet-side">
@@ -264,8 +240,8 @@
                 <h2 id="sentTitle" class="sectitle">What is sent</h2>
               </div>
               <div class="note"><b>Offline smart mode.</b> Groups on this device. Nothing is sent.</div>
-              <div class="note"><b>Cloud providers.</b> Use your own credentials (OpenAI also takes a bearer token) and receive page titles and a short site hint only for By task cleanups, never for tabs your rules keep back. Anthropic also needs Chrome access.</div>
-              <div class="note"><b>Ollama.</b> Uses the server you set, and that server may itself run cloud models.</div>
+              <div class="note"><b>Cloud providers.</b> Use your own credentials (OpenAI also takes a bearer token) and receive page titles and a short site hint only for By task cleanups, never for tabs your rules keep back. Chrome asks once whether Foldnex may contact the provider you choose.</div>
+              <div class="note"><b>Ollama.</b> Uses the server on this computer, and that server may itself run cloud models.</div>
             </section>
 
             <section class="ssec" aria-labelledby="usageTitle">
@@ -557,7 +533,7 @@
               <div class="note">The last cleanup in a regular window on this device. Provider totals are on the Engines page. The record holds fixed codes and numbers, never titles, addresses, prompts, provider answers or group names.</div>
               <div class="act act-quiet">
                 <button id="btnClearDiagnostics" class="lnk lnk-danger" type="button">Clear last run</button>
-                <span class="form-help">Removes the record of the last cleanup from this device. Provider totals are kept.</span>
+                <span class="form-help">Removes the record of the last cleanup from this device, and the results the popup still shows for each window. Provider totals are kept.</span>
               </div>
             </section>
           </div>

@@ -298,7 +298,7 @@ test('without the host permission nothing is sent: plan, catalogue and a cleanup
   console.warn = () => {};
   try {
     assert.equal(await hasProviderHostAccess('anthropic'), false);
-    assert.equal(await hasProviderHostAccess('openai'), true, 'install-time hosts need no check');
+    assert.equal(await hasProviderHostAccess('offline'), true, 'an engine that sends nothing needs no check');
     await assert.rejects(planWindowWithCloud(rows, 2, ANTHROPIC, { recordUsage: false }), error => error.code === 'permission');
     await assert.rejects(listProviderModels('anthropic', { apiKey: KEY }), error => error.code === 'permission');
     const result = await executeTabGrouping(951, ANTHROPIC);
@@ -487,17 +487,17 @@ test('a refusal and a cut-off answer fall back locally with their own classes', 
   }
 });
 
-test('requestProviderHostAccess asks Chrome synchronously for Anthropic only', async () => {
+test('requestProviderHostAccess asks Chrome synchronously for the chosen engine, and not for one that sends nothing', async () => {
   const asked = [];
   const permissions = { request(query) { asked.push(query); return Promise.resolve(true); } };
-  const pending = requestProviderHostAccess('anthropic', permissions);
+  const pending = requestProviderHostAccess('anthropic', '', permissions);
   assert.equal(asked.length, 1, 'the request is made before any await');
   assert.deepEqual(asked[0], { origins: ['https://api.anthropic.com/*'] });
   assert.equal(await pending, true);
-  assert.equal(await requestProviderHostAccess('openai', permissions), true);
-  assert.equal(asked.length, 1, 'engines with install-time hosts never ask');
-  assert.equal(await requestProviderHostAccess('anthropic', { request: () => Promise.reject(new Error('no')) }), false);
-  assert.equal(await requestProviderHostAccess('anthropic', { request() { throw new Error('no'); } }), false);
+  assert.equal(await requestProviderHostAccess('offline', '', permissions), true);
+  assert.equal(asked.length, 1);
+  assert.equal(await requestProviderHostAccess('anthropic', '', { request: () => Promise.reject(new Error('no')) }), false);
+  assert.equal(await requestProviderHostAccess('anthropic', '', { request() { throw new Error('no'); } }), false);
 });
 
 test('M1: the grant is checked before every catalogue page and before the compatibility retry', async () => {

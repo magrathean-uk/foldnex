@@ -7,7 +7,7 @@
  * bounded review queue.
  */
 
-import { CHROME_GROUP_COLORS } from './ai-engine.js';
+import { CHROME_GROUP_COLORS } from './group-policy.js';
 
 export const SITE_GROUP_SOFT_LIMIT = 15;
 export const REVIEW_GROUP_LIMIT = 8;

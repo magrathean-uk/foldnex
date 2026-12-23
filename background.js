@@ -3,7 +3,7 @@
  * Handles toolbar clicks, keyboard shortcuts, background grouping, and continuous learning.
  */
 
-import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
+import { applyPlanOffer, cancelPlanWork, executeTabGrouping, forgetStrip, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
 import {
   fingerprintTab, LearningCache, normalizeUserGroupName, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore
 } from './src/cache-engine.js';
@@ -11,7 +11,7 @@ import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
 import { classifyFailure, createOperationTracker } from './src/operation-state.js';
 import { createToolbar, DEFAULT_IDLE_TITLE } from './src/toolbar.js';
 import { createBackgroundClassifier } from './src/background-classifier.js';
-import { loadSettings, saveEngineChoice } from './src/settings.js';
+import { ENGINE_HERE_KEY, loadSettings, saveEngineChoice, startEngineRecord } from './src/settings.js';
 import {
   consumeProgrammaticGroupUpdate,
   getGroupTitleBaseline,
@@ -47,12 +47,11 @@ const operations = createOperationTracker({
 const backgroundClassifier = createBackgroundClassifier();
 let backgroundSettingsRevision = 0;
 const BACKGROUND_SETTING_KEYS = new Set([
-  'autoGroupNewTabs', 'provider', 'groupingStrategy',
-  'geminiModel', 'geminiReasoningEffort', 'openaiPriority',
-  ...Object.keys(PROVIDER_CATALOG).flatMap(provider => ['baseUrl', 'model', 'reasoningEffort'].map(suffix => providerSettingKey(provider, suffix)))
+  'autoGroupNewTabs', 'provider', 'groupingStrategy', 'openaiPriority',
+  ...Object.keys(PROVIDER_CATALOG).flatMap(provider => ['baseUrl', 'model'].map(suffix => providerSettingKey(provider, suffix)))
 ]);
 const BACKGROUND_SECRET_KEYS = new Set([
-  'geminiApiKey', 'openaiOAuthToken',
+  'openaiOAuthToken',
   ...Object.keys(PROVIDER_CATALOG).map(provider => providerSettingKey(provider, 'apiKey'))
 ]);
 
@@ -506,6 +505,7 @@ chrome.windows.onRemoved.addListener((windowId) => {
   WindowPlanStore.remove(windowId).catch(err => {
     console.warn('[Foldnex] Failed to clear a closed window plan:', err);
   });
+  forgetStrip(windowId);
   PlanOfferStore.remove(windowId).catch(err => {
     console.warn('[Foldnex] Failed to clear a closed window plan offer:', err);
   });
@@ -647,7 +647,7 @@ chrome.tabs.onDetached?.addListener((tabId, info) => offerWindowChanged(info?.ol
 // Top-level listener for storage changes (handles options page toggles, popup toggles, and cross-device sync)
 chrome.storage.onChanged.addListener((changes, areaName) => {
   // Changed settings or a reset can make a waiting offer stale: re-check them.
-  if ((areaName === 'sync' && !('oneClickIconMode' in changes)) || (areaName === 'local' && 'foldnex_reset_epoch' in changes)) {
+  if ((areaName === 'sync' && !('oneClickIconMode' in changes)) || (areaName === 'local' && ('foldnex_reset_epoch' in changes || ENGINE_HERE_KEY in changes))) {
     checkToolbar();
   }
   if (areaName === 'sync' && 'oneClickIconMode' in changes) {
@@ -685,7 +685,7 @@ async function scrubRunNames() {
 }
 
 // Initialize on install or startup
-chrome.runtime.onInstalled.addListener(async () => {
+chrome.runtime.onInstalled.addListener(async (details) => {
   // Under the settings lock: a choice saved meanwhile is never overwritten.
   await saveEngineChoice({
     provider: 'offline',
@@ -698,6 +698,10 @@ chrome.runtime.onInstalled.addListener(async () => {
   // live in loadSettings).
   await loadSettings().catch(err => {
     console.warn('[Foldnex] Could not migrate saved settings:', err?.message);
+  });
+  // After those moves, so that the engine they leave is the one noted.
+  await startEngineRecord({ fresh: details?.reason === 'install' }).catch(err => {
+    console.warn('[Foldnex] Could not note the engine used on this computer:', err?.message);
   });
   await LearningCache.ensureSchema();
   // The per-tab assignment cache of development builds never shipped.
@@ -781,6 +785,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'OPERATION_SHOWN') {
     operations.markShown(message.operationId).then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  // Settings cleared the last run: how the last operation in each window ended goes too.
+  if (message.type === 'CLEAR_FINISHED_OPERATIONS') {
+    operations.clearFinished().then(() => sendResponse({ ok: true }));
     return true;
   }
 

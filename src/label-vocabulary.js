@@ -4,16 +4,16 @@
  * The fixed categories local group names and colours come from (site
  * taxonomy and title words), plus the word lists for title tokens and names.
  *
- * This module imports nothing, so ai-engine.js and planner.js can both use it
- * without an import cycle.
+ * This module imports nothing, so every other module can use it without an
+ * import cycle.
  */
 
-// Part of the engine scope (labelCacheScope) that stored plans and remembered
-// names are kept under: changing it orphans them.
+// Part of the engine scope (labelCacheScope) that stored plans and results are
+// kept under: changing it orphans them.
 export const LABEL_VOCAB_VERSION = 'v2';
 
 // Longest group name Foldnex writes, and the reserved name of the unsure
-// bucket. Here so cache-engine.js and planner.js share them without a cycle.
+// bucket. Here so every module can share them without a cycle.
 export const GROUP_NAME_LIMIT = 30;
 /** Chrome colours handed to automatic groups, in order; the local engine and model plans share it. */
 export const GROUP_COLOUR_ORDER = Object.freeze(['blue', 'green', 'purple', 'orange', 'cyan', 'pink', 'yellow', 'red']);
@@ -50,33 +50,6 @@ export const CATEGORY_KEYS = Object.freeze(LABEL_CATEGORIES.map(category => cate
 
 /** Key → category entry. A Map so an unknown or hostile key never hits a prototype property. */
 export const CATEGORY_BY_KEY = new Map(LABEL_CATEGORIES.map(category => [category.key, category]));
-
-function affinityPair(a, b) {
-  return [a, b].sort().join('|');
-}
-
-// How naturally two categories share a folder when the ceiling forces a merge.
-// Pairs not listed score 0 on purpose: there is no family fallback.
-export const CATEGORY_AFFINITY = new Map([
-  ...[
-    'ai|dev', 'dev|infra', 'mail|office', 'news|read', 'learn|read',
-    'games|video', 'health|sport', 'money|shop', 'events|travel'
-  ].map(pair => [affinityPair(...pair.split('|')), 2]),
-  ...[
-    'ai|infra', 'ai|learn', 'design|dev', 'biz|design', 'design|office',
-    'biz|office', 'jobs|office', 'jobs|learn', 'dev|learn', 'learn|news',
-    'news|sport', 'admin|news', 'sport|video', 'events|video', 'food|travel',
-    'food|health', 'food|home', 'home|shop', 'home|money', 'cars|travel',
-    'cars|shop', 'admin|money', 'admin|mail', 'biz|money', 'admin|office'
-  ].map(pair => [affinityPair(...pair.split('|')), 1])
-]);
-
-/** 3 for the same key, 2 or 1 for listed pairs, 0 otherwise or when either side is null. */
-export function categoryAffinity(a, b) {
-  if (!a || !b) return 0;
-  if (a === b) return 3;
-  return CATEGORY_AFFINITY.get(affinityPair(a, b)) || 0;
-}
 
 // Title words that point at one category in several languages. The planner
 // uses them for offline inference and never promotes them as task tokens.

@@ -2,40 +2,44 @@
  * Foldnex - Options & Settings Controller
  */
 
-import { ExactResultCache, LearningCache } from '../src/cache-engine.js';
+import { ExactResultCache, LearningCache, MAX_RULE_CATEGORY_LENGTH } from '../src/cache-engine.js';
+import { CHROME_GROUP_COLORS } from '../src/group-policy.js';
 import { describeCommand } from '../src/shortcuts.js';
 import {
-  CHROME_GROUP_COLORS,
   DEFAULT_PROVIDER,
   PROVIDER_CATALOG,
   LEGACY_PROVIDERS,
-  isLoopbackUrl,
+  classifyProviderFailure,
   planReasoningEffort,
   isOpenAIResponsesOnlyModel,
-  ANTHROPIC_HOST,
   ANTHROPIC_PROFILE_KEY,
   anthropicStoredProfile,
   clearAnthropicCatalogProfiles,
   publishAnthropicCatalogProfiles,
-  CLOUD_PROVIDER_MODES,
-  providerHostPermission,
+  providerHost,
   hasProviderHostAccess,
   requestProviderHostAccess,
   listProviderModels,
   planWindowWithCloud,
   providerSettingKey,
   resolveProvider,
-  resolveProviderEndpoint
+  resolveProviderEndpoint,
+  sendsPlanRequest,
+  sendsTabData,
+  setupAnswerFor
 } from '../src/ai-engine.js';
-import { isLocalOllama } from '../src/background-classifier.js';
 import { enforcePlan } from '../src/planner.js';
-import { hasOpenaiProfile, loadSettings as loadSavedSettings, saveEngineChoice, saveProviderSecrets } from '../src/settings.js';
+import {
+  ENGINE_HERE_KEY, engineToConfirm, hasOpenaiProfile, loadSettings as loadSavedSettings,
+  saveEngineChoice, saveGroupingStrategy, saveProviderSecrets, settingsHere
+} from '../src/settings.js';
 import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
 import {
-  describeAutoGroup, describeToolbar, describeQualityStatus, describeRunFallback, describeRunOutcome,
+  describeAutoGroup, describeEngineElsewhere, describeToolbar, describeQualityStatus, describeRunFallback, describeRunOutcome,
   describeRunRequest, describeRunSource, describeRunTime, describeServiceTiers
 } from '../src/effective-behaviour.js';
 import { PROVIDER_USAGE_KEY, readProviderUsageSummary, clearProviderUsage } from '../src/provider-usage.js';
+import { OLLAMA_ORIGINS_SETTING } from '../src/result-text.js';
 
 // DOM elements - Navigation
 const navItems = document.querySelectorAll('.nav-item');
@@ -50,30 +54,14 @@ const providerList = document.getElementById('providerList');
 const engineConfirm = document.getElementById('engineConfirm');
 const engineConfirmText = document.getElementById('engineConfirmText');
 const btnUseEngine = document.getElementById('btnUseEngine');
-const panelGeminiDetails = document.getElementById('panel-gemini-details');
 const panelCompatibleDetails = document.getElementById('panel-compatible-details');
 const panelOfflineDetails = document.getElementById('panel-offline-details');
 
-// Gemini fields
-const geminiApiKey = document.getElementById('geminiApiKey');
-const geminiModel = document.getElementById('geminiModel');
-const geminiModelFull = document.getElementById('geminiModelFull');
+// The one form of every engine that sends a request
 const compatibleModelFull = document.getElementById('compatibleModelFull');
-const geminiTestStatus = document.getElementById('geminiTestStatus');
-const geminiSaveStatus = document.getElementById('geminiSaveStatus');
 const compatibleTestStatus = document.getElementById('compatibleTestStatus');
 const compatibleSaveStatus = document.getElementById('compatibleSaveStatus');
-const geminiReasoningEffort = document.getElementById('geminiReasoningEffort');
-const geminiReasoningHelp = document.getElementById('geminiReasoningHelp');
-const geminiModelOptions = document.getElementById('geminiModelOptions');
-const geminiCustomModel = document.getElementById('geminiCustomModel');
-const geminiModelsStatus = document.getElementById('geminiModelsStatus');
-const btnRefreshGeminiModels = document.getElementById('btnRefreshGeminiModels');
-const btnToggleGeminiKey = document.getElementById('btnToggleGeminiKey');
-const btnSaveGemini = document.getElementById('btnSaveGemini');
-const btnTestGemini = document.getElementById('btnTestGemini');
-
-// OpenAI-compatible provider fields
+const geminiKeyHelp = document.getElementById('geminiKeyHelp');
 const compatibleProviderTitle = document.getElementById('compatibleProviderTitle');
 const compatibleApiKeyLabel = document.getElementById('compatibleApiKeyLabel');
 const compatibleApiKey = document.getElementById('compatibleApiKey');
@@ -93,6 +81,10 @@ const compatibleCustomModel = document.getElementById('compatibleCustomModel');
 const compatibleModelsStatus = document.getElementById('compatibleModelsStatus');
 const btnRefreshCompatibleModels = document.getElementById('btnRefreshCompatibleModels');
 const compatibleBaseUrl = document.getElementById('compatibleBaseUrl');
+const fixedAddressRow = document.getElementById('fixedAddressRow');
+const ollamaAddressSection = document.getElementById('ollamaAddressSection');
+const ollamaBaseUrl = document.getElementById('ollamaBaseUrl');
+const btnDefaultOllamaAddress = document.getElementById('btnDefaultOllamaAddress');
 const compatibleModelNote = document.getElementById('compatibleModelNote');
 const compatibleBaseUrlNote = document.getElementById('compatibleBaseUrlNote');
 const openaiOAuthToken = document.getElementById('openaiOAuthToken');
@@ -100,6 +92,13 @@ const oauthSection = document.getElementById('oauthSection');
 const btnToggleCompatibleKey = document.getElementById('btnToggleCompatibleKey');
 const btnSaveCompatible = document.getElementById('btnSaveCompatible');
 const btnTestCompatible = document.getElementById('btnTestCompatible');
+
+// What Settings says about the engine in use, and the keys saved for any engine
+const engineNotice = document.getElementById('engineNotice');
+const engineNoticeText = document.getElementById('engineNoticeText');
+const btnEngineNotice = document.getElementById('btnEngineNotice');
+const savedKeys = document.getElementById('savedKeys');
+const savedKeysList = document.getElementById('savedKeysList');
 
 // Rules elements
 const rulesTableBody = document.getElementById('rulesTableBody');
@@ -146,17 +145,9 @@ const prefModelUnloadAfter = document.getElementById('prefModelUnloadAfter');
 /** The stored rules as the list shows them: { key, rule, state, pattern, category }. */
 let ruleEntries = [];
 
-/**
- * Engines whose settings use the key panel: the OpenAI-compatible ones and
- * Anthropic, whose fixed endpoint is shown read-only like theirs.
- */
-function usesKeyPanel(provider) {
-  return ['compatible', 'anthropic'].includes(PROVIDER_CATALOG[provider]?.mode);
-}
-
-const HOST_ACCESS_DENIED = `Chrome did not allow access to ${ANTHROPIC_HOST}, so cleanups run locally and nothing is sent. Save or Test connection asks again.`;
+const hostAccessDenied = provider => `Chrome did not allow access to ${providerHost(provider)}, so cleanups run locally and nothing is sent. Save or Test connection asks again.`;
+const OLLAMA_ADDRESS_REFUSED = 'Use an address on this computer that starts with http://, such as http://localhost:11434/v1, with no credentials, query or fragment.';
 let selectedCompatibleProvider = 'openai';
-let selectedProvider = DEFAULT_PROVIDER;
 // Engine whose settings are shown; differs from the saved one only while a cloud engine waits for a key.
 let panelProvider = DEFAULT_PROVIDER;
 let savedProvider = DEFAULT_PROVIDER;
@@ -164,15 +155,18 @@ let pendingCloudProvider = null;
 // The draft began with a choice in the list, not with Cloud setup: another choice ends it.
 let pendingDirectChoice = false;
 let savedOllamaBaseUrl = '';
+// The saved engine and strategy, and what was chosen on this computer (ENGINE_HERE_KEY).
+// savedProvider follows from them: the engine that cleanups use here.
+let savedChoice = {};
 // 'loading', then 'read' or 'failed'. Until they are read, nothing on the page
 // is presented as saved.
 let settingsState = 'loading';
 // Whether savedProvider is known, from storage or from a choice made here.
 let engineKnown = false;
-const catalogRevisions = { gemini: 0, compatible: 0 };
+let catalogRevision = 0;
 // The connection revision of the Test connection run in flight (null when none).
 let compatibleTestRevision = null;
-const connectionRevisions = { gemini: 0, compatible: 0 };
+let connectionRevision = 0;
 let compatibleLoadRevision = 0;
 // A draft exists only after an interactive OpenAI choice on a profile with
 // no evidence of a previous OpenAI configuration.
@@ -183,8 +177,6 @@ let compatibleSaving = false;
 // A form can be saved only once it was filled from storage: an empty field
 // after a failed read must never replace a stored key.
 let compatibleLoaded = false;
-let geminiLoaded = false;
-let geminiSaving = false;
 const SETTINGS_UNREAD = 'Saved settings could not be read, so this form stays closed and nothing is overwritten. Try again.';
 let savingPriority = null;
 const MODEL_UNLOAD_VALUES = ['immediately', '2m', '5m', '15m', '60m', 'never'];
@@ -278,7 +270,7 @@ function describeImport(result, label) {
 /** What Foldnex changed in the imported names and colours, or nothing. */
 function describeAltered({ shortened, recoloured, keptColours }) {
   const altered = [];
-  if (shortened) altered.push(`${plural(shortened, 'name')} shortened to ${MAX_CATEGORY} characters`);
+  if (shortened) altered.push(`${plural(shortened, 'name')} shortened to ${MAX_RULE_CATEGORY_LENGTH} characters`);
   if (recoloured) altered.push(`${plural(recoloured, 'unknown colour')} replaced`);
   if (keptColours) altered.push(`${plural(keptColours, 'rule')} took the colour your group already has`);
   return altered.length ? ` Changed: ${altered.join(', ')}.` : '';
@@ -290,7 +282,7 @@ function countAlteredRules(entries) {
   for (const entry of entries) {
     const { rule } = LearningCache.normaliseRule(entry);
     if (!rule || !ruleEntries.some(item => item.key === rule.pattern)) continue;
-    if (entry.category.trim().length > MAX_CATEGORY) altered.shortened++;
+    if (entry.category.trim().length > MAX_RULE_CATEGORY_LENGTH) altered.shortened++;
     if (entry.color && !knownColour(entry.color)) altered.recoloured++;
     if (!LearningCache.assessPattern(rule.pattern).ok) altered.unmatched++;
   }
@@ -465,28 +457,19 @@ function getProviderRadios() {
 }
 
 function providerPanel(provider) {
-  const config = PROVIDER_CATALOG[provider];
-  if (provider === 'gemini_api') return panelGeminiDetails;
   if (provider === 'offline') return panelOfflineDetails;
-  if (usesKeyPanel(provider)) return panelCompatibleDetails;
-  return null;
+  return sendsPlanRequest(provider) ? panelCompatibleDetails : null;
 }
 
 function syncProviderSelector(provider) {
   const config = PROVIDER_CATALOG[provider];
   if (!config) return;
-  selectedProvider = provider;
   providerSelectorName.textContent = config.name;
   providerSelectorDescription.textContent = config.description;
   providerSelectorName.title = config.name;
   providerSelectorDescription.title = config.description;
-  providerSelectorMode.textContent = LEGACY_PROVIDERS.includes(provider) || (provider === 'ollama' && !onDeviceProvider(provider))
+  providerSelectorMode.textContent = LEGACY_PROVIDERS.includes(provider)
     ? 'Legacy' : config.mode === 'local' ? 'Local' : config.local ? 'Your server' : 'Advanced';
-}
-
-/** The storage key that holds an engine's API key. */
-function apiKeyStorageKey(provider) {
-  return provider === 'gemini_api' ? 'geminiApiKey' : providerSettingKey(provider, 'apiKey');
 }
 
 // Stands for a value that is still being read; 'Unavailable' is for a read that failed.
@@ -504,22 +487,24 @@ function setStatusWord(element, status) {
 /**
  * Work out each engine's status word from what is saved on this device:
  * Offline is always ready, keyed engines are configured once a key is saved,
- * and Anthropic also needs Chrome's host access.
+ * and each engine that sends a request also needs Chrome's access to its host.
  */
 async function refreshEngineStatuses() {
-  const keyNames = Object.keys(PROVIDER_CATALOG).map(apiKeyStorageKey);
   const orElse = (read, fallback) => read.catch(() => fallback);
-  const [stored, storedSync, anthropicAccess] = await Promise.all([
-    orElse(chrome.storage.local.get([...keyNames, 'openaiOAuthToken']), null),
+  const allowed = {};
+  const [stored, storedSync] = await Promise.all([
+    orElse(chrome.storage.local.get(CREDENTIAL_NAMES), null),
     orElse(chrome.storage.sync.get(['openaiModel']), {}),
-    orElse(hasProviderHostAccess('anthropic'), false)
+    ...Object.keys(PROVIDER_CATALOG).map(async id => {
+      allowed[id] = await orElse(hasProviderHostAccess(id, id === 'ollama' ? savedOllamaBaseUrl : ''), false);
+    })
   ]);
   for (const [id, config] of Object.entries(PROVIDER_CATALOG)) {
     if (!stored) {
       engineStatuses[id] = null;
       continue;
     }
-    const hasKey = Boolean(stored[apiKeyStorageKey(id)]) || (id === 'openai' && Boolean(stored.openaiOAuthToken));
+    const hasKey = credentialNames(id).some(name => stored[name]);
     let status;
     if (config.mode === 'local') status = { word: 'Ready', tone: 'st-ok' };
     else if (config.keyOptional) {
@@ -528,17 +513,66 @@ async function refreshEngineStatuses() {
       // The same resolver the popup and the request path use: a refused address is not used.
       if (id === 'ollama' && status?.tone === 'st-ok' && !ollamaAddressAccepted(savedOllamaBaseUrl)) {
         status = { word: 'Address refused', tone: 'st-warn' };
-      }
+      } else if (status?.tone === 'st-ok' && !allowed[id]) status = { word: 'Access needed', tone: 'st-warn' };
     } else if (!hasKey) {
       status = savedProvider === id ? { word: 'Key missing', tone: 'st-warn' } : { word: 'Not set up', tone: 'st-n' };
     } else if (id === 'openai' && storedSync.openaiModel && isOpenAIResponsesOnlyModel(storedSync.openaiModel)) {
       status = { word: 'Model unsupported', tone: 'st-warn' };
-    } else if (providerHostPermission(id) && !anthropicAccess) status = { word: 'Access needed', tone: 'st-warn' };
+    } else if (!allowed[id]) status = { word: 'Access needed', tone: 'st-warn' };
     else status = { word: 'Configured', tone: 'st-ok' };
     engineStatuses[id] = status;
   }
   for (const [id, element] of engineStatusElements) setStatusWord(element, engineStatuses[id]);
+  if (stored) renderSavedKeys(stored);
   renderFigures();
+}
+
+/** The names under which an engine's credentials are stored: its key and, for OpenAI, a bearer token. */
+function credentialNames(provider) {
+  return [providerSettingKey(provider, 'apiKey'), ...(provider === 'openai' ? ['openaiOAuthToken'] : [])];
+}
+const KEY_ENGINES = Object.keys(PROVIDER_CATALOG).filter(sendsPlanRequest);
+const CREDENTIAL_NAMES = KEY_ENGINES.flatMap(credentialNames);
+
+let listedKeys = '';
+/** The engines with a saved key, each with a button that removes it without choosing that engine. */
+function renderSavedKeys(stored) {
+  const engines = KEY_ENGINES.filter(id => credentialNames(id).some(name => stored[name]));
+  // An unchanged list keeps its buttons, and with them the focus.
+  if (engines.join() === listedKeys) return;
+  listedKeys = engines.join();
+  savedKeysList.replaceChildren(...engines.map(id => {
+    const { name } = PROVIDER_CATALOG[id];
+    const row = document.createElement('li');
+    row.className = 'saved-key';
+    const label = document.createElement('span');
+    label.textContent = name;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'lnk lnk-danger';
+    remove.textContent = 'Remove saved key';
+    remove.setAttribute('aria-label', `Remove saved key: ${name}`);
+    remove.addEventListener('click', () => removeSavedKey(id));
+    row.append(label, remove);
+    return row;
+  }));
+  savedKeys.classList.toggle('hidden', engines.length === 0);
+}
+
+/** An empty value is stored, not nothing, so that an old synced copy of the key cannot come back. */
+async function removeSavedKey(provider) {
+  const { name } = PROVIDER_CATALOG[provider];
+  if (!confirm(`Remove the saved ${name} key from this computer?`)) return;
+  try {
+    await saveProviderSecrets(Object.fromEntries(credentialNames(provider).map(key => [key, ''])));
+  } catch {
+    showToast(`Could not remove the ${name} key. Try again.`, 'error');
+    return;
+  }
+  showToast(`The saved ${name} key was removed.`);
+  await refreshEngineStatuses();
+  const next = engineNotice.classList.contains('hidden') ? savedKeysList.querySelector('button') : btnEngineNotice;
+  next?.focus();
 }
 
 /** True when the endpoint resolver accepts the saved Ollama address (an empty one means the default). */
@@ -581,6 +615,7 @@ function setFigure(id, text, unitId, unit) {
 /** The four band figures on each section, from the same data the page shows below them. */
 function renderFigures() {
   renderEngineTags();
+  renderEngineNotice();
   const engine = resolveProvider(savedProvider);
   const unread = settingsState === 'failed' ? 'Unavailable' : NOT_READ;
   setFigure('figEngine', engineKnown ? PROVIDER_CATALOG[engine].name : unread);
@@ -649,8 +684,7 @@ function focusProviderDetails(provider) {
 
   requestAnimationFrame(() => {
     let target = panel;
-    if (provider === 'gemini_api') target = geminiApiKey;
-    if (usesKeyPanel(provider)) {
+    if (sendsPlanRequest(provider)) {
       target = PROVIDER_CATALOG[provider].keyOptional ? compatibleModel : compatibleApiKey;
     }
     // A field that is still loading cannot take focus; its panel can.
@@ -677,72 +711,83 @@ function showSelectedEngine(provider, { focusDetails = false } = {}) {
   if (focusDetails) focusProviderDetails(provider);
 }
 
-function modelUi(provider) {
-  if (provider === 'gemini_api') {
-    return {
-      input: geminiModel,
-      options: geminiModelOptions,
-      custom: geminiCustomModel,
-      full: geminiModelFull,
-      status: geminiModelsStatus,
-      button: btnRefreshGeminiModels
-    };
-  }
-  return {
-    input: compatibleModel,
-    options: compatibleModelOptions,
-    custom: compatibleCustomModel,
-    full: compatibleModelFull,
-    status: compatibleModelsStatus,
-    button: btnRefreshCompatibleModels
-  };
-}
-
-function catalogSlot(provider) {
-  return provider === 'gemini_api' ? 'gemini' : 'compatible';
-}
+const modelUi = {
+  input: compatibleModel,
+  options: compatibleModelOptions,
+  custom: compatibleCustomModel,
+  full: compatibleModelFull,
+  status: compatibleModelsStatus,
+  button: btnRefreshCompatibleModels
+};
 
 function catalogProviderCurrent(provider) {
-  return panelProvider === provider && (provider === 'gemini_api' || selectedCompatibleProvider === provider);
+  return panelProvider === provider && selectedCompatibleProvider === provider;
 }
 
 /**
- * The endpoint shown and used for a provider. Only Ollama keeps a saved URL
- * (checked by resolveProviderEndpoint before any request); every other engine
- * always uses its own endpoint, whatever Sync holds.
+ * The address a request of the shown form uses. Only Ollama has one that can be
+ * edited (checked by resolveProviderEndpoint before any request); every other
+ * engine always uses its own, whatever Sync holds.
  */
-function providerEndpoint(provider, saved) {
+function formEndpoint(provider) {
   const config = PROVIDER_CATALOG[provider];
-  return provider === 'ollama' ? String(saved || '').trim() || config.baseUrl : config.baseUrl || '';
+  return provider === 'ollama' ? ollamaBaseUrl.value.trim() || config.baseUrl : config.baseUrl;
 }
 
-/** Describe remote or refused Ollama addresses without changing their settings. */
-function renderEndpointNote(provider) {
-  let endpoint;
+/** The server an Ollama address leads to; an empty address is the default one. */
+function addressHost(address) {
   try {
-    endpoint = resolveProviderEndpoint(provider, compatibleBaseUrl.value);
+    return new URL(address || PROVIDER_CATALOG.ollama.baseUrl).host;
   } catch {
-    compatibleBaseUrlNote.textContent = 'The saved address, shown under Details, is not used: Ollama needs HTTPS, or HTTP on this device, with no credentials, query or fragment. Cleanup runs locally with Offline smart mode.';
-    compatibleBaseUrlNote.classList.remove('hidden');
-    return;
+    return '';
   }
-  const remote = provider === 'ollama' && !isLoopbackUrl(endpoint);
-  compatibleBaseUrlNote.textContent = remote
-    ? `Legacy remote Ollama sends eligible tab titles and a short site hint to ${new URL(endpoint).host} during By task cleanup in regular windows.`
-    : '';
-  compatibleBaseUrlNote.classList.toggle('hidden', !remote);
+}
+
+// Set while the saved token is out of the form because the address leads to another server.
+let ollamaTokenTakenOut = false;
+
+/** A saved token belongs to the server it was saved for, so it is never sent to another one. */
+function keepTokenWithItsServer() {
+  const token = storedFields.ollamaApiKey;
+  const moved = Boolean(token) && addressHost(ollamaBaseUrl.value.trim()) !== addressHost(storedFields[OLLAMA_BASE_URL_KEY]);
+  if (moved && compatibleApiKey.value.trim() === token) {
+    compatibleApiKey.value = '';
+    ollamaTokenTakenOut = true;
+  } else if (!moved && ollamaTokenTakenOut) {
+    if (token && !compatibleApiKey.value) compatibleApiKey.value = token;
+    ollamaTokenTakenOut = false;
+  }
+}
+
+/** Beside the Ollama form: an address that cannot be used, or a token that was taken out with it. */
+function renderEndpointNote(provider) {
+  let note = '';
+  if (provider === 'ollama') {
+    if (!ollamaAddressAccepted(ollamaBaseUrl.value)) {
+      note = fieldEdits.has(OLLAMA_BASE_URL_KEY) ? OLLAMA_ADDRESS_REFUSED
+        : `The saved address is not used, so cleanup runs locally with Offline smart mode. ${OLLAMA_ADDRESS_REFUSED}`;
+    } else if (ollamaTokenTakenOut) {
+      note = `The saved token is for ${addressHost(storedFields[OLLAMA_BASE_URL_KEY])}, so it is not sent to this address. Save removes it.`;
+    }
+  }
+  compatibleBaseUrlNote.textContent = note;
+  compatibleBaseUrlNote.classList.toggle('hidden', !note);
+}
+
+/** The person finished editing the Ollama address, or took the default one. */
+function ollamaAddressEdited() {
+  keepTokenWithItsServer();
+  clearOutcomes('ollama');
+  renderEndpointNote('ollama');
 }
 
 // These request snapshots stay in this page's memory. Credentials never enter
 // model catalog storage, diagnostics, or UI messages.
 function catalogContext(provider) {
-  const config = PROVIDER_CATALOG[provider];
   return {
     provider,
-    apiKey: provider === 'gemini_api'
-      ? geminiApiKey.value.trim()
-      : compatibleApiKey.value.trim() || (provider === 'openai' ? openaiOAuthToken.value.trim() : ''),
-    baseUrl: provider === 'gemini_api' ? '' : providerEndpoint(provider, compatibleBaseUrl.value)
+    apiKey: compatibleApiKey.value.trim() || (provider === 'openai' ? openaiOAuthToken.value.trim() : ''),
+    baseUrl: formEndpoint(provider)
   };
 }
 
@@ -764,7 +809,7 @@ function setOutcome(element, text, warning = false) {
  * them. What takes the place of the Save result is whether the form has edits.
  */
 function clearOutcomes(provider) {
-  setOutcome(provider === 'gemini_api' ? geminiTestStatus : compatibleTestStatus, '');
+  setOutcome(compatibleTestStatus, '');
   noteEdits(provider);
   renderUnsaved(provider);
 }
@@ -781,27 +826,25 @@ const fieldEdits = new Map();
 // The values a Save is writing, to tell its own storage changes from others.
 const writingFields = {};
 
-function modelStorageKey(provider) {
-  return provider === 'gemini_api' ? 'geminiModel' : providerSettingKey(provider, 'model');
-}
-
 /** The fields of an engine's form, by the storage key that each one fills. */
 function formFields(provider) {
-  if (provider === 'gemini_api') return { geminiApiKey, geminiModel };
   return {
-    [apiKeyStorageKey(provider)]: compatibleApiKey,
-    [modelStorageKey(provider)]: compatibleModel,
-    ...(provider === 'openai' ? { openaiOAuthToken } : {})
+    [providerSettingKey(provider, 'apiKey')]: compatibleApiKey,
+    [providerSettingKey(provider, 'model')]: compatibleModel,
+    ...(provider === 'openai' ? { openaiOAuthToken } : {}),
+    ...(provider === 'ollama' ? { [OLLAMA_BASE_URL_KEY]: ollamaBaseUrl } : {})
   };
 }
 
 function formLoaded(provider) {
-  return provider === 'gemini_api' ? geminiLoaded : compatibleLoaded && selectedCompatibleProvider === provider;
+  return compatibleLoaded && selectedCompatibleProvider === provider;
 }
 
-/** An empty model field stands for the engine's default model. */
+/** An empty model field stands for the engine's default model, an empty address for Ollama's own. */
 function withDefault(provider, key, value) {
-  return value || (key === modelStorageKey(provider) ? PROVIDER_CATALOG[provider].defaultModel || '' : '');
+  if (value) return value;
+  if (key === OLLAMA_BASE_URL_KEY) return PROVIDER_CATALOG.ollama.baseUrl;
+  return key === providerSettingKey(provider, 'model') ? PROVIDER_CATALOG[provider].defaultModel || '' : '';
 }
 
 /** Note which fields of a filled form differ from what is stored. */
@@ -821,7 +864,7 @@ function hasEdits(provider) {
 /** Beside Save: whether the form has edits, and whether what they replace was changed elsewhere meanwhile. */
 function renderUnsaved(provider) {
   const conflict = Object.keys(formFields(provider)).some(key => fieldEdits.has(key) && fieldEdits.get(key).base !== storedFields[key]);
-  setOutcome(provider === 'gemini_api' ? geminiSaveStatus : compatibleSaveStatus,
+  setOutcome(compatibleSaveStatus,
     conflict ? 'Not saved. The saved value was changed elsewhere meanwhile; Save replaces it with yours.'
       : hasEdits(provider) ? 'Not saved.' : '', conflict);
 }
@@ -859,15 +902,15 @@ function noteSaved(provider, written) {
 /**
  * A stored key or model changed, on this device or through Sync. A field nobody
  * edited follows it, so a later Save cannot write the old value back; an edited
- * one keeps its text and the form says so. Models are synced and keys stay on
- * this device: an older version elsewhere can still sync a key, which is not ours.
+ * one keeps its text and the form says so. Models and the
+ * Ollama address are synced and keys stay on this device: an older version elsewhere can still sync a key, which is not ours.
  */
 function followStoredFields(changes, areaName) {
   for (const provider of Object.keys(PROVIDER_CATALOG)) {
-    if (provider !== 'gemini_api' && !usesKeyPanel(provider)) continue;
+    if (!sendsPlanRequest(provider)) continue;
     const fields = formFields(provider);
     const reported = Object.keys(fields).filter(key => changes[key]
-      && areaName === (key === modelStorageKey(provider) ? 'sync' : 'local'));
+      && areaName === ([providerSettingKey(provider, 'model'), OLLAMA_BASE_URL_KEY].includes(key) ? 'sync' : 'local'));
     for (const key of reported) reportedFields[key] = changes[key].newValue;
     const changed = reported.filter(key => Object.hasOwn(storedFields, key)
       && (changes[key].newValue || '') !== storedFields[key]);
@@ -885,14 +928,15 @@ function followStoredFields(changes, areaName) {
     }
     noteEdits(provider);
     if (!formLoaded(provider)) continue;
-    if (followed.includes(modelStorageKey(provider))) {
-      syncModelPicker(provider);
-      renderReasoning(provider, fields[modelStorageKey(provider)].value);
+    if (followed.includes(providerSettingKey(provider, 'model'))) {
+      syncModelPicker();
+      renderReasoning(provider, fields[providerSettingKey(provider, 'model')].value);
     }
-    if (followed.some(key => key !== modelStorageKey(provider))) invalidateModelCatalog(provider);
-    if (followed.length) setOutcome(provider === 'gemini_api' ? geminiTestStatus : compatibleTestStatus, '');
+    if (followed.some(key => key !== providerSettingKey(provider, 'model'))) invalidateModelCatalog(provider);
+    if (followed.includes(OLLAMA_BASE_URL_KEY)) renderEndpointNote(provider);
+    if (followed.length) setOutcome(compatibleTestStatus, '');
     // While a Save runs, its own result follows.
-    if (!(provider === 'gemini_api' ? geminiSaving : compatibleSaving)) renderUnsaved(provider);
+    if (!compatibleSaving) renderUnsaved(provider);
   }
 }
 
@@ -905,39 +949,36 @@ const keyUsable = key => /^[\x21-\x7e]*$/.test(key);
 const LISTED_MODEL_FITS = 28;
 
 /** A listed model ID that the closed list cuts off is written out beneath it; it is the tooltip of both controls. */
-function syncModelReadout(provider) {
-  const ui = modelUi(provider);
-  const id = ui.input.value.trim();
-  ui.full.textContent = id;
-  ui.full.classList.toggle('hidden', ui.options.value !== id || id.length <= LISTED_MODEL_FITS);
-  ui.options.title = id;
-  ui.input.title = id;
+function syncModelReadout() {
+  const id = modelUi.input.value.trim();
+  modelUi.full.textContent = id;
+  modelUi.full.classList.toggle('hidden', modelUi.options.value !== id || id.length <= LISTED_MODEL_FITS);
+  modelUi.options.title = id;
+  modelUi.input.title = id;
 }
 
 /** Point the list at the model in the field, or at Custom model with its field open. */
-function syncModelPicker(provider) {
-  const ui = modelUi(provider);
-  const selected = ui.input.value.trim();
-  const listed = Boolean(selected) && Array.from(ui.options.children).some(option => option.value === selected);
-  ui.options.value = listed ? selected : '';
-  ui.custom.classList.toggle('hidden', listed);
-  syncModelReadout(provider);
+function syncModelPicker() {
+  const selected = modelUi.input.value.trim();
+  const listed = Boolean(selected) && Array.from(modelUi.options.children).some(option => option.value === selected);
+  modelUi.options.value = listed ? selected : '';
+  modelUi.custom.classList.toggle('hidden', listed);
+  syncModelReadout();
 }
 
 /** Keep the selector's last list visible; only a genuine connection change empties it. */
-function ensureCustomEntryRoute(ui) {
-  if (ui.options.children.length <= 1) ui.custom.classList.remove('hidden');
+function ensureCustomEntryRoute() {
+  if (modelUi.options.children.length <= 1) modelUi.custom.classList.remove('hidden');
 }
 
 const renderedModelLists = new Map();
 
 function renderModelOptions(provider, models, fetchedAt = 0) {
   if (!catalogProviderCurrent(provider)) return;
-  const ui = modelUi(provider);
   // An identical list keeps its option elements; otherwise the new list is
   // built off-document and published in one step.
   const listKey = JSON.stringify(models);
-  if (renderedModelLists.get(provider) !== listKey || ui.options.children.length !== models.length + 1) {
+  if (renderedModelLists.get(provider) !== listKey || modelUi.options.children.length !== models.length + 1) {
     const fragment = document.createDocumentFragment();
     const custom = document.createElement('option');
     custom.value = '';
@@ -950,14 +991,14 @@ function renderModelOptions(provider, models, fetchedAt = 0) {
       option.title = model;
       fragment.append(option);
     }
-    ui.options.replaceChildren(fragment);
+    modelUi.options.replaceChildren(fragment);
     renderedModelLists.set(provider, listKey);
   }
-  syncModelPicker(provider);
+  syncModelPicker();
   if (!models.length) return;
   const age = fetchedAt ? ` · updated ${new Date(fetchedAt).toLocaleString('en-GB')}` : '';
-  ui.status.classList.remove('is-warning');
-  ui.status.textContent = `${models.length} model${models.length === 1 ? '' : 's'} from the provider${age}. Choose one or enter a custom ID; your model changes only when you save. A listed model can still fail a cleanup.`;
+  modelUi.status.classList.remove('is-warning');
+  modelUi.status.textContent = `${models.length} model${models.length === 1 ? '' : 's'} from the provider${age}. Choose one or enter a custom ID; your model changes only when you save. A listed model can still fail a cleanup.`;
 }
 
 const KEYLESS_CATALOGUE = 'Add a key to load the provider’s live catalogue.';
@@ -969,23 +1010,20 @@ function catalogNeedsKey(provider) {
 }
 
 function invalidateModelCatalog(provider) {
-  if (!PROVIDER_CATALOG[provider] || !CLOUD_PROVIDER_MODES.includes(PROVIDER_CATALOG[provider].mode)) return;
-  const slot = catalogSlot(provider);
-  catalogRevisions[slot]++;
-  connectionRevisions[slot]++;
+  if (!sendsPlanRequest(provider)) return;
+  catalogRevision++;
+  connectionRevision++;
   // Profiles listed for the old connection (key) are not the new one's.
   if (provider === 'anthropic') clearAnthropicCatalogProfiles();
   if (!catalogProviderCurrent(provider)) return;
-  const ui = modelUi(provider);
   renderModelOptions(provider, []);
-  ui.button.disabled = false;
-  ui.button.textContent = 'Refresh models';
-  ui.status.classList.remove('is-warning');
-  ui.status.textContent = catalogNeedsKey(provider) ? KEYLESS_CATALOGUE : 'Catalogue needs refresh for the current connection settings.';
-  setOutcome(provider === 'gemini_api' ? geminiTestStatus : compatibleTestStatus, '');
-  const testButton = provider === 'gemini_api' ? btnTestGemini : btnTestCompatible;
-  testButton.textContent = 'Test connection';
-  testButton.disabled = provider === 'openai' && isOpenAIResponsesOnlyModel(ui.input.value.trim() || PROVIDER_CATALOG[provider].defaultModel);
+  modelUi.button.disabled = false;
+  modelUi.button.textContent = 'Refresh models';
+  modelUi.status.classList.remove('is-warning');
+  modelUi.status.textContent = catalogNeedsKey(provider) ? KEYLESS_CATALOGUE : 'Catalogue needs refresh for the current connection settings.';
+  setOutcome(compatibleTestStatus, '');
+  btnTestCompatible.textContent = 'Test connection';
+  btnTestCompatible.disabled = provider === 'openai' && isOpenAIResponsesOnlyModel(modelUi.input.value.trim() || PROVIDER_CATALOG[provider].defaultModel);
 }
 
 /**
@@ -1010,34 +1048,31 @@ async function persistAnthropicProfile(model) {
 }
 
 async function refreshModelCatalog(provider) {
-  const config = PROVIDER_CATALOG[provider];
-  if (!config || !CLOUD_PROVIDER_MODES.includes(config.mode) || !catalogProviderCurrent(provider)) return false;
-  if (!(provider === 'gemini_api' ? geminiLoaded : compatibleLoaded)) return false;
+  if (!sendsPlanRequest(provider) || !catalogProviderCurrent(provider)) return false;
+  if (!compatibleLoaded) return false;
 
-  const ui = modelUi(provider);
-  const slot = catalogSlot(provider);
-  const revision = ++catalogRevisions[slot];
+  const revision = ++catalogRevision;
   const context = catalogContext(provider);
-  const isCurrent = () => catalogRevisions[slot] === revision && catalogContextCurrent(context);
+  const isCurrent = () => catalogRevision === revision && catalogContextCurrent(context);
   // A form without a key is an empty form, not a failed one: nothing is asked.
   // A damaged key could not be sent at all.
   const damaged = !keyUsable(context.apiKey);
   if (damaged || catalogNeedsKey(provider)) {
-    ui.button.disabled = false;
-    ui.button.textContent = 'Refresh models';
-    ui.status.classList.toggle('is-warning', damaged);
-    ui.status.textContent = damaged ? KEY_DAMAGED : KEYLESS_CATALOGUE;
-    ensureCustomEntryRoute(ui);
+    modelUi.button.disabled = false;
+    modelUi.button.textContent = 'Refresh models';
+    modelUi.status.classList.toggle('is-warning', damaged);
+    modelUi.status.textContent = damaged ? KEY_DAMAGED : KEYLESS_CATALOGUE;
+    ensureCustomEntryRoute();
     return false;
   }
   // Provider-only persistent caches can belong to a different account or
   // endpoint. Catalog GETs always refresh; the selected model and the last
   // list for this same connection stay in place until the answer arrives.
 
-  ui.button.disabled = true;
-  ui.button.textContent = 'Loading…';
-  ui.status.classList.remove('is-warning');
-  ui.status.textContent = 'Loading the live model catalogue…';
+  modelUi.button.disabled = true;
+  modelUi.button.textContent = 'Loading…';
+  modelUi.status.classList.remove('is-warning');
+  modelUi.status.textContent = 'Loading the live model catalogue…';
   try {
     let listedProfiles = null;
     const models = await listProviderModels(provider, { ...context, onProfiles: profiles => { listedProfiles = profiles; } });
@@ -1046,7 +1081,7 @@ async function refreshModelCatalog(provider) {
     // Only a current request's capabilities become the page's profiles; the effort shown follows them.
     if (listedProfiles) {
       publishAnthropicCatalogProfiles(listedProfiles);
-      renderReasoning(provider, ui.input.value.trim() || PROVIDER_CATALOG[provider].defaultModel);
+      renderReasoning(provider, modelUi.input.value.trim() || PROVIDER_CATALOG[provider].defaultModel);
     }
     renderModelOptions(provider, models, Date.now());
     if (provider === 'anthropic') {
@@ -1059,15 +1094,15 @@ async function refreshModelCatalog(provider) {
   } catch (error) {
     if (isCurrent()) {
       // A failed listing (access not allowed, rejected key, no answer) reads as a warning.
-      ui.status.classList.add('is-warning');
-      ui.status.textContent = connectionErrorMessage(error, 'Model catalogue request');
-      ensureCustomEntryRoute(ui);
+      modelUi.status.classList.add('is-warning');
+      modelUi.status.textContent = connectionErrorMessage(error, provider, 'Model catalogue request');
+      ensureCustomEntryRoute();
     }
     return false;
   } finally {
     if (isCurrent()) {
-      ui.button.disabled = false;
-      ui.button.textContent = 'Refresh models';
+      modelUi.button.disabled = false;
+      modelUi.button.textContent = 'Refresh models';
     }
   }
 }
@@ -1080,52 +1115,47 @@ async function refreshModelCatalog(provider) {
 function renderReasoning(provider, model) {
   const effort = planReasoningEffort(provider, model);
   const responsesOnly = provider === 'openai' && isOpenAIResponsesOnlyModel(model);
-  const gemini = provider === 'gemini_api';
-  if (!gemini) {
-    btnSaveCompatible.disabled = responsesOnly || compatibleSaving || !compatibleLoaded;
-    // A test in flight keeps its button disabled whatever the model is.
-    btnTestCompatible.disabled = responsesOnly || compatibleTestRevision === connectionRevisions.compatible;
-    compatibleModelNote.classList.toggle('hidden', !responsesOnly);
-  }
-  (gemini ? geminiReasoningEffort : compatibleReasoningEffort).textContent = responsesOnly
+  btnSaveCompatible.disabled = responsesOnly || compatibleSaving || !compatibleLoaded;
+  // A test in flight keeps its button disabled whatever the model is.
+  btnTestCompatible.disabled = responsesOnly || compatibleTestRevision === connectionRevision;
+  compatibleModelNote.classList.toggle('hidden', !responsesOnly);
+  compatibleReasoningEffort.textContent = responsesOnly
     ? 'Unavailable in Foldnex'
     : effort ? `${effort[0].toUpperCase()}${effort.slice(1)} · set by Foldnex` : 'Provider default';
-  (gemini ? geminiReasoningHelp : compatibleReasoningHelp).textContent = responsesOnly ? ''
+  compatibleReasoningHelp.textContent = responsesOnly ? ''
     : effort ? 'Foldnex chooses it for the model, to keep a cleanup fast. Cleanups and connection tests send it.'
       : 'Foldnex sends no effort for this model.';
 }
 
-geminiModel.addEventListener('input', () => {
-  clearOutcomes('gemini_api');
-  geminiModelOptions.value = '';
-  syncModelReadout('gemini_api');
-  renderReasoning('gemini_api', geminiModel.value.trim());
-});
 compatibleModel.addEventListener('input', () => {
   clearOutcomes(selectedCompatibleProvider);
   compatibleModelOptions.value = '';
-  syncModelReadout('compatible');
+  syncModelReadout();
+  renderReasoning(selectedCompatibleProvider, compatibleModel.value.trim());
+});
+compatibleModelOptions.addEventListener('change', () => {
+  const custom = !compatibleModelOptions.value;
+  compatibleCustomModel.classList.toggle('hidden', !custom);
+  if (custom) compatibleModel.focus();
+  else compatibleModel.value = compatibleModelOptions.value;
+  clearOutcomes(selectedCompatibleProvider);
+  syncModelReadout();
   renderReasoning(selectedCompatibleProvider, compatibleModel.value.trim());
 });
 
-for (const provider of ['gemini_api', 'compatible']) {
-  const ui = modelUi(provider);
-  ui.options.addEventListener('change', () => {
-    const id = provider === 'compatible' ? selectedCompatibleProvider : provider;
-    const custom = !ui.options.value;
-    ui.custom.classList.toggle('hidden', !custom);
-    if (custom) ui.input.focus();
-    else ui.input.value = ui.options.value;
-    clearOutcomes(id);
-    syncModelReadout(provider);
-    renderReasoning(id, ui.input.value.trim());
-  });
-}
+// Before the listener below asks for the models, so a token never goes to another server.
+ollamaBaseUrl.addEventListener('change', ollamaAddressEdited);
+btnDefaultOllamaAddress.addEventListener('click', () => {
+  ollamaBaseUrl.value = PROVIDER_CATALOG.ollama.baseUrl;
+  invalidateModelCatalog('ollama');
+  ollamaAddressEdited();
+  refreshModelCatalog('ollama');
+});
 
 for (const [input, selected] of [
-  [geminiApiKey, () => 'gemini_api'],
   [compatibleApiKey, () => selectedCompatibleProvider],
-  [openaiOAuthToken, () => 'openai']
+  [openaiOAuthToken, () => 'openai'],
+  [ollamaBaseUrl, () => 'ollama']
 ]) {
   // Retire old requests immediately, but fetch only when an edit is committed.
   input.addEventListener('input', () => {
@@ -1136,23 +1166,16 @@ for (const [input, selected] of [
 }
 
 /** A form whose saved values could not be read: the button beside the message reads them again. */
-function showSettingsUnread(provider) {
-  const ui = modelUi(provider);
-  ui.button.disabled = false;
-  ui.button.textContent = 'Try again';
-  ui.status.classList.add('is-warning');
-  ui.status.textContent = SETTINGS_UNREAD;
-}
-
-/** Gemini's form is filled by loadSettings, so it opens and closes with that read. */
-function renderGeminiAvailability() {
-  for (const field of [geminiApiKey, geminiModel, geminiModelOptions, btnSaveGemini, btnTestGemini]) field.disabled = !geminiLoaded;
-  if (!geminiLoaded) showSettingsUnread('gemini_api');
+function showSettingsUnread() {
+  modelUi.button.disabled = false;
+  modelUi.button.textContent = 'Try again';
+  modelUi.status.classList.add('is-warning');
+  modelUi.status.textContent = SETTINGS_UNREAD;
 }
 
 async function loadCompatibleProvider(provider) {
   const config = PROVIDER_CATALOG[provider];
-  if (!config || !usesKeyPanel(provider)) return;
+  if (!sendsPlanRequest(provider)) return;
   selectedCompatibleProvider = provider;
   const revision = ++compatibleLoadRevision;
   compatibleLoaded = false;
@@ -1165,18 +1188,21 @@ async function loadCompatibleProvider(provider) {
   compatibleApiKey.placeholder = config.keyOptional ? 'Optional' : 'Paste provider key';
   oauthSection.classList.toggle('hidden', provider !== 'openai');
   openaiPrioritySection.classList.toggle('hidden', provider !== 'openai');
+  geminiKeyHelp.classList.toggle('hidden', provider !== 'gemini_api');
+  fixedAddressRow.classList.toggle('hidden', provider === 'ollama');
+  ollamaAddressSection.classList.toggle('hidden', provider !== 'ollama');
   compatibleBaseUrlNote.classList.add('hidden');
   setOutcome(compatibleSaveStatus, '');
   setOutcome(compatibleTestStatus, '');
-  const loadingFields = [compatibleApiKey, compatibleModel, compatibleModelOptions, openaiOAuthToken, prefOpenaiPriority];
+  const loadingFields = [compatibleApiKey, compatibleModel, compatibleModelOptions, openaiOAuthToken, prefOpenaiPriority, ollamaBaseUrl, btnDefaultOllamaAddress];
   loadingFields.forEach(field => { field.disabled = true; });
   btnSaveCompatible.disabled = true;
   btnTestCompatible.disabled = true;
   btnRefreshCompatibleModels.disabled = true;
   compatibleApiKey.value = '';
   openaiOAuthToken.value = '';
-  compatibleBaseUrl.value = config.baseUrl || '';
-  renderEndpointNote(provider);
+  ollamaBaseUrl.value = '';
+  compatibleBaseUrl.value = config.baseUrl;
   compatibleModel.value = config.defaultModel || '';
   renderModelOptions(provider, []);
 
@@ -1185,24 +1211,18 @@ async function loadCompatibleProvider(provider) {
     syncData = await loadSavedSettings();
   } catch {
     if (revision !== compatibleLoadRevision || !catalogProviderCurrent(provider)) return;
-    showSettingsUnread(provider);
+    showSettingsUnread();
     return;
   }
 
   if (revision !== compatibleLoadRevision || !catalogProviderCurrent(provider)) return;
 
-  compatibleProviderTitle.textContent = `${config.name} configuration`;
-  compatibleApiKeyLabel.textContent = config.keyOptional ? 'API key (optional)' : `${config.name} API key`;
-  compatibleApiKey.placeholder = config.keyOptional ? 'Optional' : 'Paste provider key';
   fillForm(provider, syncData);
   loadingFields.forEach(field => { field.disabled = false; });
   compatibleLoaded = true;
   clearOutcomes(provider);
   renderReasoning(provider, compatibleModel.value);
-  compatibleBaseUrl.value = providerEndpoint(provider, syncData[providerSettingKey(provider, 'baseUrl')]);
   renderEndpointNote(provider);
-  oauthSection.classList.toggle('hidden', provider !== 'openai');
-  openaiPrioritySection.classList.toggle('hidden', provider !== 'openai');
   if (provider === 'openai') {
     if (!openaiPriorityDraft && canStartOpenaiDraft && openaiDraftRequested && !hasOpenaiProfile(syncData)) {
       openaiPriorityDraft = { checked: false, touched: false };
@@ -1219,33 +1239,48 @@ function updateProviderPanels(provider) {
   invalidateModelCatalog(panelProvider);
   compatibleLoadRevision++;
   panelProvider = provider;
-  resetKeyVisibility(btnToggleGeminiKey, geminiApiKey);
   resetKeyVisibility(btnToggleCompatibleKey, compatibleApiKey);
-  panelGeminiDetails.classList.toggle('hidden', provider !== 'gemini_api');
-  panelCompatibleDetails.classList.toggle('hidden', !usesKeyPanel(provider));
+  panelCompatibleDetails.classList.toggle('hidden', !sendsPlanRequest(provider));
   panelOfflineDetails.classList.toggle('hidden', provider !== 'offline');
   renderOnDeviceSettings();
-  if (usesKeyPanel(provider)) loadCompatibleProvider(provider);
-  if (provider === 'gemini_api') {
-    clearOutcomes(provider);
-    if (geminiLoaded) refreshModelCatalog(provider);
-    else renderGeminiAvailability();
-  }
+  loadCompatibleProvider(provider);
   renderEngineConfirm(provider);
 }
 
-function isCloudProvider(provider) {
-  const config = PROVIDER_CATALOG[provider];
-  return Boolean(config && CLOUD_PROVIDER_MODES.includes(config.mode) && !config.local);
+/** An engine as the functions of the engine list take it, with the saved Ollama address. */
+const asSaved = provider => ({ provider, [OLLAMA_BASE_URL_KEY]: savedOllamaBaseUrl });
+
+/** What decides the engine in use here, with the saved Ollama address. */
+const asChosen = () => ({ ...savedChoice, [OLLAMA_BASE_URL_KEY]: savedOllamaBaseUrl });
+
+/**
+ * This page's own choice of an engine, noted before it is saved: Chrome reports
+ * the setting and the record of this computer one after the other, and between
+ * them the engine would seem to be chosen elsewhere.
+ */
+function noteChoice(provider) {
+  savedChoice = { ...savedChoice, provider, [ENGINE_HERE_KEY]: { provider, groupingStrategy: savedChoice.groupingStrategy } };
 }
 
-function onDeviceProvider(provider) {
-  return isLocalOllama({ provider, [OLLAMA_BASE_URL_KEY]: savedOllamaBaseUrl });
+/** Above the engine: one that was chosen on another computer, or an engine in use that has no key. The button beside it is the way on. */
+function renderEngineNotice() {
+  const elsewhere = settingsState === 'read' ? engineToConfirm(asChosen()) : null;
+  const keyless = !elsewhere && engineKnown && engineStatuses[savedProvider]?.word === 'Key missing';
+  const name = PROVIDER_CATALOG[elsewhere || resolveProvider(savedProvider)].name;
+  const text = elsewhere ? describeEngineElsewhere(name)
+    : keyless ? `${name} is the active engine but has no saved key, so By task cleanups run on this device with Offline smart mode.` : '';
+  // Drawn often: the same text again would be announced again.
+  if (engineNoticeText.textContent !== text) engineNoticeText.textContent = text;
+  btnEngineNotice.textContent = elsewhere ? `Use ${name} here too` : 'Use Offline smart mode';
+  engineNotice.classList.toggle('hidden', !text);
 }
+
+/** Engines that work only with a key: all but Offline smart mode and Ollama. */
+const needsKey = provider => sendsPlanRequest(provider) && !PROVIDER_CATALOG[provider].keyOptional;
 
 /** Ollama on this device shows its model memory setting. */
 function renderOnDeviceSettings() {
-  onDeviceSettings.classList.toggle('hidden', !onDeviceProvider(panelProvider));
+  onDeviceSettings.classList.toggle('hidden', panelProvider !== 'ollama' || sendsTabData(asSaved('ollama')));
 }
 
 function renderPendingNote() {
@@ -1272,16 +1307,16 @@ function renderEngineTags() {
   }
 }
 
-/** The setupChoice that matches a deliberate engine selection, so it supersedes an earlier Cloud setup answer. */
-function setupChoiceForSelection(provider) {
-  if (isCloudProvider(provider)) return 'cloud';
-  if (provider === 'ollama') return onDeviceProvider(provider) ? 'offline' : 'cloud';
-  return 'offline';
-}
-
 /** Finish a draft: the engine becomes active once a key for it is saved. */
 async function activatePendingProvider(provider) {
-  await saveEngineChoice({ provider, setupChoice: setupChoiceForSelection(provider) });
+  const before = savedChoice;
+  noteChoice(provider);
+  try {
+    await saveEngineChoice({ provider, setupChoice: setupAnswerFor(asSaved(provider)) });
+  } catch (error) {
+    savedChoice = before;
+    throw error;
+  }
   savedProvider = provider;
   engineKnown = true;
   pendingCloudProvider = null;
@@ -1296,8 +1331,8 @@ async function activatePendingProvider(provider) {
  * the working engine stays.
  */
 async function needsKeyFirst(provider) {
-  if (!isCloudProvider(provider) || provider === savedProvider) return false;
-  const keyNames = [apiKeyStorageKey(provider), ...(provider === 'openai' ? ['openaiOAuthToken'] : [])];
+  if (!needsKey(provider) || provider === savedProvider) return false;
+  const keyNames = credentialNames(provider);
   try {
     const stored = await chrome.storage.local.get(keyNames);
     return !keyNames.some(name => stored[name]);
@@ -1311,12 +1346,11 @@ renderProviderList();
 /** Make an engine the chosen one: save it (or start a draft that waits for its key) and open its settings. */
 async function selectEngine(provider) {
   if (provider === 'openai' && canStartOpenaiDraft) openaiDraftRequested = true;
-  // Choosing Anthropic asks for its host now, on this gesture (D48).
-  const access = requestProviderHostAccess(provider);
-  access.then(granted => {
+  // Choosing an engine asks for its host now, on this gesture. A new grant loads
+  // the models (chrome.permissions.onAdded below).
+  requestProviderHostAccess(provider, provider === 'ollama' ? savedOllamaBaseUrl : '').then(granted => {
     // A draft is not the engine cleanups use, so only an active one is said to run locally.
-    if (!granted) showToast(savedProvider === provider ? HOST_ACCESS_DENIED : `Chrome did not allow access to ${ANTHROPIC_HOST}. Save or Test connection asks again.`, 'error');
-    else if (providerHostPermission(provider)) refreshModelCatalog(provider);
+    if (!granted) showToast(savedProvider === provider ? hostAccessDenied(provider) : `Chrome did not allow access to ${providerHost(provider)}. Save or Test connection asks again.`, 'error');
   });
   if (pendingDirectChoice && provider !== pendingCloudProvider) {
     pendingCloudProvider = null;
@@ -1329,7 +1363,7 @@ async function selectEngine(provider) {
     pendingCloudProvider = provider;
     pendingDirectChoice = true;
   }
-  if (pendingCloudProvider && isCloudProvider(provider) && provider !== savedProvider) {
+  if (pendingCloudProvider && needsKey(provider) && provider !== savedProvider) {
     // This engine is still waiting for a key: show it without switching to it.
     // The engine already in use is no draft; choosing it ends the setup below.
     pendingCloudProvider = provider;
@@ -1342,6 +1376,8 @@ async function selectEngine(provider) {
   pendingDirectChoice = false;
   const previousProvider = savedProvider;
   const previousKnown = engineKnown;
+  const previousChoice = savedChoice;
+  noteChoice(provider);
   savedProvider = provider;
   engineKnown = true;
   renderPendingNote();
@@ -1349,7 +1385,7 @@ async function selectEngine(provider) {
   let saveError = null;
   let savePromise;
   try {
-    savePromise = saveEngineChoice({ provider, setupChoice: setupChoiceForSelection(provider) }).catch(error => {
+    savePromise = saveEngineChoice({ provider, setupChoice: setupAnswerFor(asSaved(provider)) }).catch(error => {
       saveError = error;
     });
   } catch (error) {
@@ -1363,6 +1399,7 @@ async function selectEngine(provider) {
   } else {
     // Nothing was saved: show the engine that is still active, not the unsaved choice.
     if (savedProvider === provider) {
+      savedChoice = previousChoice;
       savedProvider = previousProvider;
       engineKnown = previousKnown;
       const previousRadio = previousKnown && document.querySelector(`input[name="providerSelect"][value="${previousProvider}"]`);
@@ -1410,6 +1447,11 @@ getProviderRadios().forEach(radio => {
     if (!choosingByArrow && e.target.value === markedEngine) await selectEngine(e.target.value);
   });
 });
+btnEngineNotice.addEventListener('click', async () => {
+  const provider = engineToConfirm(asChosen()) || DEFAULT_PROVIDER;
+  getProviderRadios().forEach(radio => { radio.checked = radio.value === provider; });
+  await selectEngine(provider);
+});
 btnUseEngine.addEventListener('click', async () => {
   const marked = Array.from(getProviderRadios()).find(radio => radio.checked);
   if (marked) await selectEngine(marked.value);
@@ -1441,25 +1483,18 @@ async function loadSettings() {
   }
   settled('read');
 
-  const currentProvider = resolveProvider(syncData.provider);
-  canStartOpenaiDraft = currentProvider !== 'openai' && !hasOpenaiProfile(syncData);
+  savedChoice = { provider: syncData.provider, groupingStrategy: syncData.groupingStrategy, [ENGINE_HERE_KEY]: syncData[ENGINE_HERE_KEY] };
+  const currentProvider = settingsHere(syncData).provider;
+  canStartOpenaiDraft = syncData.provider !== 'openai' && !hasOpenaiProfile(syncData);
   savedProvider = currentProvider;
   engineKnown = true;
   savedOllamaBaseUrl = syncData[OLLAMA_BASE_URL_KEY] || '';
   prefModelUnloadAfter.value = MODEL_UNLOAD_VALUES.includes(syncData.modelUnloadAfter) ? syncData.modelUnloadAfter : '5m';
 
-  noteEdits('gemini_api');
-  fillForm('gemini_api', syncData);
-  geminiLoaded = true;
-  renderGeminiAvailability();
-  clearOutcomes('gemini_api');
-  renderReasoning('gemini_api', geminiModel.value);
-
   if (pendingCloudProvider) {
     // Try again while another engine waits for its key: its form and the typed key stay.
     renderPendingNote();
     renderOnDeviceSettings();
-    if (panelProvider === 'gemini_api') refreshModelCatalog('gemini_api');
   } else {
     const matchingRadio = document.querySelector(`input[name="providerSelect"][value="${currentProvider}"]`);
     if (matchingRadio) matchingRadio.checked = true;
@@ -1572,7 +1607,10 @@ btnClearDiagnostics.addEventListener('click', async () => {
   await chrome.storage.local.remove(['foldnex_last_run', 'foldnex_run_history_v1']);
   await chrome.storage.local.set({ [RUN_CLEARED_KEY]: Date.now() });
   await loadRunDiagnostics();
-  showToast('Last run cleared.');
+  // The worker keeps for a while how the last operation in each window ended.
+  const answer = await chrome.runtime.sendMessage({ type: 'CLEAR_FINISHED_OPERATIONS' }).catch(() => null);
+  if (answer?.ok) showToast('Last run cleared.');
+  else showToast('Last run cleared, but its result can still show in the popup. Try again.', 'error');
 });
 
 btnClearProviderUsage.addEventListener('click', async () => {
@@ -1603,40 +1641,44 @@ function resetKeyVisibility(btn, input) {
   btn.setAttribute('aria-label', 'Show API key');
   btn.title = 'Show API key';
 }
-setupPasswordToggle(btnToggleGeminiKey, geminiApiKey);
 setupPasswordToggle(btnToggleCompatibleKey, compatibleApiKey);
 
-btnRefreshGeminiModels.addEventListener('click', async () => {
-  if (geminiLoaded) {
-    refreshModelCatalog('gemini_api');
-    return;
-  }
-  btnRefreshGeminiModels.disabled = true;
-  await loadSettings();
-  if (!geminiLoaded) renderGeminiAvailability();
-});
+/** A click on Refresh models: it asks for the engine's host first, unless there is no key to list models with. */
+function refreshModelsOnClick(provider) {
+  const access = catalogNeedsKey(provider) ? Promise.resolve() : requestProviderHostAccess(provider, formEndpoint(provider));
+  access.then(() => refreshModelCatalog(provider));
+}
 
 btnRefreshCompatibleModels.addEventListener('click', () => {
-  if (compatibleLoaded) refreshModelCatalog(selectedCompatibleProvider);
+  if (compatibleLoaded) refreshModelsOnClick(selectedCompatibleProvider);
   else loadCompatibleProvider(selectedCompatibleProvider);
 });
 
+const CONNECTION_ERRORS = {
+  refusal: 'The model declined the request. Try again or choose another model.',
+  max_tokens: 'The answer was cut off at its output limit. Try again or choose another model.',
+  auth: 'API key missing or rejected. Check the key.',
+  origin: `Ollama refused the extension. Start it with ${OLLAMA_ORIGINS_SETTING} and try again.`,
+  timeout: 'Provider timed out. Try again later.'
+};
+
 /**
  * Keep provider errors actionable without displaying provider response
- * bodies, which can echo request content.
+ * bodies, which can echo request content. The class is the one a cleanup records.
  */
-function connectionErrorMessage(error, operation = 'Grouping test') {
-  if (error?.code === 'permission') return `Allow access to ${ANTHROPIC_HOST} first: Save or Test connection asks Chrome.`;
-  if (error?.code === 'refusal') return 'The model declined the request. Try again or choose another model.';
-  if (error?.code === 'max_tokens') return 'The answer was cut off at its output limit. Try again or choose another model.';
-  const message = String(error?.message || '');
-  if (/Enter.*API key/i.test(message)) return 'Enter an API key to load provider models.';
-  if (/HTTP 401|API key is not configured/i.test(message)) return 'API key missing or rejected. Check the key.';
-  if (/HTTP 429|quota/i.test(message)) return 'Provider quota or rate limit reached.';
-  if (/HTTP 403/i.test(message)) return 'This account cannot access the selected model.';
-  if (/HTTP 404/i.test(message)) return 'Model or endpoint not found. Check the model name and address.';
-  if (/timed out|abort/i.test(message)) return 'Provider timed out. Try again later.';
-  const status = message.match(/HTTP (\d{3})/i)?.[1];
+function connectionErrorMessage(error, provider, operation = 'Grouping test') {
+  if (error?.code === 'endpoint') return OLLAMA_ADDRESS_REFUSED;
+  const { code } = classifyProviderFailure(error);
+  const status = Number(error?.status) || 0;
+  if (code === 'permission') return `Allow access to ${providerHost(provider)} first: Refresh models, Save or Test connection asks Chrome.`;
+  if (code === 'quota') return status === 402 ? 'The credit of your provider account is used up. Check the account there.' : 'Provider quota or rate limit reached.';
+  if (code === 'network') {
+    return provider === 'ollama' ? `Ollama could not be reached. Check that it is running at this address and was started with ${OLLAMA_ORIGINS_SETTING}.`
+      : 'The provider could not be reached. Check the network connection.';
+  }
+  if (Object.hasOwn(CONNECTION_ERRORS, code)) return CONNECTION_ERRORS[code];
+  if (status === 403) return 'This account cannot access the selected model.';
+  if (status === 404) return 'Model or endpoint not found. Check the model name and address.';
   return status ? `Provider returned HTTP ${status}.` : `${operation} failed. Check the model and provider status.`;
 }
 
@@ -1654,186 +1696,83 @@ async function runConnectionTest(settings) {
   if (enforcePlan(json, CONNECTION_TEST_TABS).folders === 0) throw new Error('The provider returned no usable folders');
 }
 
-/**
- * Save Gemini Settings securely to storage.local
- */
-btnSaveGemini.addEventListener('click', async () => {
-  if (geminiSaving || !geminiLoaded) return;
-  // Only what differs from storage is written, so a value changed elsewhere stays.
-  const { values, changed } = formValues('gemini_api');
-  const key = values.geminiApiKey;
-  if (!keyUsable(key)) {
-    setOutcome(geminiSaveStatus, KEY_DAMAGED, true);
-    showToast(KEY_DAMAGED, 'error');
-    return;
+/** Write the Ollama address in the form as a request would use it; one that cannot be used is reported beside the button. */
+function settleOllamaAddress(statusElement) {
+  if (!ollamaAddressAccepted(ollamaBaseUrl.value)) {
+    setOutcome(statusElement, OLLAMA_ADDRESS_REFUSED, true);
+    showToast(OLLAMA_ADDRESS_REFUSED, 'error');
+    return false;
   }
-
-  geminiSaving = true;
-  btnSaveGemini.disabled = true;
-  btnSaveGemini.textContent = 'Saving…';
-  setOutcome(geminiSaveStatus, '');
-  Object.assign(writingFields, changed);
-  try {
-    const { geminiApiKey: newKey, ...preferences } = changed;
-    if (newKey !== undefined) await saveProviderSecrets({ geminiApiKey: newKey });
-    if (Object.keys(preferences).length) await chrome.storage.sync.set(preferences);
-    noteSaved('gemini_api', changed);
-
-    if (pendingCloudProvider === 'gemini_api' && key) {
-      await activatePendingProvider('gemini_api');
-      showToast('Google Gemini saved and selected.');
-      setOutcome(geminiSaveStatus, 'Saved. Google Gemini is now the active engine.');
-    } else {
-      showToast('Gemini settings saved successfully!');
-      setOutcome(geminiSaveStatus, 'Saved.');
-    }
-    // An edit made while saving is not part of what was stored.
-    if (hasEdits('gemini_api')) {
-      setOutcome(geminiSaveStatus, 'Settings changed. Save again.');
-    }
-  } catch {
-    setOutcome(geminiSaveStatus, 'Could not save. Try again.', true);
-    showToast('Could not save Gemini settings. Try again.', 'error');
-    return;
-  } finally {
-    for (const name of Object.keys(changed)) delete writingFields[name];
-    geminiSaving = false;
-    btnSaveGemini.disabled = false;
-    btnSaveGemini.textContent = 'Save Gemini settings';
-  }
-  await refreshModelCatalog('gemini_api');
-});
+  ollamaBaseUrl.value = resolveProviderEndpoint('ollama', ollamaBaseUrl.value);
+  ollamaAddressEdited();
+  return true;
+}
 
 /**
- * Test the actual grouping request with two synthetic tabs.
+ * What Save stores, taken from the form before storage yields: a switch of
+ * engine meanwhile must never pair this key with another engine. Null when it
+ * cannot be saved; the reason then stands beside the button.
  */
-btnTestGemini.addEventListener('click', async () => {
-  const key = geminiApiKey.value.trim();
-  if (!key) {
-    setOutcome(geminiTestStatus, 'Enter a Gemini API key first.', true);
-    showToast('Please enter a Gemini API key first.', 'error');
-    return;
-  }
-  if (!keyUsable(key)) {
-    setOutcome(geminiTestStatus, KEY_DAMAGED, true);
-    showToast(KEY_DAMAGED, 'error');
-    return;
-  }
-  const selectedModel = geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel;
-  const context = catalogContext('gemini_api');
-  const revision = ++connectionRevisions.gemini;
-  const isCurrent = () => revision === connectionRevisions.gemini && catalogContextCurrent(context)
-    && (geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel) === selectedModel;
-
-  btnTestGemini.textContent = 'Testing…';
-  btnTestGemini.disabled = true;
-  setOutcome(geminiTestStatus, 'Testing with two synthetic tabs…');
-
-  try {
-    await runConnectionTest({
-      provider: 'gemini_api',
-      geminiApiKey: key,
-      geminiModel: selectedModel
-    });
-    if (!isCurrent()) return;
-    showToast('Gemini grouping test passed.', 'success');
-    setOutcome(geminiTestStatus, `Test passed: ${selectedModel} grouped two synthetic tabs.`);
-    await refreshModelCatalog('gemini_api');
-  } catch (e) {
-    if (isCurrent()) {
-      showToast(connectionErrorMessage(e), 'error');
-      setOutcome(geminiTestStatus, `Test failed. ${connectionErrorMessage(e)}`, true);
-    }
-  } finally {
-    if (revision === connectionRevisions.gemini && catalogProviderCurrent('gemini_api')) {
-      btnTestGemini.textContent = 'Test connection';
-      btnTestGemini.disabled = false;
-      if (!isCurrent()) setOutcome(geminiTestStatus, 'Settings changed. Test again.');
-    }
-  }
-});
-
-/** Save the selected compatible provider without syncing its secret. */
-btnSaveCompatible.addEventListener('click', async () => {
-  if (compatibleSaving || !compatibleLoaded) return;
-  const provider = selectedCompatibleProvider;
-  const config = PROVIDER_CATALOG[provider];
-  const apiKeyName = providerSettingKey(provider, 'apiKey');
-  const modelName = modelStorageKey(provider);
-  const baseUrlName = providerSettingKey(provider, 'baseUrl');
-  const model = compatibleModel.value.trim() || config.defaultModel;
-  if (provider === 'openai' && isOpenAIResponsesOnlyModel(model)) {
-    setOutcome(compatibleSaveStatus, 'Choose an OpenAI Chat Completions model.', true);
-    showToast('Choose an OpenAI Chat Completions model.', 'error');
-    return;
-  }
-  // Freeze the entire selected provider's draft before storage yields; a
-  // provider switch must never pair this key with another provider's URL.
+function readDraft(provider) {
+  const refuse = reason => {
+    setOutcome(compatibleSaveStatus, reason, true);
+    showToast(reason, 'error');
+    return null;
+  };
+  const model = compatibleModel.value.trim() || PROVIDER_CATALOG[provider].defaultModel;
+  if (provider === 'openai' && isOpenAIResponsesOnlyModel(model)) return refuse('Choose an OpenAI Chat Completions model.');
+  if (provider === 'ollama' && !settleOllamaAddress(compatibleSaveStatus)) return null;
   // Only what differs from storage is written, so a value changed elsewhere stays.
   const { values, changed } = formValues(provider);
-  if (!keyUsable(values[apiKeyName]) || !keyUsable(values.openaiOAuthToken || '')) {
-    setOutcome(compatibleSaveStatus, KEY_DAMAGED, true);
-    showToast(KEY_DAMAGED, 'error');
-    return;
-  }
-  const { [modelName]: newModel, ...secrets } = changed;
-  const preferences = {
-    ...(newModel === undefined ? {} : { [modelName]: newModel }),
-    ...(provider === 'ollama' && !savedOllamaBaseUrl ? { [baseUrlName]: providerEndpoint(provider, compatibleBaseUrl.value) } : {})
-  };
-  const hasAuth = Boolean(values[apiKeyName] || values.openaiOAuthToken);
+  const credentials = credentialNames(provider);
+  if (!credentials.every(name => keyUsable(values[name]))) return refuse(KEY_DAMAGED);
+  const hasAuth = credentials.some(name => values[name]);
   if (provider === 'openai' && pendingCloudProvider === 'openai' && !hasAuth) {
-    setOutcome(compatibleSaveStatus, 'Enter an OpenAI API key or bearer token, then save.', true);
-    showToast('Enter an OpenAI API key or bearer token, then save.', 'error');
-    return;
+    return refuse('Enter an OpenAI API key or bearer token, then save.');
   }
-  compatibleSaving = true;
-  savingPriority = prefOpenaiPriority.checked;
-  prefOpenaiPriority.disabled = true;
-  btnSaveCompatible.disabled = true;
-  btnSaveCompatible.textContent = 'Saving…';
-  setOutcome(compatibleSaveStatus, '');
-  Object.assign(writingFields, changed);
-  try {
-  // Saving Anthropic with a key asks for its host on this click (D48), after the
-  // checks above and before any await so the gesture still counts. The save
-  // goes on either way.
-  const access = hasAuth ? requestProviderHostAccess(provider) : Promise.resolve(true);
-  const priorityDraft = provider === 'openai' ? openaiPriorityDraft : null;
-  const priorityChoice = priorityDraft?.checked;
-  const priorityTouched = priorityDraft?.touched;
-  if (priorityDraft && hasAuth) {
-    try {
-      // All provenance reads precede writes. Chrome Sync has no conditional
-      // cross-device write, so the final read is the closest available check.
-      const currentSettings = await loadSavedSettings();
-      const latest = await chrome.storage.sync.get(['provider', 'openaiPriority', 'openaiModel', 'openaiReasoningEffort']);
-      const stillNew = latest.provider !== 'openai' && currentSettings.provider !== 'openai' &&
-        !Object.hasOwn(latest, 'openaiPriority') &&
-        !Object.hasOwn(latest, 'openaiModel') &&
-        !Object.hasOwn(latest, 'openaiReasoningEffort') &&
-        !hasOpenaiProfile(currentSettings);
-      const confirmedPriority = priorityTouched ? priorityChoice
-        : Object.hasOwn(latest, 'openaiPriority') ? latest.openaiPriority !== false
-          : stillNew ? false : true;
+  const pick = secret => Object.fromEntries(Object.entries(changed).filter(([name]) => credentials.includes(name) === secret));
+  return { provider, model, values, changed, hasAuth, secrets: pick(true), preferences: pick(false) };
+}
 
-      // Store the confirmed tier before making credentials available to any
-      // other extension surface. A partial credential write then remains safe.
-      await chrome.storage.sync.set({ ...preferences, openaiPriority: confirmedPriority });
-      if (selectedCompatibleProvider === 'openai' && openaiPriorityDraft === priorityDraft) {
-        prefOpenaiPriority.checked = confirmedPriority;
-      }
-      await saveProviderSecrets(secrets);
-    } catch {
-      showToast('Could not save OpenAI setup. Try again.', 'error');
-      if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, 'Could not save. Try again.', true);
-      return;
+/** Store a draft. It throws when a part could not be stored, and the form then keeps its text. */
+async function saveDraft({ provider, model, values, changed, hasAuth, secrets, preferences }) {
+  const baseUrlName = providerSettingKey(provider, 'baseUrl');
+  const priorityDraft = provider === 'openai' ? openaiPriorityDraft : null;
+  if (priorityDraft && hasAuth) {
+    const { checked, touched } = priorityDraft;
+    // All provenance reads precede writes. Chrome Sync has no conditional
+    // cross-device write, so the final read is the closest available check.
+    const currentSettings = await loadSavedSettings();
+    const latest = await chrome.storage.sync.get(['provider', 'openaiPriority', 'openaiModel', 'openaiReasoningEffort']);
+    const stillNew = latest.provider !== 'openai' && currentSettings.provider !== 'openai' &&
+      !Object.hasOwn(latest, 'openaiPriority') &&
+      !Object.hasOwn(latest, 'openaiModel') &&
+      !Object.hasOwn(latest, 'openaiReasoningEffort') &&
+      !hasOpenaiProfile(currentSettings);
+    const confirmedPriority = touched ? checked
+      : Object.hasOwn(latest, 'openaiPriority') ? latest.openaiPriority !== false
+        : stillNew ? false : true;
+
+    // Store the confirmed tier before making credentials available to any
+    // other extension surface. A partial credential write then remains safe.
+    await chrome.storage.sync.set({ ...preferences, openaiPriority: confirmedPriority });
+    if (selectedCompatibleProvider === 'openai' && openaiPriorityDraft === priorityDraft) {
+      prefOpenaiPriority.checked = confirmedPriority;
     }
+    await saveProviderSecrets(secrets);
   } else {
     await saveProviderSecrets(secrets);
     if (Object.keys(preferences).length) await chrome.storage.sync.set(preferences);
   }
   noteSaved(provider, changed);
+  if (provider === 'ollama') {
+    savedOllamaBaseUrl = values[baseUrlName];
+    renderOnDeviceSettings();
+    if (selectedCompatibleProvider === provider) {
+      ollamaTokenTakenOut = false;
+      renderEndpointNote(provider);
+    }
+  }
   if (priorityDraft && openaiPriorityDraft === priorityDraft) {
     openaiPriorityDraft = null;
     canStartOpenaiDraft = false;
@@ -1841,30 +1780,48 @@ btnSaveCompatible.addEventListener('click', async () => {
   // A fixed provider's endpoint is never stored; a stale synced override goes.
   if (provider !== 'ollama') await chrome.storage.sync.remove(baseUrlName);
   if (provider === 'anthropic') await persistAnthropicProfile(model);
-  const granted = await access;
-  let saveOutcome;
-  if (pendingCloudProvider === provider && hasAuth) {
-    await activatePendingProvider(provider);
-    showToast(granted ? `${config.name} saved and selected.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
-    saveOutcome = granted ? [`Saved. ${config.name} is now the active engine.`, false] : [`Saved, but ${HOST_ACCESS_DENIED}`, true];
-  } else {
-    showToast(granted ? `${config.name} settings saved.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
-    saveOutcome = granted ? ['Saved.', false] : [`Saved, but ${HOST_ACCESS_DENIED}`, true];
-  }
-  // An edit made while saving is not part of what was stored.
-  if (hasEdits(provider)) {
-    saveOutcome = ['Settings changed. Save again.', false];
-  }
-  if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, ...saveOutcome);
-  } catch (error) {
-    if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, 'Could not save. Try again.', true);
-    throw error;
+}
+
+btnSaveCompatible.addEventListener('click', async () => {
+  if (compatibleSaving || !compatibleLoaded) return;
+  const provider = selectedCompatibleProvider;
+  const draft = readDraft(provider);
+  if (!draft) return;
+  const { name, keyOptional } = PROVIDER_CATALOG[provider];
+  // Another engine may be shown by the time this one is stored.
+  const say = (text, warning) => { if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, text, warning); };
+  compatibleSaving = true;
+  savingPriority = prefOpenaiPriority.checked;
+  prefOpenaiPriority.disabled = true;
+  btnSaveCompatible.disabled = true;
+  btnSaveCompatible.textContent = 'Saving…';
+  setOutcome(compatibleSaveStatus, '');
+  Object.assign(writingFields, draft.changed);
+  // Saving an engine that can then be used asks for its host on this click, after
+  // the checks above and before any await so the gesture still counts. The save
+  // goes on either way.
+  const access = draft.hasAuth || keyOptional ? requestProviderHostAccess(provider, formEndpoint(provider)) : Promise.resolve(true);
+  try {
+    await saveDraft(draft);
+    const granted = await access;
+    const activates = pendingCloudProvider === provider && draft.hasAuth;
+    if (activates) await activatePendingProvider(provider);
+    if (granted) showToast(activates ? `${name} saved and selected.` : `${name} settings saved.`);
+    else showToast(hostAccessDenied(provider), 'error');
+    // An edit made while saving is not part of what was stored.
+    if (hasEdits(provider)) say('Settings changed. Save again.');
+    else if (!granted) say(`Saved, but ${hostAccessDenied(provider)}`, true);
+    else say(activates ? `Saved. ${name} is now the active engine.` : 'Saved.');
+  } catch {
+    say('Could not save. Try again.', true);
+    showToast(`Could not save ${name} settings. Try again.`, 'error');
+    return;
   } finally {
-    for (const name of Object.keys(changed)) delete writingFields[name];
+    for (const key of Object.keys(draft.changed)) delete writingFields[key];
     compatibleSaving = false;
     savingPriority = null;
     btnSaveCompatible.textContent = 'Save provider';
-    // Another engine may be shown by now. While its fields still load, its own load enables them.
+    // While the fields of an engine still load, its own load enables them.
     if (compatibleLoaded) {
       prefOpenaiPriority.disabled = false;
       renderReasoning(selectedCompatibleProvider, compatibleModel.value);
@@ -1883,6 +1840,7 @@ btnTestCompatible.addEventListener('click', async () => {
     showToast('Choose an OpenAI Chat Completions model.', 'error');
     return;
   }
+  if (provider === 'ollama' && !settleOllamaAddress(compatibleTestStatus)) return;
   const keyOrToken = compatibleApiKey.value.trim()
     || (provider === 'openai' ? openaiOAuthToken.value.trim() : '');
   if (!keyOrToken && !config.keyOptional) {
@@ -1895,13 +1853,13 @@ btnTestCompatible.addEventListener('click', async () => {
     showToast(KEY_DAMAGED, 'error');
     return;
   }
-  // A test of Anthropic asks for its host on this click (D48): after the checks,
-  // before any await, so it still runs inside the user's gesture.
-  const access = requestProviderHostAccess(provider);
+  // A test asks for the host on this click: after the checks, before any await,
+  // so it still runs inside the user's gesture.
+  const access = requestProviderHostAccess(provider, formEndpoint(provider));
   const context = catalogContext(provider);
   const priority = prefOpenaiPriority.checked;
-  const revision = ++connectionRevisions.compatible;
-  const isCurrent = () => revision === connectionRevisions.compatible && catalogContextCurrent(context)
+  const revision = ++connectionRevision;
+  const isCurrent = () => revision === connectionRevision && catalogContextCurrent(context)
     && (compatibleModel.value.trim() || config.defaultModel) === selectedModel
     && (provider !== 'openai' || prefOpenaiPriority.checked === priority);
 
@@ -1913,12 +1871,12 @@ btnTestCompatible.addEventListener('click', async () => {
   try {
     if (!(await access)) {
       if (isCurrent()) {
-        showToast(HOST_ACCESS_DENIED, 'error');
-        setOutcome(compatibleTestStatus, `Test not run. ${HOST_ACCESS_DENIED}`, true);
+        showToast(hostAccessDenied(provider), 'error');
+        setOutcome(compatibleTestStatus, `Test not run. ${hostAccessDenied(provider)}`, true);
       }
       return;
     }
-    const base = providerEndpoint(provider, compatibleBaseUrl.value);
+    const base = formEndpoint(provider);
     await runConnectionTest({
       provider,
       [providerSettingKey(provider, 'apiKey')]: keyOrToken,
@@ -1932,12 +1890,12 @@ btnTestCompatible.addEventListener('click', async () => {
     await refreshModelCatalog(provider);
   } catch (e) {
     if (isCurrent()) {
-      showToast(connectionErrorMessage(e), 'error');
-      setOutcome(compatibleTestStatus, `Test failed. ${connectionErrorMessage(e)}`, true);
+      showToast(connectionErrorMessage(e, provider), 'error');
+      setOutcome(compatibleTestStatus, `Test failed. ${connectionErrorMessage(e, provider)}`, true);
     }
   } finally {
     if (compatibleTestRevision === revision) compatibleTestRevision = null;
-    if (revision === connectionRevisions.compatible && catalogProviderCurrent(provider)) {
+    if (revision === connectionRevision && catalogProviderCurrent(provider)) {
       btnTestCompatible.textContent = 'Test connection';
       btnTestCompatible.disabled = provider === 'openai'
         && isOpenAIResponsesOnlyModel(compatibleModel.value.trim() || config.defaultModel);
@@ -2183,8 +2141,7 @@ btnUndoRules.addEventListener('click', async () => {
 
 /** A Chrome tab group colour as the theme's token (tokens.css), so badges follow light and dark. */
 function getChromeColorHex(color) {
-  const known = ['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
-  return `var(--group-${known.includes(color) ? color : 'blue'})`;
+  return `var(--group-${CHROME_GROUP_COLORS.includes(color) ? color : 'blue'})`;
 }
 
 // Search / Filter rules
@@ -2221,7 +2178,6 @@ const ruleReplaceText = document.getElementById('ruleReplaceText');
 const newRulePatternStatus = document.getElementById('newRulePatternStatus');
 const newRuleCategoryStatus = document.getElementById('newRuleCategoryStatus');
 const addRuleStatus = document.getElementById('addRuleStatus');
-const MAX_CATEGORY = LearningCache.MAX_RULE_CATEGORY_LENGTH ?? 40;
 /** The stored rule as it was when its edit began, or null when the form adds a rule. */
 let editingRule = null;
 let ruleSaving = false;
@@ -2261,8 +2217,8 @@ function renderRuleFormHints() {
     }
   }
   const name = newRuleCategory.value.trim();
-  newRuleCategoryStatus.textContent = name.length > MAX_CATEGORY
-    ? `${name.length} characters. Only the first ${MAX_CATEGORY} are kept: “${name.slice(0, MAX_CATEGORY).trim()}”.` : '';
+  newRuleCategoryStatus.textContent = name.length > MAX_RULE_CATEGORY_LENGTH
+    ? `${name.length} characters. Only the first ${MAX_RULE_CATEGORY_LENGTH} are kept: “${name.slice(0, MAX_RULE_CATEGORY_LENGTH).trim()}”.` : '';
 }
 
 /** The form adds a rule from now on; what is typed in it stays. */
@@ -2568,9 +2524,9 @@ if (btnImportRules && importFileInput) {
  * Store one preference. When Chrome refuses, `show` puts the stored value back
  * in the control, so an unsaved choice never looks saved. Resolves to whether it was saved.
  */
-async function savePreference(key, value, show) {
+async function savePreference(key, value, show, write = () => chrome.storage.sync.set({ [key]: value })) {
   try {
-    await chrome.storage.sync.set({ [key]: value });
+    await write();
     return true;
   } catch {
     const stored = await chrome.storage.sync.get(key).catch(() => null);
@@ -2585,11 +2541,23 @@ async function savePreference(key, value, show) {
 groupingStrategyInputs.forEach(input => {
   input.addEventListener('change', async (e) => {
     if (!e.target.checked) return;
+    const before = savedChoice;
+    const here = savedChoice[ENGINE_HERE_KEY];
+    // Noted before it is saved, as in noteChoice.
+    savedChoice = {
+      ...savedChoice, groupingStrategy: e.target.value,
+      ...(here ? { [ENGINE_HERE_KEY]: { ...here, groupingStrategy: e.target.value } } : {})
+    };
     renderFigures();
     if (!await savePreference('groupingStrategy', e.target.value, stored => {
       const strategy = stored === 'site' ? 'site' : 'task';
       groupingStrategyInputs.forEach(item => { item.checked = item.value === strategy; });
-    })) return;
+    }, () => saveGroupingStrategy(e.target.value))) {
+      savedChoice = before;
+      renderFigures();
+      return;
+    }
+    followEngine();
     showToast(e.target.value === 'site'
       ? 'Site-category grouping selected.'
       : 'Task-aware grouping selected.');
@@ -2640,36 +2608,54 @@ prefCollapseGroups.addEventListener('change', async (e) => {
   showToast('Preference saved.');
 });
 
+/**
+ * The engine cleanups use here may have changed: in Sync, or with a choice on
+ * this computer. `saved` marks a newly saved engine, which also ends a draft.
+ */
+function followEngine({ saved = false } = {}) {
+  const engine = settingsHere(asChosen()).provider;
+  if (!saved && engine === savedProvider) {
+    renderFigures();
+    return;
+  }
+  // This page's own save coming back leaves a draft that was opened meanwhile.
+  const keepsDraft = engine === savedProvider && pendingCloudProvider && pendingCloudProvider !== engine;
+  savedProvider = engine;
+  engineKnown = true;
+  if (engine === 'openai' && openaiPriorityDraft && !openaiPriorityDraft.touched) {
+    prefOpenaiPriority.checked = openaiPriorityDraft.syncedPriority ?? true;
+    openaiPriorityDraft = null;
+    canStartOpenaiDraft = false;
+  }
+  if (!keepsDraft) {
+    pendingCloudProvider = null;
+    pendingDirectChoice = false;
+  }
+  renderPendingNote();
+  const matchingRadio = !keepsDraft && document.querySelector(`input[name="providerSelect"][value="${engine}"]`);
+  if (matchingRadio && (!matchingRadio.checked || panelProvider !== engine)) {
+    matchingRadio.checked = true;
+    updateProviderPanels(engine);
+    showSelectedEngine(engine);
+  } else {
+    renderOnDeviceSettings();
+    renderFigures();
+  }
+}
+
 // Reactive Storage Synchronization across windows/popups
 if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   chrome.storage.onChanged.addListener((changes, areaName) => {
   followStoredFields(changes, areaName);
+  if (areaName === 'local' && changes[ENGINE_HERE_KEY]) {
+    savedChoice = { ...savedChoice, [ENGINE_HERE_KEY]: changes[ENGINE_HERE_KEY].newValue };
+    followEngine();
+  }
   if (areaName === 'sync') {
-    if (changes.provider) {
-      const newProv = resolveProvider(changes.provider.newValue);
-      // This page's own save coming back leaves a draft that was opened meanwhile.
-      const keepsDraft = newProv === savedProvider && pendingCloudProvider && pendingCloudProvider !== newProv;
-      savedProvider = newProv;
-      engineKnown = true;
-      if (newProv === 'openai' && openaiPriorityDraft && !openaiPriorityDraft.touched) {
-        prefOpenaiPriority.checked = openaiPriorityDraft.syncedPriority ?? true;
-        openaiPriorityDraft = null;
-        canStartOpenaiDraft = false;
-      }
-      if (!keepsDraft) {
-        pendingCloudProvider = null;
-        pendingDirectChoice = false;
-      }
-      renderPendingNote();
-      const matchingRadio = !keepsDraft && document.querySelector(`input[name="providerSelect"][value="${newProv}"]`);
-      if (matchingRadio && (!matchingRadio.checked || panelProvider !== newProv)) {
-        matchingRadio.checked = true;
-        updateProviderPanels(newProv);
-        showSelectedEngine(newProv);
-      } else {
-        renderOnDeviceSettings();
-      }
-    }
+    if (changes[OLLAMA_BASE_URL_KEY] !== undefined) savedOllamaBaseUrl = changes[OLLAMA_BASE_URL_KEY].newValue || '';
+    if (changes.groupingStrategy) savedChoice = { ...savedChoice, groupingStrategy: changes.groupingStrategy.newValue };
+    if (changes.provider) savedChoice = { ...savedChoice, provider: changes.provider.newValue };
+    if (changes.provider || changes.groupingStrategy || changes[OLLAMA_BASE_URL_KEY]) followEngine({ saved: Boolean(changes.provider) });
     if (changes.autoGroupNewTabs !== undefined) {
       prefAutoGroup.checked = Boolean(changes.autoGroupNewTabs.newValue);
       renderFigures();
@@ -2686,11 +2672,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       const value = changes.modelUnloadAfter.newValue;
       prefModelUnloadAfter.value = MODEL_UNLOAD_VALUES.includes(value) ? value : '5m';
     }
-    if (changes[OLLAMA_BASE_URL_KEY] !== undefined) {
-      savedOllamaBaseUrl = changes[OLLAMA_BASE_URL_KEY].newValue || '';
-      renderOnDeviceSettings();
-      if (selectedProvider === 'ollama') syncProviderSelector('ollama');
-    }
+    if (changes[OLLAMA_BASE_URL_KEY] !== undefined) renderOnDeviceSettings();
     if (changes.groupingStrategy) {
       const strategy = changes.groupingStrategy.newValue === 'site' ? 'site' : 'task';
       const strategyInput = document.querySelector(`input[name="groupingStrategy"][value="${strategy}"]`);
@@ -2713,23 +2695,27 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     if (changes[LearningCache.STORAGE_KEY]) loadLearnedRules();
     if (changes.foldnex_last_run || changes[RUN_CLEARED_KEY]) loadRunDiagnostics();
     if (changes[PROVIDER_USAGE_KEY]) loadProviderUsage();
-    const credentialKeys = [...Object.keys(PROVIDER_CATALOG).map(apiKeyStorageKey), 'openaiOAuthToken'];
-    if (credentialKeys.some(key => changes[key])) refreshEngineStatuses();
+    if (changes[ENGINE_HERE_KEY] || CREDENTIAL_NAMES.some(key => changes[key])) refreshEngineStatuses();
   }
-  if (areaName === 'sync' && (changes.provider || changes.openaiModel || changes[OLLAMA_BASE_URL_KEY])) refreshEngineStatuses();
+  if (areaName === 'sync' && (changes.provider || changes.groupingStrategy || changes.openaiModel || changes[OLLAMA_BASE_URL_KEY])) refreshEngineStatuses();
   });
 }
 
-// Anthropic's status word follows Chrome's host access as it is granted or removed.
+// The status words follow Chrome's host access as it is granted or removed, and a
+// new grant loads the model list that was refused before it.
 for (const event of ['onAdded', 'onRemoved']) {
   const target = typeof chrome !== 'undefined' ? chrome.permissions?.[event] : null;
-  if (typeof target?.addListener === 'function') target.addListener(() => { refreshEngineStatuses(); });
+  if (typeof target?.addListener === 'function') target.addListener(() => {
+    refreshEngineStatuses();
+    if (event === 'onAdded') refreshModelCatalog(panelProvider);
+  });
 }
 
 /**
- * Settings opened at #engine (from the popup's first-run card): show the
- * engine section. After a Cloud choice without a key, preselect OpenAI
- * without switching to it until a key is saved.
+ * Settings opened from a link in the popup. #engine shows the engine in use, or
+ * a draft that is open on this page. #openai (OpenAI chosen for the first time,
+ * or Cloud setup without a key) preselects OpenAI without switching to it until
+ * a key is saved.
  */
 async function openEngineSection() {
   if (location.hash === '#rules') {
@@ -2747,11 +2733,9 @@ async function openEngineSection() {
   activateSettingsTab(document.getElementById('nav-providers'), { resetScroll: false });
   // Without the saved engine there is none to show or to compare a draft with.
   if (settingsState !== 'read') return;
-  const { provider, setupChoice } = await chrome.storage.sync.get(['provider', 'setupChoice']);
-  const current = resolveProvider(provider);
+  const current = savedProvider;
   // A draft already on the page stays the one shown, unless the link asks for OpenAI.
-  const draft = openaiRequested && current !== 'openai' ? 'openai'
-    : pendingCloudProvider || (setupChoice === 'cloud' && !isCloudProvider(current) ? 'openai' : null);
+  const draft = openaiRequested && current !== 'openai' ? 'openai' : pendingCloudProvider;
   if (draft) {
     pendingCloudProvider = draft;
     if (draft === 'openai' && canStartOpenaiDraft) openaiDraftRequested = true;

@@ -34,7 +34,7 @@ Install from the Chrome Web Store, or load the source:
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Choose **Load unpacked** and select the directory that contains `manifest.json`.
 
-Open the popup and choose **Clean up and group**, or press `Alt+G` (Windows, Linux) or `Command+Shift+G` (macOS). `Alt+U` or `Command+Shift+U` ungroups the window. To run the tests, use `npm test`.
+Open the popup and choose **Clean up and group**, or press `Alt+G` (Windows, Linux) or `Control+Shift+G` (macOS). `Alt+U` or `Command+Shift+U` ungroups the window. To run the tests, use `npm test`.
 
 ## Features
 

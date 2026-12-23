@@ -12,7 +12,7 @@
  *
  * Badge letters (at most four characters): G groups placed, L groups placed on
  * this device because the chosen engine failed, U tabs ungrouped, D duplicate
- * tabs closed, = nothing changed, ! partial (with a count), ERR failed,
+ * tabs closed, = nothing changed, ! partial (with the count of what was done), ERR failed,
  * ... working, BUSY refused because another window is being worked on, WAIT a
  * late grouping still being prepared, PLAN a late grouping waiting to be applied.
  */
@@ -85,9 +85,12 @@ export function describeOutcome(kind, result, { error = false, duplicatesClosed 
   if (result.success === false) return failed();
   const n = whole(result.groupsCreated);
   const engineNote = result.fallbackUsed ? `; ${FALLBACK_REASONS[result.fallbackCode] || 'the engine failed'}` : '';
-  if (result.outcome === 'failed') return failed(engineNote);
+  if (result.outcome === 'failed') return failed(whole(result.upkeepFailed) > 0 ? '; some new tabs could not be added' : engineNote);
   if (result.outcome === 'partial') {
-    return { text: badgeCount(n, '!'), colour: COLOURS.partial, expires: EXPIRY_MS.partial, title: `${label}: partial, placed ${plural(n, 'group')}${engineNote}${closedNote}; run cleanup again` };
+    // Refused new tabs leave the other groups as they were, so often no group was placed.
+    const refused = whole(result.upkeepFailed) > 0;
+    const done = [n > 0 || !refused ? `placed ${plural(n, 'group')}` : '', refused ? 'some new tabs could not be added' : ''].filter(Boolean).join('; ');
+    return { text: n > 0 ? badgeCount(n, '!') : '!', colour: COLOURS.partial, expires: EXPIRY_MS.partial, title: `${label}: partial, ${done}${engineNote}${closedNote}; run cleanup again` };
   }
   if (result.planPending) {
     return { text: 'WAIT', colour: COLOURS.waiting, persistent: 'pending', title: `${label}: a late grouping is being prepared for this window${closedNote}` };

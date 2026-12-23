@@ -4,11 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
-  assessGroupingQuality,
   buildPlanUser,
   formatLabelRows,
-  getAdaptiveGroupRange,
-  MAX_GROUPS,
   PROMPT_TITLE_LIMIT,
   planJsonSchema,
   planWindowWithCloud,
@@ -21,6 +18,7 @@ import {
   isOpenAIReasoningModel,
   isOpenAIResponsesOnlyModel
 } from '../src/ai-engine.js';
+import { assessGroupingQuality, getAdaptiveGroupRange, MAX_GROUPS } from '../src/group-policy.js';
 import {
   ExactResultCache,
   LearningCache,

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { assessGroupingQuality, groupCeiling, labelCacheScope, MAX_GROUPS } from '../src/ai-engine.js';
+import { labelCacheScope } from '../src/ai-engine.js';
+import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from '../src/group-policy.js';
 import { ExactResultCache, WindowPlanStore } from '../src/cache-engine.js';
 
 function installStorage() {

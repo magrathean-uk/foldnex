@@ -1,30 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { assessGroupingQuality, groupCeiling } from '../src/ai-engine.js';
+import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from '../src/group-policy.js';
+import { planLocally } from '../src/local-engine.js';
 import {
   categoryFromSite,
   categoryFromTitle,
-  enforceGroupCeiling,
   enforcePlan,
   ensureUniqueNames,
-  groupTokenHashes,
+  keepLargest,
   mergedName,
-  shortOf,
   titleTokens,
   transferNames,
   validateGroupName
 } from '../src/planner.js';
-
-// ---------------------------------------------------------------------------
-// Fixture helpers
-// ---------------------------------------------------------------------------
-
-function assertCoverage(groups, ids) {
-  const placed = groups.flatMap(group => group.tabIds);
-  assert.equal(placed.length, ids.length, 'every tab is placed once');
-  assert.deepEqual([...placed].sort((a, b) => a - b), [...ids].sort((a, b) => a - b));
-}
 
 // ---------------------------------------------------------------------------
 // Ceiling
@@ -57,9 +46,6 @@ test('planner, naming: merged names, regional fallback, uniqueness and validatio
   assert.equal(mergedName({ name: 'AI Tools', tabIds: [1, 2] }, { name: 'Coding', tabIds: [3, 4, 5, 6, 7] }), 'Code & AI');
   assert.equal(mergedName({ name: 'Code & AI', size: 10 }, { name: 'Cloud & Servers', size: 1 }), 'Code & AI & Cloud');
   assert.equal(mergedName({ name: 'Travel', size: 3 }, { name: 'Travel', size: 3 }), 'Travel');
-  assert.equal(shortOf('Watch & Listen'), 'Media');
-  assert.equal(shortOf('Japan & Food'), 'Japan');
-  assert.equal(shortOf('Japan Trip'), 'Japan Trip');
 
   const tabsById = new Map([
     [1, { id: 1, url: 'https://www.booking.com/a' }],
@@ -75,12 +61,13 @@ test('planner, naming: merged names, regional fallback, uniqueness and validatio
     { name: 'Travel', key: 'cat:travel', tabIds: [3, 4, 5] },
     { name: 'travel', key: 'task:1', tabIds: [1, 2] },
     { name: 'socials', key: 'task:2', tabIds: [10] }
-  ], [], { tabsById });
+  ], { tabsById });
   assert.deepEqual(unique.map(group => [group.name, group.tabIds]), [
-    ['Socials', [9, 10]],
+    ['Socials', [9]],
     ['Travel', [3, 4, 5]],
-    ['travel · Booking', [1, 2]]
-  ]);
+    ['travel · Booking', [1, 2]],
+    ['socials · Example', [10]]
+  ], 'no tab joins a locked group because of a name');
   const numbered = ensureUniqueNames([
     { name: 'Travel', key: 'a', tabIds: [1, 2, 3] },
     { name: 'Travel', key: 'b', tabIds: [4] }
@@ -208,10 +195,9 @@ test('planner, transferNames: a user name outranks the generic-name rules', () =
     tabIds: [1, 2, 3, 4, 5, 6], nameSource: 'deterministic'
   };
   const other = { name: 'Travel', key: 'cat:travel', keys: ['cat:travel'], kind: 'category', tabIds: [7, 8] };
-  const tabsById = new Map([1, 2, 3, 4, 5, 6].map(id => [id, { id, url: `https://docs${id}.example.fr/`, title: 'Plan' }]));
   const fingerprintById = new Map([1, 2, 3, 4, 5, 6].map(id => [id, `f${id}`]));
   const user = n => ({ names: [{ k: [], w: [], f: ['f1', 'f2', 'f3', 'f4', 'f5'], n, c: 'red', s: 'user', t: 10 }] });
-  const nameFor = n => transferNames([group, other], user(n), { tabsById, fingerprintById })[0];
+  const nameFor = n => transferNames([group, other], user(n), { fingerprintById })[0];
 
   for (const [raw, expected] of [
     ['Work', 'Work'],
@@ -231,13 +217,9 @@ test('planner, transferNames: a user name outranks the generic-name rules', () =
     assert.equal(kept.name, 'Docs & Planning', `${raw} is not applied`);
     assert.equal(kept.nameSource, 'deterministic');
   }
-
-  // Model names still go through validateGroupName.
-  const model = { names: [{ k: ['cat:office'], w: [], n: 'Work', s: 'cloud', t: 10 }] };
-  assert.equal(transferNames([group], model, { tabsById, tokensById: new Map() })[0].name, 'Docs & Planning');
 });
 
-test('planner, transferNames: user renames stick, drifted model names do not', () => {
+test('planner, transferNames: user renames stick, and no other record names a group', () => {
   const group = {
     name: 'Travel', key: 'cat:travel', keys: ['cat:travel'], kind: 'category', color: 'blue',
     tabIds: [1, 2, 3, 4, 5, 6], nameSource: 'deterministic'
@@ -252,111 +234,69 @@ test('planner, transferNames: user renames stick, drifted model names do not', (
   assert.equal(renamed.color, 'red');
   assert.equal(group.name, 'Travel', 'input is not mutated');
 
-  const japanTabs = new Map([
-    [11, { id: 11, url: 'https://a.example/', title: 'Kyoto temples in autumn' }],
-    [12, { id: 12, url: 'https://b.example/', title: 'Kyoto ryokan booking' }],
-    [13, { id: 13, url: 'https://c.example/', title: 'Japanese rail pass Kyoto' }]
-  ]);
-  const japanTokens = new Map([...japanTabs].map(([id, tab]) => [id, titleTokens(tab)]));
-  const modelRecord = {
-    k: ['cat:travel'], w: groupTokenHashes({ tabIds: [11, 12, 13] }, japanTokens), n: 'Japan Trip', s: 'cloud', t: 20
-  };
-  assert.ok(modelRecord.w.length > 0 && modelRecord.w.every(hash => /^[0-9a-f]{8}$/.test(hash)));
-
-  const parisTabs = new Map([
-    [21, { id: 21, url: 'https://d.example/', title: 'Paris museum pass' }],
-    [22, { id: 22, url: 'https://e.example/', title: 'Louvre opening hours Paris' }],
-    [23, { id: 23, url: 'https://f.example/', title: 'Montmartre walking tour' }]
-  ]);
-  const parisGroup = { ...group, tabIds: [21, 22, 23] };
-  const [paris] = transferNames([parisGroup], { names: [modelRecord] }, { tabsById: parisTabs });
-  assert.equal(paris.name, 'Travel');
-  assert.equal(paris.nameSource, 'deterministic');
-
-  const japanGroup = { ...group, tabIds: [11, 12, 13] };
-  const [japan] = transferNames([japanGroup], { names: [modelRecord] }, { tabsById: japanTabs, tokensById: japanTokens });
-  assert.equal(japan.name, 'Japan Trip');
-  assert.equal(japan.nameSource, 'memory-model');
+  const model = { names: [{ ...userMemory.names[0], s: 'cloud' }] };
+  assert.equal(transferNames([group], model, { fingerprintById })[0].name, 'Travel', 'a name a model chose in an earlier version');
 
   const [lockedGroup] = transferNames([{ ...group, kind: 'social', locked: true, name: 'Socials' }], userMemory, { fingerprintById });
   assert.equal(lockedGroup.name, 'Socials', 'locked names never change');
 });
 
 // ---------------------------------------------------------------------------
-// The safety net
+// The finished plan
 // ---------------------------------------------------------------------------
 
-test('planner, final safety: a dominant category cannot bridge unrelated members or overwrite a user name', () => {
-  const groups = [
-    { name: 'Design & Business', key: 'cat:design', keys: ['cat:design', 'cat:biz'], dominant: 'design', tabIds: [1, 2] },
-    { name: 'Coding', key: 'cat:dev', keys: ['cat:dev'], dominant: 'dev', tabIds: [3, 4] },
-    { name: 'My workspace', key: 'user', dominant: 'dev', tabIds: [5], nameSource: 'memory-user' }
-  ];
-  const result = enforceGroupCeiling(groups, { ceiling: 1 });
-  assert.equal(result.length, 3);
-  assert.deepEqual(result.find(group => group.nameSource === 'memory-user').tabIds, [5]);
-  assert.equal(result.find(group => group.nameSource === 'memory-user').name, 'My workspace');
-  const overflow = enforceGroupCeiling(Array.from({ length: 12 }, (_, i) => ({
-    name: `Site ${i}`, key: `site:${i}`, tabIds: [i + 1]
-  })), { ceiling: 4 });
-  assert.equal(overflow.length, 10);
-  assert.equal(overflow.find(group => group.kind === 'review').tabIds.length, 3);
-  assertCoverage(overflow, Array.from({ length: 12 }, (_, i) => i + 1));
+test('planner, keepLargest: Review Later takes a place when a tab is left over, and equal groups go by the tie rule, then by order', () => {
+  const groups = [['a', 2], ['b', 3], ['c', 2], ['d', 2]].map(([name, size]) => ({ name, tabIds: Array.from({ length: size }, (_, index) => `${name}${index}`) }));
+  const kept = (...args) => keepLargest(groups, ...args).map(group => group.name).join('');
+  assert.equal(kept(4, 9), 'abcd', 'every tab has a group and every group fits');
+  assert.equal(kept(4, 10), 'abc', 'a loose tab needs Review Later');
+  assert.equal(kept(3, 9), 'ab', 'so do the tabs of a group that does not fit');
+  assert.equal(kept(3, 9, (x, y) => (x.name < y.name ? 1 : -1)), 'bd');
+  assert.equal(kept(1, 9), '');
 });
 
-test('planner, names: model and remembered fixed-category names cannot hide mixed subjects', () => {
+test('planner: a model plan and a local plan end in the same groups around a rule, a saved name and loose tabs', () => {
+  const titles = ['Lisbon apartment viewing', 'Lisbon apartment rental', 'Revenue forecast sheet', 'Revenue forecast figures', 'Telescope eyepiece'];
+  const tabs = titles.map((title, index) => ({ id: index + 1, title, url: `https://site-${index + 1}.example/` }));
+  const options = {
+    locked: [{ name: 'Client', color: 'red', kind: 'rule', tabIds: [9] }],
+    memory: { names: [{ f: ['f1', 'f2'], n: 'Moving', c: 'pink', s: 'user', t: 1 }] },
+    fingerprintById: new Map(tabs.map(tab => [tab.id, `f${tab.id}`]))
+  };
+  const shape = plan => plan.groups.map(group => [group.name, group.color, group.kind, Boolean(group.locked), group.tabIds]);
+  const local = shape(planLocally(tabs, options));
+  assert.deepEqual(local, [
+    ['Client', 'red', 'rule', true, [9]],
+    ['Moving', 'pink', 'folder', false, [1, 2]],
+    ['Revenue Forecast', 'green', 'folder', false, [3, 4]],
+    ['Review Later', 'grey', 'review', false, [5]]
+  ]);
+  const answer = { folders: [{ name: 'Lisbon', ids: [0, 1] }, { name: 'Revenue Forecast', ids: [2, 3] }] };
+  assert.deepEqual(shape(enforcePlan(answer, tabs, options)), local);
+});
+
+test('planner: a model plan and a local plan keep the same groups at the limit', () => {
+  const subjects = ['Rowan', 'Maple', 'Larch', 'Juniper', 'Hazel', 'Gorse', 'Elder', 'Damson', 'Cedar', 'Birch', 'Alder', 'Willow'];
+  // Three subjects of two tabs among nine of three, so size alone decides.
+  const tabs = subjects.flatMap((subject, index) => ['mark', 'field', 'brook'].slice(0, index % 4 === 1 ? 2 : 3)
+    .map(second => ({ title: `${subject} ${subject}${second}`, subject })))
+    .map((tab, index) => ({ ...tab, id: index + 1, url: `https://site-${index + 1}.example/` }));
+  const idsOf = plan => plan.groups.filter(group => group.kind === 'folder').map(group => group.tabIds);
+  const large = subjects.filter((_, index) => index % 4 !== 1).map(subject => tabs.filter(tab => tab.subject === subject).map(tab => tab.id));
+  const answer = { folders: subjects.map(subject => ({ name: subject, ids: tabs.flatMap((tab, index) => (tab.subject === subject ? [index] : [])) })) };
+  for (const plan of [planLocally(tabs), enforcePlan(answer, tabs)]) {
+    assert.deepEqual(idsOf(plan), large);
+    assert.equal(plan.groups.length, MAX_GROUPS);
+    assert.equal(plan.dropped, 3);
+  }
+});
+
+test('planner, names: a model\'s fixed-category name cannot hide mixed subjects', () => {
   const mixed = { name: 'Code & AI', kind: 'folder', keys: ['cat:dev', 'cat:ai'], dominant: 'dev', tabIds: [1, 2] };
   assert.equal(validateGroupName('Coding', mixed), null);
   assert.equal(validateGroupName('AI Tools', mixed), null);
   assert.equal(validateGroupName('Project Atlas', mixed), 'Project Atlas');
   assert.equal(validateGroupName('Coding', { ...mixed, kind: 'task' }), 'Coding', 'shared-task evidence permits its task name');
-  const [remembered] = transferNames([mixed], { names: [{ n: 'Coding', k: mixed.keys, w: [], s: 'cloud' }] });
-  assert.equal(remembered.name, 'Code & AI');
-});
-
-test('planner, enforceGroupCeiling: 25 groups over 120 tabs become at most 10', () => {
-  let nextId = 1;
-  const make = (name, count, extra = {}) => ({ name, color: 'blue', tabIds: Array.from({ length: count }, () => nextId++), ...extra });
-  const categories = [
-    ['dev', 'Coding', 10], ['ai', 'AI Tools', 1], ['design', 'Design', 4], ['office', 'Docs & Planning', 5],
-    ['biz', 'Business', 4], ['jobs', 'Jobs', 3], ['learn', 'Learning', 6], ['news', 'News', 7],
-    ['video', 'Watch & Listen', 6], ['shop', 'Shopping', 6], ['travel', 'Travel', 8], ['food', 'Food & Recipes', 7],
-    ['home', 'Home', 4], ['health', 'Health', 3], ['cars', 'Cars', 3], ['admin', 'Accounts & Admin', 5]
-  ];
-  const groups = [
-    make('Socials', 5, { kind: 'social', locked: true }),
-    make('Home Lab', 3),
-    ...categories.map(([key, name, count]) => make(name, count, { dominant: key, key: `cat:${key}` })),
-    ...[['Japan Trip', 5], ['Project Atlas', 5], ['Garden Plans', 4], ['Wedding', 4], ['Tax Year', 4], ['Moving House', 4], ['Book Club', 4]]
-      .map(([name, count]) => make(name, count))
-  ];
-  assert.equal(groups.length, 25);
-  const allIds = groups.flatMap(group => group.tabIds);
-  assert.equal(allIds.length, 120);
-
-  const run = () => enforceGroupCeiling(groups, { ceiling: 10, protectedNames: ['Home Lab'] });
-  const result = run();
-  assert.deepEqual(run(), result, 'identical across runs');
-  assert.ok(result.length <= 10);
-  assertCoverage(result, allIds);
-  assert.deepEqual(result.find(group => group.name === 'Socials').tabIds, groups[0].tabIds);
-  assert.deepEqual(result.find(group => group.name === 'Home Lab').tabIds, groups[1].tabIds);
-  const aiTab = groups.find(group => group.name === 'AI Tools').tabIds[0];
-  const devTab = groups.find(group => group.name === 'Coding').tabIds[0];
-  assert.ok(result.find(group => group.tabIds.includes(aiTab)).tabIds.includes(devTab), 'the smallest group joins its affinity partner');
-  assert.ok(result.every(group => group.name && group.name.length <= 30 && group.name !== 'Other'));
-
-  // No-op when the plan already fits.
-  const fitting = groups.slice(0, 5);
-  assert.deepEqual(enforceGroupCeiling(fitting, { ceiling: 10 }), fitting);
-
-  // dominantOf supplies categories for groups that carry none.
-  const custom = enforceGroupCeiling([
-    { name: 'A', tabIds: [1, 2, 3] },
-    { name: 'B', tabIds: [4] },
-    { name: 'C', tabIds: [5, 6] }
-  ], { ceiling: 2, dominantOf: group => ({ A: 'dev', B: 'ai', C: 'food' })[group.name] });
-  assert.deepEqual(custom.map(group => [group.name, group.tabIds]), [['Code & AI', [1, 2, 3, 4]], ['C', [5, 6]]]);
 });
 
 // ---------------------------------------------------------------------------

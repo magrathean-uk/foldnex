@@ -301,3 +301,26 @@ test('a failed run keeps the number of closed duplicates and a fixed code, never
   assert.equal(classifyFailure(Object.assign(new Error('Anything'), { code: 'busy' })), 'busy');
   assert.equal(classifyFailure(undefined), 'unexpected');
 });
+
+test('clearing the last run drops how ordinary windows ended, from memory and storage, and leaves work in progress', async () => {
+  const session = sessionArea();
+  const { tracker } = makeTracker(session, { privateWindows: new Set([72]) });
+  const end = async (windowId, result, options) => {
+    const op = tracker.begin('cleanup', windowId);
+    await settle();
+    op.finish(result, options);
+  };
+  await end(71, { success: true, groupsCreated: 2 }, { lateReply: true });
+  tracker.lateSettled(71, { code: 'timeout' });
+  await end(72, { success: true, groupsCreated: 1 });
+  const running = tracker.begin('cleanup', 73);
+  running.phase({ phase: 'planning', incognito: false });
+  await tracker.clearFinished();
+  const cleared = await tracker.snapshot(71, { incognito: false });
+  assert.deepEqual([cleared.recent, cleared.lateFailure], [null, null]);
+  assert.equal((await tracker.snapshot(72, { incognito: true })).recent.outcome, 'complete', 'a private window is in memory only');
+  assert.deepEqual([session.store[OPERATION_STATE_KEY].recent, session.store[OPERATION_STATE_KEY].lateFailures], [[], []]);
+  assert.equal(session.store[OPERATION_STATE_KEY].active.windowId, 73);
+  running.finish({ success: true, groupsCreated: 3 });
+  assert.equal((await tracker.snapshot(73, { incognito: false })).recent.summary.groupsCreated, 3);
+});

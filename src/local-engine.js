@@ -17,17 +17,17 @@
  * Pure module: no chrome.* calls, no storage, no clock and no network.
  */
 
-import { MAX_GROUPS, isGenericGroupName } from './ai-engine.js';
-import { CATEGORY_BY_KEY, CATEGORY_KEYS, FUNCTION_WORDS, GROUP_COLOUR_ORDER, REVIEW_GROUP_NAME } from './label-vocabulary.js';
+import { MAX_GROUPS, isGenericGroupName } from './group-policy.js';
+import { CATEGORY_BY_KEY, CATEGORY_KEYS, FUNCTION_WORDS, GROUP_COLOUR_ORDER, GROUP_NAME_LIMIT, REVIEW_GROUP_NAME } from './label-vocabulary.js';
 import {
+  assemblePlan,
   categoryFromSite,
   categoryFromTitle,
-  ensureUniqueNames,
   isLockedGroup,
+  keepLargest,
   mergedName,
   surfaceName,
   titleTokenDetails,
-  transferNames,
   validateGroupName
 } from './planner.js';
 import { describeSite, siteKeyForUrl } from './site-clusterer.js';
@@ -50,8 +50,6 @@ export const LOCAL_SETTINGS = Object.freeze({
 });
 
 const LOCAL_FALLBACK_NAME = 'Folder';
-const REVIEW_KEY = 'review';
-const NAME_LIMIT = 30;
 // How much of a title is read to tell its script, as in the embedder.
 const SCRIPT_CHARS = 200;
 const CJK_NAME = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -340,16 +338,11 @@ function clusterWindow(tabs, vectors, limit) {
 
   const kept = clusters.filter(cluster => cluster.members.length >= 2)
     // Rounded, because another strip order adds the same numbers in another order.
-    .map((cluster, order) => ({ members: cluster.members, cohesion: Math.round(cluster.cohesion * 1e6), order }));
+    .map(({ members, cohesion }) => ({ tabIds: members.map(index => list[index].id), members, cohesion: Math.round(cohesion * 1e6) }));
   const cap = Math.max(1, Math.floor(Number(limit) || MAX_GROUPS));
-  const anyUnassigned = kept.reduce((sum, item) => sum + item.members.length, 0) < n;
-  const room = anyUnassigned || kept.length > cap ? cap - 1 : cap;
-  if (kept.length > room) for (const item of kept) item.subject = subjectKey(item.members.map(index => list[index]));
-  const survivors = new Set([...kept]
-    .sort((x, y) => y.members.length - x.members.length || y.cohesion - x.cohesion
-      || (x.subject < y.subject ? -1 : x.subject > y.subject ? 1 : 0) || x.order - y.order)
-    .slice(0, Math.max(0, room)));
-  const groups = kept.filter(item => survivors.has(item)).map(item => ({ tabIds: item.members.map(index => list[index].id) }));
+  const subjectOf = item => (item.subject ??= subjectKey(item.members.map(index => list[index])));
+  const groups = keepLargest(kept, cap, n, (x, y) => y.cohesion - x.cohesion
+    || (subjectOf(x) < subjectOf(y) ? -1 : subjectOf(x) > subjectOf(y) ? 1 : 0)).map(({ tabIds }) => ({ tabIds }));
   const assigned = new Set(groups.flatMap(group => group.tabIds));
   return {
     groups,
@@ -443,7 +436,7 @@ export function attachTabs(groups, newTabs, tabsById, { vectors = null, theta } 
 
 function clamp(name) {
   const chars = [...String(name || '').trim()];
-  return chars.length <= NAME_LIMIT ? chars.join('') : chars.slice(0, NAME_LIMIT).join('').trim();
+  return chars.length <= GROUP_NAME_LIMIT ? chars.join('') : chars.slice(0, GROUP_NAME_LIMIT).join('').trim();
 }
 
 /** The most frequent key of a count map, ties by `order`: {key, count}. */
@@ -587,7 +580,7 @@ function nameGroup(group, memberTabs, memberDetails, idf, tabsById, taken, index
  * Plan a window locally, in the shape of enforcePlan: locked groups first,
  * the clusters as named and coloured groups, then one Review Later group for
  * the unassigned tabs. MAX_GROUPS counts locked groups and Review Later.
- * User renames in `memory` win, as in enforcePlan. `vectors` is the seam for
+ * User renames in `memory` win (assemblePlan). `vectors` is the seam for
  * embedding vectors (Map of tab id to unit Float32Array), null for title
  * words only. Returns {groups, unassigned, dropped, folders, channel}.
  */
@@ -629,15 +622,8 @@ export function planLocally(pool, {
     taken.push(identity.name);
   }
 
-  const userMemory = memory ? { names: (memory.names || []).filter(record => record?.s === 'user') } : null;
-  const named = transferNames(planned, userMemory, { tabsById: byId, fingerprintById });
-  const review = clustered.unassigned.length ? [{
-    name: REVIEW_GROUP_NAME, color: 'grey', tabIds: [...clustered.unassigned], key: REVIEW_KEY, keys: [REVIEW_KEY],
-    dominant: null, kind: 'review', nameSource: 'deterministic'
-  }] : [];
-  const lockedOut = lockedGroups.map(group => ({ ...group, tabIds: [...group.tabIds], locked: true }));
   return {
-    groups: ensureUniqueNames([...lockedOut, ...named, ...review], [], { tabsById: byId, joinLocked: false }),
+    groups: assemblePlan({ locked: lockedGroups, named: planned, unassigned: clustered.unassigned, memory, tabsById: byId, fingerprintById }),
     unassigned: [...clustered.unassigned],
     dropped: clustered.dropped,
     folders: clustered.groups.length,

@@ -16,36 +16,26 @@ import {
   readResetEpoch,
   tabSetSignature
 } from './cache-engine.js';
+import { assessGroupingQuality, CHROME_GROUP_COLORS, groupCeiling, MAX_GROUPS } from './group-policy.js';
 import {
-  assessGroupingQuality,
-  CHROME_GROUP_COLORS,
-  getEffectiveReasoningEffort,
-  groupCeiling,
-  isCloudProvider,
-  isLoopbackUrl,
+  classifyProviderFailure,
+  engineSettings,
   labelCacheScope,
-  MAX_GROUPS,
   planReasoningEffort,
   planWindowWithCloud,
   PROVIDER_CATALOG,
   providerSettingKey,
-  resolveProvider
+  resolveProvider,
+  sendsPlanRequest,
+  sendsTabData
 } from './ai-engine.js';
-import {
-  categoryFromSite,
-  enforceGroupCeiling,
-  enforcePlan,
-  ensureUniqueNames,
-  planSignature,
-  REVIEW_GROUP_NAME,
-  transferNames
-} from './planner.js';
+import { enforcePlan, ensureUniqueNames, REVIEW_GROUP_NAME, transferNames } from './planner.js';
 import { attachTabs, planLocally } from './local-engine.js';
 import { embedWindow, loadTable, urlWords } from './embedder.js';
 import { clusterTabsBySite, isSocialSite } from './site-clusterer.js';
 import { markProgrammaticGroupUpdate } from './group-state.js';
 import { createTrace, noopTrace } from './debug-trace.js';
-import { loadSettings } from './settings.js';
+import { loadSettings, settingsHere } from './settings.js';
 import { QUALITY_CODES, normaliseQuality } from './run-quality.js';
 
 const RUN_KEY = 'foldnex_last_run';
@@ -76,8 +66,6 @@ const TABLE_LEAD_MS = 1000;
 // this many times per operation: about two seconds in total.
 const STRIP_RETRY_MS = 80;
 const STRIP_RETRY_LIMIT = 25;
-// Owner decision pending: By site category keeps its 15-30 group contract.
-export const APPLY_CEILING_TO_SITE_MODE = false;
 
 // The strip as the last finished cleanup of each window left it, in session
 // storage, newest first: this many windows are remembered.
@@ -199,13 +187,7 @@ export function findDuplicateTabs(tabs) {
 }
 
 function modelForSettings(settings) {
-  const provider = resolveProvider(settings.provider);
-  const config = PROVIDER_CATALOG[provider];
-  if (provider === 'gemini_api') return settings.geminiModel || config.defaultModel || 'gemini';
-  if (config.mode === 'compatible' || config.mode === 'anthropic') {
-    return settings[providerSettingKey(provider, 'model')] || config.defaultModel || 'default';
-  }
-  return provider;
+  return engineSettings(settings).model || resolveProvider(settings.provider);
 }
 
 function mergeExplicitGroups(groups, explicitGroups) {
@@ -396,43 +378,6 @@ export function scrubRunRecordNames() {
   });
 }
 
-// HTTP statuses that mean the provider refused this request as sent (not an outage).
-const REJECTED_STATUSES = new Set([400, 404, 405, 409, 413, 415, 422]);
-
-/**
- * The fallback code and a short fixed detail for a failed plan request. The
- * detail is built only from the error's fixed code and numeric HTTP status:
- * never provider wording, tab titles or group names (run records keep it).
- */
-export function classifyProviderFailure(error) {
-  // The engine's optional host permission is not granted: nothing was sent.
-  if (error?.code === 'permission') return { code: 'permission', detail: 'Host access for this engine is not allowed in Chrome' };
-  // The provider declined this window, or its answer was cut off (Anthropic).
-  if (error?.code === 'refusal') return { code: 'refusal', detail: 'The provider declined this window' };
-  if (error?.code === 'max_tokens') return { code: 'max_tokens', detail: 'The answer was cut off at its output limit' };
-  const status = Number(error?.status);
-  const httpDetail = Number.isInteger(status) && status >= 100 && status <= 599 ? `Provider returned HTTP ${status}` : null;
-  const message = String(error?.message || '');
-  if (error?.name === 'AbortError') return { code: 'timeout', detail: 'Provider timed out' };
-  // A known HTTP status decides the class; the message is read only for Gemini's
-  // 400 "API key not valid" (never for a 403, which is not always a key problem).
-  if (httpDetail) {
-    if (status === 429) return { code: 'quota', detail: httpDetail };
-    if (status === 401 || (status === 400 && /API key/i.test(message))) return { code: 'auth', detail: httpDetail };
-    return { code: REJECTED_STATUSES.has(status) ? 'rejected' : 'provider_error', detail: httpDetail };
-  }
-  if (/429|quota/i.test(message)) return { code: 'quota', detail: 'Provider quota or rate limit reached' };
-  if (/401|API key/i.test(message)) return { code: 'auth', detail: 'Provider authentication failed' };
-  if (/timed out|abort/i.test(message)) return { code: 'timeout', detail: 'Provider timed out' };
-  // Nothing came back: the request failed in the browser before any HTTP status
-  // (offline, DNS, TLS, a blocked or refused connection). Anthropic marks it.
-  if (error?.code === 'network' || (error?.name === 'TypeError' && /fetch|network/i.test(message))) {
-    return { code: 'network', detail: 'Provider request could not be sent' };
-  }
-  if (error?.code === 'unreadable' || error?.code === 'unusable') return { code: 'provider_error', detail: 'Provider answer could not be used' };
-  return { code: 'provider_error', detail: 'Provider request failed' };
-}
-
 function inTabGroup(tab) {
   return Number.isInteger(tab?.groupId) && tab.groupId !== (chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1);
 }
@@ -546,16 +491,12 @@ export function getGroupableTabs(tabs) {
     );
 }
 
-/** Saved settings with the engine resolved: a value that names no engine runs as Offline smart mode. */
+/**
+ * Saved settings with the engine resolved: a value that names no engine, and an
+ * engine chosen on another computer only, run as Offline smart mode.
+ */
 export async function loadGroupingSettings() {
-  const settings = await loadSettings();
-  return { ...settings, provider: resolveProvider(settings.provider) };
-}
-
-export function usesCloudEngine(settings = {}) {
-  const provider = resolveProvider(settings.provider);
-  if (provider === 'ollama') return !isLoopbackUrl(settings.ollamaBaseUrl || PROVIDER_CATALOG.ollama.baseUrl);
-  return !isLocalEngine(provider);
+  return settingsHere(await loadSettings());
 }
 
 /** Engine, strategy, and the cache scope that results for them are stored under. */
@@ -563,24 +504,16 @@ export function getRunScope(settings) {
   const provider = resolveProvider(settings.provider);
   const requestedModel = modelForSettings(settings);
   const groupingStrategy = settings.groupingStrategy === 'site' ? 'site' : 'task';
-  const savedReasoningEffort = provider === 'gemini_api'
-    ? settings.geminiReasoningEffort
-    : settings[providerSettingKey(provider, 'reasoningEffort')];
-  const effectiveReasoningEffort = groupingStrategy === 'task'
-    ? getEffectiveReasoningEffort(provider, requestedModel, savedReasoningEffort)
-    : null;
   // A plan request ignores the saved effort (planReasoningEffort), so its
   // results are scoped by the effort it sends, not the saved one.
   const planEngine = usesPlanRequest(settings);
   const scopeSettings = planEngine
-    ? { ...settings, [provider === 'gemini_api' ? 'geminiReasoningEffort' : providerSettingKey(provider, 'reasoningEffort')]: planReasoningEffort(provider, requestedModel) ?? undefined }
+    ? { ...settings, [providerSettingKey(provider, 'reasoningEffort')]: planReasoningEffort(provider, requestedModel) ?? undefined }
     : settings;
   return {
     provider,
     requestedModel,
     groupingStrategy,
-    effectiveReasoningEffort,
-    labelScope: labelCacheScope(settings),
     // Offline smart mode results come from the local engine (local-v1), not
     // the rule cascade cached under 'refined' before it.
     cacheScope: `${PROMPT_VERSION}:${groupingStrategy}:${labelCacheScope(scopeSettings)}:${planEngine ? 'plan'
@@ -591,13 +524,7 @@ export function getRunScope(settings) {
 
 /** Engines whose click sends one plan request for the window: cloud engines and Ollama, By task. */
 export function usesPlanRequest(settings = {}) {
-  return settings?.groupingStrategy !== 'site' && isCloudProvider(resolveProvider(settings?.provider));
-}
-
-/** Engines that run on this device: offline smart mode and Ollama. */
-export function isLocalEngine(provider) {
-  const id = resolveProvider(provider);
-  return id === 'offline' || PROVIDER_CATALOG[id]?.local === true;
+  return settings?.groupingStrategy !== 'site' && sendsPlanRequest(resolveProvider(settings?.provider));
 }
 
 /**
@@ -732,7 +659,6 @@ async function groupOffline(groupableTabs, locked, settings, {
   windowId = null,
   incognito = false
 } = {}) {
-  const scope = labelCacheScope(settings);
   const clickBudget = budget || createClickBudget(CLICK_BUDGET_MS);
   const lockedIds = new Set((locked || []).flatMap(group => group.tabIds || []));
   const pool = groupableTabs.filter(tab => !lockedIds.has(tab.id));
@@ -747,11 +673,10 @@ async function groupOffline(groupableTabs, locked, settings, {
 
   // Fingerprints so user renames stick. Incognito reads and keeps nothing.
   const fingerprintById = incognito ? new Map() : await fingerprintsOf(pool);
-  const memory = incognito ? null : await PlanMemory.read({ scope });
+  const memory = incognito ? null : await PlanMemory.read();
   const loaded = tableLoad ? await tableWithin(tableLoad, clickBudget.remaining() - APPLY_RESERVE_MS) : null;
   if (loaded?.unavailable) qualityFlags.push('table_unavailable');
-  const vectors = localVectors(loaded?.table, pool);
-  const local = planLocally(pool, { locked, tabsById, vectors, memory, fingerprintById });
+  const local = placeLocally(pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
   if (noFreeSlot) qualityFlags.push('no_free_slot');
   trace.mark('planned', { groups: local.groups.length, local: true });
   return {
@@ -764,8 +689,7 @@ async function groupOffline(groupableTabs, locked, settings, {
     fallbackCode: null,
     fallbackUsed: false,
     fallbackReason: null,
-    localEngine: true,
-    localEmbedding: vectors ? 'table' : 'words',
+    localEmbedding: local.localEmbedding,
     qualityFlags,
     windowId
   };
@@ -774,14 +698,14 @@ async function groupOffline(groupableTabs, locked, settings, {
 /**
  * The local result with no provider request: the local engine over the pool
  * (src/local-engine.js), locked groups first and Review Later last, with
- * remembered user renames. Used when a plan is late, fails or is not worth
- * sending, and in incognito. With the embedding table, title words plus vectors.
+ * remembered user renames. Used by Offline smart mode, when a plan is late,
+ * fails or is not worth sending, and in incognito. With the embedding table,
+ * title words plus vectors; `localEmbedding` names what made the groups, as the
+ * engine sets vectors aside that lump the window together.
  */
-function placeLocally(pool, groupableTabs, locked, { fingerprintById, memory, table = null }) {
-  const tabsById = new Map(groupableTabs.map(tab => [tab.id, tab]));
-  const vectors = localVectors(table, pool);
-  const local = planLocally(pool, { locked, tabsById, vectors, memory, fingerprintById });
-  return { groups: local.groups, localEmbedding: vectors ? 'table' : 'words' };
+function placeLocally(pool, tabsById, locked, { fingerprintById, memory, table = null }) {
+  const { groups, channel } = planLocally(pool, { locked, tabsById, vectors: localVectors(table, pool), memory, fingerprintById });
+  return { groups, localEmbedding: channel === 'vectors' ? 'table' : 'words' };
 }
 
 /** Full title-and-address fingerprints of tabs, by tab id. */
@@ -871,11 +795,10 @@ function planUpkeep(base, groupableTabs, locked, { fingerprints, memory, applied
     if (review) review.tabIds.push(...unplaced);
     else loose = [...unplaced];
   }
-  const userMemory = memory ? { names: (memory.names || []).filter(record => record?.s === 'user') } : null;
-  const named = transferNames(groups, userMemory, { tabsById, fingerprintById: fingerprints });
+  const named = transferNames(groups, memory, { fingerprintById: fingerprints });
   const lockedOut = lockedGroups.map(group => ({ ...group, tabIds: [...group.tabIds], locked: true }));
   return {
-    groups: ensureUniqueNames([...lockedOut, ...named], [], { tabsById: new Map(groupableTabs.map(tab => [tab.id, tab])), joinLocked: false }),
+    groups: ensureUniqueNames([...lockedOut, ...named], { tabsById: new Map(groupableTabs.map(tab => [tab.id, tab])) }),
     attached: placed.size,
     review: unplaced.length - loose.length,
     unplaced: [...loose, ...dropped],
@@ -1420,7 +1343,6 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   incognito = false,
   provider = settings?.provider,
   epoch = null,
-  scope = null,
   cacheScope = '',
   binding = null,
   onPlanOffer = null,
@@ -1428,7 +1350,6 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   onPhase = null
 } = {}) {
   const origin = epoch ?? await readResetEpoch();
-  const labelScope = scope ?? labelCacheScope(settings);
   const clickBudget = budget || createClickBudget(PLAN_CLICK_BUDGET_MS);
   const lockedGroups = (locked || []).filter(group => (group.tabIds || []).length > 0);
   const lockedIds = new Set(lockedGroups.flatMap(group => group.tabIds));
@@ -1480,7 +1401,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   }
 
   const fingerprintById = incognito ? new Map() : await fingerprintsOf(pool);
-  const memory = incognito ? null : await PlanMemory.read({ scope: labelScope });
+  const memory = incognito ? null : await PlanMemory.read();
   const enforce = json => enforcePlan(json, pool, { locked: lockedGroups, tabsById, memory, fingerprintById });
 
   const outcome = raced ? await raced : { state: 'skipped' };
@@ -1500,7 +1421,6 @@ export async function groupByPlan(groupableTabs, locked, settings, {
     fallbackCode: null,
     fallbackUsed: false,
     fallbackReason: null,
-    localEngine: true,
     planApplied: false,
     planReviewOnly: false,
     latePlan: null,
@@ -1516,7 +1436,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
         loaded = await tableWithin(tableLoad, tableWait);
         if (loaded.unavailable) qualityFlags.push('table_unavailable');
       }
-      local = placeLocally(pool, groupableTabs, locked, { fingerprintById, memory, table: loaded?.table });
+      local = placeLocally(pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
     }
     return { ...shared, groups: local.groups, localEmbedding: local.localEmbedding };
   };
@@ -1565,7 +1485,6 @@ export async function groupByPlan(groupableTabs, locked, settings, {
       groups: enforced.groups,
       source: 'cloud-plan',
       meta: outcome.value.meta,
-      localEngine: false,
       localEmbedding: null,
       planApplied: true
     };
@@ -1739,7 +1658,7 @@ export async function applyPlanOffer(windowId, settings = null) {
   // The person can have named a group while the answer was out: the offer takes
   // that name as a repeated cleanup would.
   const pages = await ExactResultCache.makeContext(groupable, offer.scope);
-  groups = await overlayRememberedNames(groups, groupable, pages, getRunScope(effectiveSettings).labelScope);
+  groups = await overlayRememberedNames(groups, pages);
   groups = mergeGroupsByName(await applyRenames(groups, groupable));
   groups = joinSplitViews(groups, groupable);
 
@@ -1807,7 +1726,7 @@ export async function applyPlanOffer(windowId, settings = null) {
   await remember(async () => {
     const { locked: liveLocked } = await buildLockedGroups(live);
     await WindowPlanStore.put(offer.windowId, {
-      K: MAX_GROUPS, signature: planSignature(groups), groups,
+      groups,
       applied: { tabSet: await tabSetSignature(live, { titles: true }), scope: offer.scope, locked: ownersKey(ownerEntries(liveLocked)), groups },
       base: { scope: offer.scope, ...planBase(groups, await fingerprintsOf(live), liveLocked) },
       reviewGroupId,
@@ -1841,13 +1760,10 @@ export async function applyPlanOffer(windowId, settings = null) {
  * set (transferNames' 'set' rule), unless another group already holds the
  * name. No model call.
  */
-async function overlayRememberedNames(groups, tabs, context = null, scope = null) {
-  const memory = await PlanMemory.read({ scope });
-  const userMemory = { names: memory.names.filter(record => record?.s === 'user') };
-  if (userMemory.names.length === 0) return groups;
-  const tabsById = new Map(tabs.map(tab => [tab.id, tab]));
+async function overlayRememberedNames(groups, context) {
+  const memory = await PlanMemory.read();
   const fingerprintById = new Map((context?.entries || []).map(entry => [entry.tab.id, entry.fingerprint]));
-  return transferNames(groups, userMemory, { tabsById, fingerprintById, userMatch: 'set' });
+  return transferNames(groups, memory, { fingerprintById, userMatch: 'set' });
 }
 
 /**
@@ -1981,7 +1897,7 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
   let upkeep = null;
 
   if (!isIncognitoWindow) await LearningCache.ensureSchema();
-  const { provider, requestedModel, groupingStrategy, effectiveReasoningEffort, cacheScope, labelScope } = getRunScope(effectiveSettings);
+  const { provider, requestedModel, groupingStrategy, cacheScope } = getRunScope(effectiveSettings);
   const n = groupableTabs.length;
   const ceiling = groupCeiling(n);
   const planEngine = usesPlanRequest(effectiveSettings);
@@ -2005,24 +1921,13 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
     finalGroups = clusterTabsBySite(groupableTabs);
     resultSource = 'site-category';
 
-    let explicitGroups = [];
     if (!isIncognitoWindow) {
       finalGroups = await LearningCache.applyGroupPreferences(finalGroups, groupableTabs);
-      ({ matchedGroups: explicitGroups } = await LearningCache.classifyExplicit(groupableTabs));
-      finalGroups = mergeExplicitGroups(finalGroups, explicitGroups);
-    }
-    if (APPLY_CEILING_TO_SITE_MODE) {
-      const tabsById = new Map(groupableTabs.map(tab => [tab.id, tab]));
-      finalGroups = enforceGroupCeiling(finalGroups, {
-        ceiling,
-        protectedNames: explicitGroups.map(group => group.name),
-        dominantOf: group => categoryFromSite(tabsById.get(group.tabIds?.[0])?.url)
-      });
+      const { matchedGroups } = await LearningCache.classifyExplicit(groupableTabs);
+      finalGroups = mergeExplicitGroups(finalGroups, matchedGroups);
     }
     finalGroups = joinSplitViews(finalGroups, groupableTabs);
   } else {
-    const lockedNames = locked.map(group => group.name);
-
     const leaveStrip = async (source, message, extra = {}) => ({
       ...await recordClosuresOnly(),
       success: true,
@@ -2088,7 +1993,7 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
       const cached = await ExactResultCache.get(groupableTabs, exactScope);
       exactCacheContext = cached.context;
       if (cached.groups?.length) {
-        finalGroups = await overlayRememberedNames(cached.groups, groupableTabs, cached.context, labelScope);
+        finalGroups = await overlayRememberedNames(cached.groups, cached.context);
         resultSource = 'exact-cache';
       }
     }
@@ -2100,7 +2005,7 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
       const applied = storedApplied;
       if (applied && applied.tabSet === binding.tabSet && applied.scope === binding.scope && applied.locked === binding.owners) {
         const copies = applied.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
-        finalGroups = await overlayRememberedNames(copies, groupableTabs, exactCacheContext, labelScope);
+        finalGroups = await overlayRememberedNames(copies, exactCacheContext);
         resultSource = 'stored-plan';
       }
     }
@@ -2113,7 +2018,7 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
       // Upkeep: few new tabs since the last model plan for this engine scope
       // are attached locally, and no request is sent.
       if (storedBase && !fresh) {
-        const memory = await PlanMemory.read({ scope: labelScope });
+        const memory = await PlanMemory.read();
         const appliedIds = new Set((storedApplied?.groups || []).flatMap(group => group.tabIds || []));
         // Rules can change after a plan: only tabs whose owner changed since move.
         const previousOwners = readOwners(storedApplied?.locked);
@@ -2141,7 +2046,6 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
       }
     }
 
-    let localEngine = false;
     if (finalGroups.length === 0) {
       const options = {
         budget,
@@ -2152,10 +2056,9 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
         epoch
       };
       const outcome = planEngine
-        ? await groupByPlan(groupableTabs, locked, effectiveSettings, { ...options, scope: labelScope, cacheScope, binding, onPlanOffer, onPlanFailed, onPhase })
+        ? await groupByPlan(groupableTabs, locked, effectiveSettings, { ...options, cacheScope, binding, onPlanOffer, onPlanFailed, onPhase })
         : await groupOffline(groupableTabs, locked, effectiveSettings, options);
       planApplied = Boolean(outcome.planApplied);
-      localEngine = Boolean(outcome.localEngine);
       finalGroups = outcome.groups;
       resultSource = outcome.source;
       aiMeta = outcome.meta;
@@ -2173,19 +2076,15 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
       if (fallbackUsed) console.warn(`[Foldnex] AI provider failed (${fallbackCode}); placed tabs locally.`);
     }
 
-    // C10: exact-cohort renames, then the ceiling as a safety net on every
-    // source. Groups kept as the person left them already show their names.
+    // C10: exact-cohort renames. Groups kept as the person left them already
+    // show their names. The group maximum is applied where a plan is made
+    // (enforcePlan, the local engine, upkeep); the quality check below reports
+    // a result that still exceeds it.
     if (!isIncognitoWindow && !kept) finalGroups = await applyRenames(finalGroups, groupableTabs);
     // A stored plan holds the strip as the last click left it, so groups the
     // user made or named there are not merged when it is replayed.
     if (!kept) finalGroups = mergeGroupsByName(finalGroups, { keepUserGroups: resultSource === 'stored-plan' });
-    // A model plan keeps the measured policy: MAX_GROUPS in total is its only
-    // cap, so the compactness target does not apply to it or its cached copy.
     const keepsPlan = planEngine && (planApplied || ['exact-cache', 'stored-plan', 'plan-upkeep', 'kept-changes'].includes(resultSource));
-    // The local engine's result keeps its measured policy too (clusters within
-    // MAX_GROUPS), as does an offline result served from the exact cache.
-    const keepsPolicy = keepsPlan || localEngine || kept || (provider === 'offline' && resultSource === 'exact-cache');
-    if (!keepsPolicy) finalGroups = enforceGroupCeiling(finalGroups, { ceiling, protectedNames: lockedNames });
     finalGroups = joinSplitViews(finalGroups, groupableTabs);
     // A tab with no slot of its own can have a place beside its other half.
     const placedIds = new Set(finalGroups.flatMap(group => group.tabIds));
@@ -2204,8 +2103,6 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
       ? groupableTabs.filter(tab => !inTabGroup(tab) && knownPages.get(tab.id) !== fingerprints.get(tab.id).slice(0, DIGEST_CHARS)).map(tab => tab.id)
       : [];
     planForStore = {
-      K: keepsPolicy ? MAX_GROUPS : ceiling,
-      signature: planSignature(finalGroups),
       groups: finalGroups,
       // Only an applied model plan, or its upkeep, may be reused for its
       // unchanged window. Upkeep keeps counting against the last model plan.
@@ -2278,7 +2175,6 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
       upkeep = { ...upkeep, attached: onStrip.attached, review: onStrip.review };
       if (planForStore) {
         planForStore.groups = finalGroups;
-        planForStore.signature = planSignature(finalGroups);
         if (planForStore.applied) planForStore.applied.groups = finalGroups;
         planForStore.reviewGroupId = onStrip.reviewGroupId;
         planForStore.placements = onStrip.placements;
@@ -2368,7 +2264,6 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
     } else if (planForStore) {
       planForStore.applied = null;
       planForStore.groups = finalGroups;
-      planForStore.signature = planSignature(finalGroups);
     }
   }
 
@@ -2407,9 +2302,8 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
   if (!isIncognitoWindow) {
     const modelWork = Object.values(modelCalls).some(count => count > 0);
     // A plan request reports the effort it sent, which ignores the saved one.
-    const recordedReasoningEffort = !usesCloudEngine(effectiveSettings) || !modelWork ? null
-      : planEngine ? aiMeta?.reasoningEffort ?? planEffort
-        : aiMeta?.reasoningEffort || effectiveReasoningEffort;
+    const recordedReasoningEffort = planEngine && modelWork && sendsTabData(effectiveSettings)
+      ? aiMeta?.reasoningEffort ?? planEffort : null;
     await remember(async () => {
       const record = runRecord(effectiveSettings, {
         meta: aiMeta,
@@ -2426,8 +2320,8 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
         qualityAssessed,
         qualityFlags: qualityIssues,
         qualityValues,
-        // By site category enforces no ceiling, so none is recorded for it.
-        groupCeiling: groupingStrategy === 'site' && !APPLY_CEILING_TO_SITE_MODE ? null : ceiling,
+        // By site category has no compactness target, so none is recorded for it.
+        groupCeiling: groupingStrategy === 'site' ? null : ceiling,
         groupLimit: groupingStrategy === 'site' ? null : MAX_GROUPS,
         fallbackCode,
         fallbackDetail: fallbackReason
@@ -2488,7 +2382,7 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
     qualityCodes,
     groups: placement.placedGroups || finalGroups,
     plannedGroups: incomplete ? plannedGroups || finalGroups : undefined,
-    groupCeiling: groupingStrategy === 'site' && !APPLY_CEILING_TO_SITE_MODE ? null : ceiling,
+    groupCeiling: groupingStrategy === 'site' ? null : ceiling,
     deadlineHit,
     planPending: resultSource === 'plan-pending',
     planReviewOnly,

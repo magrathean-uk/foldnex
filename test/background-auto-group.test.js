@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { WindowPlanStore } from '../src/cache-engine.js';
-import { attachNewTab, createBackgroundClassifier, createNewTabTracker, isLocalOllama } from '../src/background-classifier.js';
+import { attachNewTab, createBackgroundClassifier, createNewTabTracker } from '../src/background-classifier.js';
 
 import {
   installBrowser, installCloudFetch, installWorkerEvents, keyForTitle, makeArea, makeTopicTabs, sendMessage, sleep, waitFor
@@ -161,16 +161,6 @@ test('after Ungroup all, opening the popup regroups nothing and a removed tab st
   } finally {
     classifier.pause();
   }
-});
-
-test('only Ollama on a loopback address is local', async () => {
-  assert.equal(isLocalOllama({ provider: 'ollama' }), true);
-  for (const url of ['http://localhost:11434/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:11434/v1']) {
-    assert.equal(isLocalOllama({ provider: 'ollama', ollamaBaseUrl: url }), true, url);
-  }
-  assert.equal(isLocalOllama({ provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' }), false);
-  assert.equal(isLocalOllama({ provider: 'ollama', ollamaBaseUrl: 'http://localhost.example.com/v1' }), false);
-  for (const provider of [undefined, 'gemini_nano', 'openai', 'offline']) assert.equal(isLocalOllama({ provider }), false, provider);
 });
 
 test('nested pauses hold Auto-group until the last resume, and a settings change keeps the hold', async () => {

@@ -13,23 +13,16 @@ import { beginProviderUsage, recordProviderUsage } from './provider-usage.js';
 import { noopTrace } from './debug-trace.js';
 import { LABEL_VOCAB_VERSION } from './label-vocabulary.js';
 
-export const CHROME_GROUP_COLORS = [
-  'grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'
-];
-
 // Module constants, not catalog fields: the catalog's inner objects are not frozen.
-// The one definition of Anthropic's host, endpoint and optional host permission (D48).
-export const ANTHROPIC_HOST = 'api.anthropic.com';
-export const ANTHROPIC_API_BASE = `https://${ANTHROPIC_HOST}/v1`;
-export const ANTHROPIC_HOST_PERMISSION = `https://${ANTHROPIC_HOST}/*`;
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const ANTHROPIC_API_BASE = 'https://api.anthropic.com/v1';
 export const ANTHROPIC_API_VERSION = '2026-10-21';
-
-/** Catalog modes that send tab titles to a cloud provider; the one list every page uses. */
-export const CLOUD_PROVIDER_MODES = Object.freeze(['gemini', 'compatible', 'anthropic']);
 
 // Kept available for existing configurations and deliberately chosen setups.
 export const LEGACY_PROVIDERS = Object.freeze(['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
 
+// hostPermission is the entry of the manifest's optional hosts that covers the
+// engine's address. Chrome asks for it at the click that needs it.
 export const PROVIDER_CATALOG = Object.freeze({
   offline: {
     name: 'Offline smart mode',
@@ -40,6 +33,10 @@ export const PROVIDER_CATALOG = Object.freeze({
     name: 'Google Gemini',
     description: 'Gemini API',
     mode: 'gemini',
+    // The names under which its settings are stored start with this, not with its id.
+    settingPrefix: 'gemini',
+    baseUrl: GEMINI_API_BASE,
+    hostPermission: 'https://generativelanguage.googleapis.com/*',
     defaultModel: 'gemini-flash-lite-latest'
   },
   anthropic: {
@@ -47,15 +44,15 @@ export const PROVIDER_CATALOG = Object.freeze({
     description: 'Claude Messages API',
     mode: 'anthropic',
     baseUrl: ANTHROPIC_API_BASE,
-    defaultModel: 'claude-opus-5-5',
-    // Optional host permission, granted on a user gesture in Settings or setup (D48).
-    hostPermission: ANTHROPIC_HOST_PERMISSION
+    hostPermission: 'https://api.anthropic.com/*',
+    defaultModel: 'claude-opus-5-5'
   },
   openai: {
     name: 'OpenAI',
     description: 'OpenAI Chat Completions',
     mode: 'compatible',
     baseUrl: 'https://api.openai.com/v1',
+    hostPermission: 'https://api.openai.com/*',
     defaultModel: 'gpt-6-luna'
   },
   xai: {
@@ -63,6 +60,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     description: 'Grok via xAI',
     mode: 'compatible',
     baseUrl: 'https://api.x.ai/v1',
+    hostPermission: 'https://api.x.ai/*',
     defaultModel: 'grok-4.6'
   },
   groq: {
@@ -70,6 +68,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     description: 'Groq API',
     mode: 'compatible',
     baseUrl: 'https://api.groq.com/openai/v1',
+    hostPermission: 'https://api.groq.com/*',
     defaultModel: 'qwen/qwen3.8-27b'
   },
   openrouter: {
@@ -77,6 +76,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     description: 'Multi-provider routing',
     mode: 'compatible',
     baseUrl: 'https://openrouter.ai/api/v1',
+    hostPermission: 'https://openrouter.ai/*',
     defaultModel: 'google/gemini-2.5-flash-lite',
     modelListKeyOptional: true
   },
@@ -85,6 +85,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     description: 'DeepSeek chat models',
     mode: 'compatible',
     baseUrl: 'https://api.deepseek.com/v1',
+    hostPermission: 'https://api.deepseek.com/*',
     defaultModel: 'deepseek-flash'
   },
   cerebras: {
@@ -92,6 +93,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     description: 'Fast open-model inference',
     mode: 'compatible',
     baseUrl: 'https://api.cerebras.ai/v1',
+    hostPermission: 'https://api.cerebras.ai/*',
     defaultModel: 'qwen-3.8-27b'
   },
   ollama: {
@@ -100,6 +102,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     mode: 'compatible',
     local: true,
     baseUrl: 'http://localhost:11434/v1',
+    hostPermission: 'http://localhost:11434/*',
     defaultModel: 'qwen2.5-coder:32b',
     keyOptional: true
   }
@@ -117,11 +120,45 @@ export function resolveProvider(provider) {
   return typeof provider === 'string' && Object.hasOwn(PROVIDER_CATALOG, provider) ? provider : DEFAULT_PROVIDER;
 }
 
+/** The name under which an engine's 'model', 'apiKey', 'reasoningEffort' or 'baseUrl' is stored. */
 export function providerSettingKey(provider, suffix) {
-  return `${provider}${suffix[0].toUpperCase()}${suffix.slice(1)}`;
+  const prefix = PROVIDER_CATALOG[provider]?.settingPrefix || provider;
+  return `${prefix}${suffix[0].toUpperCase()}${suffix.slice(1)}`;
 }
 
-const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+/**
+ * What is saved for an engine, with its defaults. `apiKey` is OpenAI's bearer
+ * token where no key is saved, and `baseUrl` is the saved text for Ollama:
+ * resolveProviderEndpoint decides whether it may be used.
+ */
+export function engineSettings(settings, provider = resolveProvider(settings?.provider)) {
+  const config = PROVIDER_CATALOG[provider];
+  const saved = suffix => settings?.[providerSettingKey(provider, suffix)];
+  return {
+    model: saved('model') || config.defaultModel || '',
+    apiKey: saved('apiKey') || (provider === 'openai' && settings?.openaiOAuthToken) || '',
+    effort: saved('reasoningEffort'),
+    baseUrl: (provider === 'ollama' && String(saved('baseUrl') || '').trim()) || config.baseUrl || ''
+  };
+}
+
+/** Engines that are asked for a plan: every engine except Offline smart mode. */
+export function sendsPlanRequest(provider) {
+  return Object.hasOwn(PROVIDER_CATALOG, provider ?? '') && PROVIDER_CATALOG[provider].mode !== 'local';
+}
+
+/** Whether the chosen engine's requests go to another computer. An Ollama address elsewhere counts, although it is refused. */
+export function sendsTabData(settings) {
+  const provider = resolveProvider(settings?.provider);
+  if (!sendsPlanRequest(provider)) return false;
+  return provider !== 'ollama' || !isLoopbackUrl(engineSettings(settings, provider).baseUrl);
+}
+
+/** The setup answer (`setupChoice`) that goes with choosing this engine. */
+export function setupAnswerFor(settings) {
+  return sendsTabData(settings) ? 'cloud' : 'offline';
+}
+
 const ANTHROPIC_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -135,39 +172,41 @@ export function isLoopbackUrl(url) {
   }
 }
 
+function endpointError(message) {
+  return Object.assign(new Error(message), { code: 'endpoint' });
+}
+
 /**
  * The one endpoint a provider's catalog, connection test and cleanup use.
  * A provider with a fixed endpoint always gets its catalog URL, so a saved or
  * synced override can never pair its key with another host. Ollama's saved
- * URL is used only without userinfo (any '@' in the authority), query or
- * fragment, and only over HTTPS unless it is a loopback address; anything
- * else throws before any request.
+ * URL is used only for a server on this device, because Chrome could not ask
+ * the person about any other host, and only without userinfo (any '@' in the
+ * authority), query or fragment; anything else throws before any request.
+ * An address without a path gets /v1, where Ollama answers.
  */
 export function resolveProviderEndpoint(provider, savedBaseUrl = '') {
   const config = PROVIDER_CATALOG[provider];
-  if (provider === 'gemini_api') return GEMINI_API_BASE;
-  if (provider === 'anthropic') return ANTHROPIC_API_BASE;
-  if (config?.mode !== 'compatible') throw new Error(`No endpoint for ${provider || 'this engine'}`);
+  if (!sendsPlanRequest(provider)) throw new Error(`No endpoint for ${provider || 'this engine'}`);
   if (provider !== 'ollama') return config.baseUrl;
   const raw = String(savedBaseUrl || '').trim() || config.baseUrl;
   let url;
   try {
     url = new URL(raw);
   } catch {
-    throw new Error('The Ollama endpoint is not a valid URL');
+    throw endpointError('The Ollama endpoint is not a valid URL');
   }
   // Any userinfo marker counts, even an empty one ('https://@host'), which the
   // URL parser would otherwise drop silently.
   const authority = raw.match(/^[^:]*:[\\/]*([^\\/?#]*)/)?.[1] || '';
   if (url.username || url.password || authority.includes('@')
     || url.search || url.hash || raw.includes('?') || raw.includes('#')) {
-    throw new Error('The Ollama endpoint must not contain credentials, a query or a fragment');
+    throw endpointError('The Ollama endpoint must not contain credentials, a query or a fragment');
   }
-  const loopback = LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) {
-    throw new Error('The Ollama endpoint must use HTTPS unless it is on this device');
+  if (!['http:', 'https:'].includes(url.protocol) || !isLoopbackUrl(url)) {
+    throw endpointError('The Ollama endpoint must be an HTTP address on this device');
   }
-  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  return `${url.origin}${url.pathname.replace(/\/+$/, '') || '/v1'}`;
 }
 
 const STANDARD_REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high']);
@@ -459,22 +498,11 @@ export function getEffectiveReasoningEffort(provider, model, savedValue) {
  */
 export function labelCacheScope(settings = {}) {
   const provider = resolveProvider(settings.provider);
-  const config = PROVIDER_CATALOG[provider];
-  const model = provider === 'gemini_api'
-    ? settings.geminiModel || config.defaultModel
-    : config.mode === 'compatible' || config.mode === 'anthropic'
-      ? settings[providerSettingKey(provider, 'model')] || config.defaultModel
-      : provider;
-  const savedEffort = provider === 'gemini_api'
-    ? settings.geminiReasoningEffort
-    : settings[providerSettingKey(provider, 'reasoningEffort')];
-  const effort = getEffectiveReasoningEffort(provider, model, savedEffort);
+  const saved = engineSettings(settings, provider);
+  const model = saved.model || provider;
+  const effort = getEffectiveReasoningEffort(provider, model, saved.effort);
   // Only Ollama's saved URL counts; fixed providers always use their own endpoint.
-  let endpoint = provider === 'ollama'
-    ? settings[providerSettingKey(provider, 'baseUrl')] || config.baseUrl
-    : config.mode === 'compatible' ? config.baseUrl
-    : provider === 'anthropic' ? ANTHROPIC_API_BASE
-    : provider === 'gemini_api' ? GEMINI_API_BASE : provider;
+  let endpoint = saved.baseUrl || provider;
   try {
     const url = new URL(endpoint);
     // Endpoint credentials, query values and fragments are never cache data.
@@ -538,14 +566,25 @@ export function getGeminiGenerationConfig(model, config = {}, savedReasoningEffo
 const MODEL_LIST_TIMEOUT_MS = 15000;
 const MODEL_LIST_MAX_PAGES = 10;
 
-async function fetchModelPage(url, headers, { fixedErrors = false } = {}) {
+/**
+ * A failed answer with its HTTP status. Ollama has no accounts: its 403 says
+ * that the server does not accept requests from the extension.
+ */
+function httpFailure(provider, status, message) {
+  return Object.assign(new Error(message), { status }, provider === 'ollama' && status === 403 ? { code: 'origin' } : {});
+}
+
+async function fetchModelPage(provider, url, headers) {
+  // Access is checked before every page: a grant removed meanwhile ends the walk.
+  await requireHostAccess(provider, url);
+  const fixedErrors = provider === 'anthropic';
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), MODEL_LIST_TIMEOUT_MS);
   try {
     const response = await fetch(url, { headers, signal: controller.signal, redirect: 'error' });
     if (!response.ok) {
       if (fixedErrors) throw anthropicHttpError(response.status);
-      throw new Error(`HTTP ${response.status}: ${await getSafeApiError(response)}`);
+      throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response)}`);
     }
     try {
       return await response.json();
@@ -578,7 +617,7 @@ function cleanModelIds(ids) {
  */
 export async function listProviderModels(provider, { apiKey = '', baseUrl = '', onProfiles = null } = {}) {
   const config = PROVIDER_CATALOG[provider];
-  if (!config || !CLOUD_PROVIDER_MODES.includes(config.mode)) {
+  if (!sendsPlanRequest(provider)) {
     throw new Error('This provider does not expose a remote model catalogue');
   }
 
@@ -593,10 +632,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
     do {
       const query = new URLSearchParams({ pageSize: '1000' });
       if (pageToken) query.set('pageToken', pageToken);
-      const data = await fetchModelPage(
-        `${GEMINI_API_BASE}/models?${query}`,
-        headers
-      );
+      const data = await fetchModelPage(provider, `${GEMINI_API_BASE}/models?${query}`, headers);
       for (const model of data.models || []) {
         if (model.supportedGenerationMethods?.includes('generateContent')) {
           modelIds.push(model.name || model.baseModelId);
@@ -625,7 +661,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
     headers['X-Title'] = 'Foldnex';
   }
 
-  const data = await fetchModelPage(`${effectiveBaseUrl}/models`, headers);
+  const data = await fetchModelPage(provider, `${effectiveBaseUrl}/models`, headers);
   return cleanModelIds((data.data || data.models || []).map(model => (
     typeof model === 'string' ? model : model.id || model.name
   )));
@@ -656,11 +692,9 @@ async function listAnthropicModels(apiKey, onProfiles) {
   let afterId = '';
   let pages = 0;
   do {
-    // Access is checked before every page: a grant removed meanwhile ends the walk.
-    await requireHostAccess('anthropic');
     const query = new URLSearchParams({ limit: '1000' });
     if (afterId) query.set('after_id', afterId);
-    const data = await fetchModelPage(`${ANTHROPIC_API_BASE}/models?${query}`, anthropicHeaders(apiKey), { fixedErrors: true });
+    const data = await fetchModelPage('anthropic', `${ANTHROPIC_API_BASE}/models?${query}`, anthropicHeaders(apiKey));
     for (const model of Array.isArray(data?.data) ? data.data : []) {
       const id = typeof model?.id === 'string' ? model.id.trim() : '';
       if (!/^claude-[a-z0-9.-]+$/i.test(id) || (model.type && model.type !== 'model')) continue;
@@ -929,202 +963,6 @@ export function compactUrlHint(rawUrl, { maxSegments = 3 } = {}) {
   return host ? `${host}${path}` : path.slice(1);
 }
 
-// A window never gets more than this many groups in task mode.
-export const MAX_GROUPS = 10;
-
-/**
- * Preferred compactness target: about sqrt(2n), capped at MAX_GROUPS, with
- * at least two tabs per group on average. Distinct subjects may exceed this
- * target rather than being merged into an unrelated folder.
- */
-export function groupCeiling(n) {
-  const count = Number(n) || 0;
-  if (count < 2) return 0;
-  return Math.max(1, Math.min(MAX_GROUPS, Math.floor(Math.sqrt(2 * count)), Math.floor(count / 2)));
-}
-
-export function getAdaptiveGroupRange(tabCount) {
-  return { min: 1, max: Math.max(1, groupCeiling(tabCount)) };
-}
-
-export function getMaxGroupSize(tabCount) {
-  const ratio = tabCount > 80 ? 0.2 : 0.28;
-  return Math.max(8, Math.ceil(tabCount * ratio));
-}
-
-const GENERIC_GROUP_NAMES = new Set([
-  'general', 'other', 'misc', 'miscellaneous', 'work', 'research',
-  'tabs', 'browsing', 'stuff', 'various', 'mixed', 'unsorted', 'technology', 'tech'
-]);
-
-export function isGenericGroupName(name) {
-  return GENERIC_GROUP_NAMES.has(String(name || '').trim().toLowerCase());
-}
-
-const REGION_LABEL_RULES = [
-  { pattern: /\bsouthern europe\b|\bsouth(?:ern)? europe\b/i, codes: ['ad', 'cy', 'es', 'gr', 'it', 'mt', 'pt', 'sm', 'va'] },
-  { pattern: /\bcentral europe\b/i, codes: ['at', 'ch', 'cz', 'de', 'hu', 'li', 'pl', 'si', 'sk'] },
-  { pattern: /\beastern europe\b/i, codes: ['bg', 'by', 'md', 'ro', 'ru', 'ua'] },
-  { pattern: /\bbaltics?\b/i, codes: ['ee', 'lt', 'lv'] },
-  { pattern: /\bnordics?\b|\bscandinavia\b/i, codes: ['dk', 'fi', 'fo', 'is', 'no', 'se'] },
-  { pattern: /\bbenelux\b/i, codes: ['be', 'lu', 'nl'] }
-];
-
-const COUNTRY_LABEL_RULES = [
-  { pattern: /\baustria\b/i, code: 'at' },
-  { pattern: /\bbelgium\b/i, code: 'be' },
-  { pattern: /\bbulgaria\b/i, code: 'bg' },
-  { pattern: /\bbelarus\b/i, code: 'by' },
-  { pattern: /\bswitzerland\b/i, code: 'ch' },
-  { pattern: /\bcyprus\b/i, code: 'cy' },
-  { pattern: /\bczech(?:ia| republic)?\b/i, code: 'cz' },
-  { pattern: /\bgermany\b/i, code: 'de' },
-  { pattern: /\bdenmark\b/i, code: 'dk' },
-  { pattern: /\bestonia\b/i, code: 'ee' },
-  { pattern: /\bspain\b/i, code: 'es' },
-  { pattern: /\bfinland\b/i, code: 'fi' },
-  { pattern: /\bfrance\b/i, code: 'fr' },
-  { pattern: /\bgreece\b/i, code: 'gr' },
-  { pattern: /\bhungary\b/i, code: 'hu' },
-  { pattern: /(?<!\bnorthern[\s-]+)\bireland\b/i, code: 'ie' },
-  { pattern: /\biceland\b/i, code: 'is' },
-  { pattern: /\bitaly\b/i, code: 'it' },
-  { pattern: /\blithuania\b/i, code: 'lt' },
-  { pattern: /\bluxembourg\b/i, code: 'lu' },
-  { pattern: /\blatvia\b/i, code: 'lv' },
-  { pattern: /\bmoldova\b/i, code: 'md' },
-  { pattern: /\bmalta\b/i, code: 'mt' },
-  { pattern: /\bnetherlands\b/i, code: 'nl' },
-  { pattern: /\bnorway\b/i, code: 'no' },
-  { pattern: /\bpoland\b/i, code: 'pl' },
-  { pattern: /\bportugal\b/i, code: 'pt' },
-  { pattern: /\bromania\b/i, code: 'ro' },
-  { pattern: /\bsweden\b/i, code: 'se' },
-  { pattern: /\bslovenia\b/i, code: 'si' },
-  { pattern: /\bslovakia\b/i, code: 'sk' },
-  { pattern: /\bukraine\b/i, code: 'ua' },
-  { pattern: /\bunited kingdom\b|\bbritain\b|\buk\b/i, code: 'uk' }
-];
-
-const COUNTRY_CODE_NAMES = new Map([
-  ['at', 'Austrian'], ['be', 'Belgian'], ['bg', 'Bulgarian'], ['by', 'Belarusian'],
-  ['ch', 'Swiss'], ['cy', 'Cypriot'], ['cz', 'Czech'], ['de', 'German'],
-  ['dk', 'Danish'], ['ee', 'Estonian'], ['es', 'Spanish'], ['fi', 'Finnish'],
-  ['fr', 'French'], ['gr', 'Greek'], ['hu', 'Hungarian'], ['ie', 'Irish'],
-  ['is', 'Icelandic'], ['it', 'Italian'], ['lt', 'Lithuanian'], ['lu', 'Luxembourgish'],
-  ['lv', 'Latvian'], ['md', 'Moldovan'], ['mt', 'Maltese'], ['nl', 'Dutch'],
-  ['no', 'Norwegian'], ['pl', 'Polish'], ['pt', 'Portuguese'], ['ro', 'Romanian'],
-  ['se', 'Swedish'], ['si', 'Slovenian'], ['sk', 'Slovak'], ['ua', 'Ukrainian'],
-  ['uk', 'UK']
-]);
-
-export const COUNTRY_REGION_FAMILIES = new Map([
-  ...['dk', 'fi', 'is', 'no', 'se'].map(code => [code, 'nordic']),
-  ...['ee', 'lt', 'lv'].map(code => [code, 'baltic']),
-  ...['at', 'ch', 'cz', 'de', 'hu', 'pl', 'si', 'sk'].map(code => [code, 'central']),
-  ...['ad', 'cy', 'es', 'gr', 'it', 'mt', 'pt'].map(code => [code, 'southern']),
-  ...['be', 'fr', 'ie', 'lu', 'nl', 'uk'].map(code => [code, 'western']),
-  ...['bg', 'by', 'md', 'ro', 'ua'].map(code => [code, 'eastern'])
-]);
-
-function countryCodeFromTab(tab) {
-  try {
-    const hostname = new URL(tab?.url || tab?.pendingUrl || '').hostname.toLowerCase();
-    const code = hostname.split('.').at(-1);
-    return COUNTRY_CODE_NAMES.has(code) ? code : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Return one issue string per group whose regional or country name contradicts
- * its members' country-code domains. A region name is contradicted by any
- * member outside it. A country name is contradicted only when no member has
- * that country's domain and more than half belong to one other country: a trip
- * or a project may hold a page from elsewhere. Empty when every name is accurate.
- */
-export function findRegionalLabelIssues(groups, tabs) {
-  if (!Array.isArray(tabs)) return [];
-  const tabsById = new Map(tabs.map(tab => [Number(tab.id), tab]));
-  const issues = [];
-
-  for (const group of groups || []) {
-    const name = String(group.name || '').trim();
-    const matchedRegionRules = REGION_LABEL_RULES.filter(rule => rule.pattern.test(name));
-    const matchedCountryRules = COUNTRY_LABEL_RULES.filter(rule => rule.pattern.test(name));
-    if (matchedRegionRules.length === 0 && matchedCountryRules.length === 0) continue;
-
-    const allowedCodes = new Set([
-      ...matchedRegionRules.flatMap(rule => rule.codes),
-      ...matchedCountryRules.map(rule => rule.code)
-    ]);
-    const memberIds = group.tabIds || [];
-    const codeCounts = new Map();
-    for (const tabId of memberIds) {
-      const code = countryCodeFromTab(tabsById.get(Number(tabId)));
-      if (code) codeCounts.set(code, (codeCounts.get(code) || 0) + 1);
-    }
-    let outlierCodes = [...codeCounts.keys()].filter(code => !allowedCodes.has(code));
-    if (matchedRegionRules.length === 0) {
-      const hasNamedCountry = outlierCodes.length < codeCounts.size;
-      outlierCodes = hasNamedCountry ? [] : outlierCodes.filter(code => codeCounts.get(code) * 2 > memberIds.length);
-    }
-
-    if (outlierCodes.length > 0) {
-      const outliers = outlierCodes.map(code => COUNTRY_CODE_NAMES.get(code)).join(', ');
-      issues.push(`The regional group "${name}" contains ${outliers} tabs outside its label; move them to the correct region or merge under an accurate broader name`);
-    }
-
-    if (matchedRegionRules.length === 0 && matchedCountryRules.length > 1) {
-      const families = new Set(matchedCountryRules.map(rule => COUNTRY_REGION_FAMILIES.get(rule.code)).filter(Boolean));
-      if (families.size > 1) {
-        issues.push(`The group "${name}" is an arbitrary cross-region country pair; use separate groups or an accurate shared region`);
-      }
-    }
-  }
-
-  return issues;
-}
-
-/** A name the person chose: a rule's or Socials' locked group, or a remembered rename. */
-function hasChosenName(group) {
-  return group?.locked === true || group?.nameSource === 'user' || group?.nameSource === 'memory-user';
-}
-
-export function assessGroupingQuality(groups, tabsOrCount) {
-  const tabs = Array.isArray(tabsOrCount) ? tabsOrCount : null;
-  const tabCount = tabs ? tabs.length : Number(tabsOrCount || 0);
-  const range = getAdaptiveGroupRange(tabCount);
-  // Only names Foldnex or a model picked are judged; the size and count checks cover every group.
-  const judged = (groups || []).filter(group => !hasChosenName(group));
-  const issues = findRegionalLabelIssues(judged, tabs);
-  const codes = new Set(issues.length > 0 ? ['regional'] : []);
-  const values = {};
-  const genericOversize = judged.find(group => (
-    GENERIC_GROUP_NAMES.has(String(group.name || '').trim().toLowerCase()) &&
-    (group.tabIds?.length || 0) > 2
-  ));
-  if (genericOversize) {
-    issues.push(`The vague group "${genericOversize.name}" contains more than two tabs`);
-    codes.add('generic');
-  }
-  const dominanceLimit = getMaxGroupSize(tabCount);
-  const dominant = (groups || []).find(group => (group.tabIds?.length || 0) > dominanceLimit);
-  if (dominant) {
-    issues.push(`The group "${dominant.name}" is too broad at ${dominant.tabIds.length} tabs`);
-    codes.add('oversized');
-    values.oversized = dominant.tabIds.length;
-  }
-  // There is no lower bound: a less varied window correctly gets fewer groups.
-  if ((groups || []).length > MAX_GROUPS) {
-    issues.push(`${(groups || []).length} groups exceed the maximum of ${MAX_GROUPS}`);
-    codes.add('too_many');
-    values.too_many = groups.length;
-  }
-  return { passed: issues.length === 0, issues, codes: [...codes], values, range };
-}
-
 /** A compact error message and the rejected parameter name, if the body names one. */
 async function readApiError(response) {
   let detail = '';
@@ -1304,26 +1142,36 @@ export function ollamaKeepAlive(unloadAfter) {
 /* Gemini API and OpenAI-compatible endpoints                               */
 /* ------------------------------------------------------------------------ */
 
-export function isCloudProvider(provider) {
-  return provider === 'gemini_api' || provider === 'anthropic' || PROVIDER_CATALOG[provider]?.mode === 'compatible';
+/**
+ * The optional host that a request to this engine needs, or null. For Ollama
+ * the manifest names one address. Another port or name of this device can be
+ * neither requested nor checked: there Chrome treats the request as a web page's,
+ * and the server decides whether it accepts the extension.
+ */
+export function providerHostPermission(provider, baseUrl = '') {
+  const origin = PROVIDER_CATALOG[provider]?.hostPermission || null;
+  if (provider !== 'ollama') return origin;
+  try {
+    return `${new URL(resolveProviderEndpoint(provider, baseUrl)).origin}/*` === origin ? origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The host of an engine as a message names it, or '' for Offline smart mode. */
+export function providerHost(provider) {
+  const origin = PROVIDER_CATALOG[provider]?.hostPermission;
+  return origin ? new URL(origin).host : '';
 }
 
 /**
- * The optional host permission an engine needs before any request, or null.
- * Only Anthropic has one (D48); every other engine's host is granted at install.
+ * Ask Chrome for an engine's host. Call it first in a click or change handler,
+ * with no await before it, so it runs inside the user's gesture. Resolves to
+ * whether access is granted, at once and without a question where it was
+ * granted before; a refusal or an error resolves false.
  */
-export function providerHostPermission(provider) {
-  return provider === 'anthropic' ? ANTHROPIC_HOST_PERMISSION : null;
-}
-
-/**
- * Ask Chrome for an engine's optional host (Anthropic, D48). Call it first in a
- * click or change handler, with no await before it, so it runs inside the
- * user's gesture. Resolves to whether access is granted; engines without an
- * optional host resolve true, and a refusal or an error resolves false.
- */
-export function requestProviderHostAccess(provider, permissions = globalThis.chrome?.permissions) {
-  const origin = providerHostPermission(provider);
+export function requestProviderHostAccess(provider, baseUrl = '', permissions = globalThis.chrome?.permissions) {
+  const origin = providerHostPermission(provider, baseUrl);
   if (!origin || typeof permissions?.request !== 'function') return Promise.resolve(true);
   try {
     return Promise.resolve(permissions.request({ origins: [origin] })).then(Boolean, () => false);
@@ -1336,10 +1184,9 @@ export function requestProviderHostAccess(provider, permissions = globalThis.chr
  * Whether Chrome has granted the engine's host. Outside an extension (tests,
  * evaluation) there is no permissions API and nothing to check.
  */
-export async function hasProviderHostAccess(provider) {
-  const origin = providerHostPermission(provider);
+export async function hasProviderHostAccess(provider, baseUrl = '', permissions = globalThis.chrome?.permissions) {
+  const origin = providerHostPermission(provider, baseUrl);
   if (!origin) return true;
-  const permissions = globalThis.chrome?.permissions;
   if (typeof permissions?.contains !== 'function') return true;
   try {
     return Boolean(await permissions.contains({ origins: [origin] }));
@@ -1355,50 +1202,67 @@ export function hostAccessError(provider) {
   return error;
 }
 
-async function requireHostAccess(provider) {
-  if (!(await hasProviderHostAccess(provider))) throw hostAccessError(provider);
+/** `url` is the address about to be called; only its origin counts. */
+async function requireHostAccess(provider, url) {
+  const address = provider === 'ollama' ? new URL(url).origin : '';
+  if (!(await hasProviderHostAccess(provider, address))) throw hostAccessError(provider);
+}
+
+// HTTP statuses that mean the provider refused this request as sent (not an outage).
+const REJECTED_STATUSES = new Set([400, 404, 405, 409, 413, 415, 422]);
+
+/**
+ * The code and a short fixed detail for a failed plan or model-list request.
+ * The detail is built only from the error's fixed code and numeric HTTP status:
+ * never provider wording, tab titles or group names (run records keep it).
+ */
+export function classifyProviderFailure(error) {
+  // The engine's optional host permission is not granted: nothing was sent.
+  if (error?.code === 'permission') return { code: 'permission', detail: 'Host access for this engine is not allowed in Chrome' };
+  // The provider declined this window, or its answer was cut off (Anthropic).
+  if (error?.code === 'refusal') return { code: 'refusal', detail: 'The provider declined this window' };
+  if (error?.code === 'max_tokens') return { code: 'max_tokens', detail: 'The answer was cut off at its output limit' };
+  const status = Number(error?.status);
+  const httpDetail = Number.isInteger(status) && status >= 100 && status <= 599 ? `Provider returned HTTP ${status}` : null;
+  const message = String(error?.message || '');
+  if (error?.name === 'AbortError') return { code: 'timeout', detail: 'Provider timed out' };
+  // A known HTTP status decides the class; the message is read only for Gemini's
+  // 400 "API key not valid" (never for a 403, which is not always a key problem).
+  if (httpDetail) {
+    if (error.code === 'origin') return { code: 'origin', detail: httpDetail };
+    // 402: the credit of the account is used up.
+    if (status === 429 || status === 402) return { code: 'quota', detail: httpDetail };
+    if (status === 401 || (status === 400 && /API key/i.test(message))) return { code: 'auth', detail: httpDetail };
+    return { code: REJECTED_STATUSES.has(status) ? 'rejected' : 'provider_error', detail: httpDetail };
+  }
+  if (/429|quota/i.test(message)) return { code: 'quota', detail: 'Provider quota or rate limit reached' };
+  if (/401|API key/i.test(message)) return { code: 'auth', detail: 'Provider authentication failed' };
+  if (/timed out|abort/i.test(message)) return { code: 'timeout', detail: 'Provider timed out' };
+  // Nothing came back: the request failed in the browser before any HTTP status
+  // (offline, DNS, TLS, a blocked or refused connection). Anthropic marks it.
+  if (error?.code === 'network' || (error?.name === 'TypeError' && /fetch|network/i.test(message))) {
+    return { code: 'network', detail: 'Provider request could not be sent' };
+  }
+  if (error?.code === 'unreadable' || error?.code === 'unusable') return { code: 'provider_error', detail: 'Provider answer could not be used' };
+  return { code: 'provider_error', detail: 'Provider request failed' };
 }
 
 function resolveProviderRequest(settings = {}) {
   const provider = resolveProvider(settings.provider);
-  const config = PROVIDER_CATALOG[provider];
-  if (provider === 'gemini_api') {
-    return {
-      provider,
-      config,
-      apiKey: settings.geminiApiKey || '',
-      model: settings.geminiModel || config.defaultModel
-    };
-  }
-  if (provider === 'anthropic') {
-    return {
-      provider,
-      config,
-      apiKey: settings.anthropicApiKey || '',
-      model: settings.anthropicModel || config.defaultModel,
-      // Fixed: a saved or synced anthropicBaseUrl is never read (D40, D47).
-      baseUrl: resolveProviderEndpoint(provider)
-    };
-  }
-  if (config?.mode === 'compatible') {
-    const baseUrl = resolveProviderEndpoint(provider, settings[providerSettingKey(provider, 'baseUrl')]);
-    return {
-      provider,
-      config,
-      apiKey: settings[providerSettingKey(provider, 'apiKey')]
-        || (provider === 'openai' ? settings.openaiOAuthToken || '' : ''),
-      model: settings[providerSettingKey(provider, 'model')] || config.defaultModel,
-      baseUrl,
-      // Priority is on unless turned off: without it a cleanup often outlasts its budget.
-      priority: provider === 'openai' && settings.openaiPriority !== false,
-      // Ollama on this device follows the model memory setting. A server
-      // elsewhere keeps its own policy.
-      keepAlive: provider === 'ollama' && isLoopbackUrl(baseUrl)
-        ? ollamaKeepAlive(settings.modelUnloadAfter)
-        : null
-    };
-  }
-  throw new Error(`Unknown AI provider: ${provider}`);
+  if (!sendsPlanRequest(provider)) throw new Error(`Unknown AI provider: ${provider}`);
+  const { model, apiKey, baseUrl } = engineSettings(settings, provider);
+  return {
+    provider,
+    config: PROVIDER_CATALOG[provider],
+    apiKey,
+    model,
+    // Fixed but for Ollama: a saved or synced address of another engine is never read.
+    baseUrl: resolveProviderEndpoint(provider, baseUrl),
+    // Priority is on unless turned off: without it a cleanup often outlasts its budget.
+    priority: provider === 'openai' && settings.openaiPriority !== false,
+    // Ollama follows the model memory setting.
+    keepAlive: provider === 'ollama' ? ollamaKeepAlive(settings.modelUnloadAfter) : null
+  };
 }
 
 /** Plan answers list every tab id once, so the budget grows with the window. */
@@ -1500,7 +1364,12 @@ async function requestGeminiJson(request, { system, user, geminiSchema, outputBu
       throw error;
     }
     return response.json();
-  }, { signal, usageContext: recordUsage ? { provider: 'gemini_api' } : null, onDispatch });
+  }, {
+    signal,
+    usageContext: recordUsage ? { provider: 'gemini_api' } : null,
+    onDispatch,
+    beforeSend: () => requireHostAccess('gemini_api', endpoint)
+  });
 
   // A blocked prompt has no candidate; a blocked or cut-off answer says so in its finish reason.
   const finishReason = data?.candidates?.[0]?.finishReason;
@@ -1578,15 +1447,19 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
   }, async response => {
     if (!response.ok) {
       const { detail, param } = await readApiError(response);
-      const error = new Error(`${config.name} API HTTP ${response.status}: ${detail}`);
-      error.status = response.status;
+      const error = httpFailure(provider, response.status, `${config.name} API HTTP ${response.status}: ${detail}`);
       error.param = param;
       // A model or snapshot without Structured Outputs rejects the schema.
       if (strict && rejectsResponseFormat(error)) error.schemaRejected = true;
       throw error;
     }
     return response.json();
-  }, { signal, usageContext: recordUsage ? { provider } : null, onDispatch });
+  }, {
+    signal,
+    usageContext: recordUsage ? { provider } : null,
+    onDispatch,
+    beforeSend: () => requireHostAccess(provider, endpoint)
+  });
 
   const choice = data?.choices?.[0];
   if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) throw incompleteAnswerError(config.name, 'refusal');
@@ -1723,8 +1596,8 @@ async function requestAnthropicJson(request, { system, user, jsonSchema, outputB
   const body = buildAnthropicBody({ model, system, user, jsonSchema, maxTokens: outputBudget, reasoningEffort, jsonMode });
   const headers = anthropicHeaders(apiKey, { fallback: Boolean(body.fallbacks), json: true });
 
-  // Without the optional host permission nothing is sent (D48). The grant is
-  // checked again immediately before every POST, the repeat included.
+  // Without the host permission nothing is sent. The grant is checked again
+  // immediately before every POST, the repeat included.
   const send = async payload => {
     try {
       return await fetchProviderRequest(`${baseUrl}/messages`, {
@@ -1754,7 +1627,7 @@ async function requestAnthropicJson(request, { system, user, jsonSchema, outputB
         signal,
         usageContext: recordUsage ? { provider } : null,
         onDispatch,
-        beforeSend: () => requireHostAccess(provider)
+        beforeSend: () => requireHostAccess(provider, baseUrl)
       });
     } catch (error) {
       throw safeAnthropicError(error);
@@ -1901,7 +1774,7 @@ async function rememberPlanJsonMode(identity, { persist }) {
  * Returns {json, meta, shared: false}; `json` is the raw answer for planner.enforcePlan.
  */
 export async function planWindowWithCloud(pool, limit, settings, { signal = null, trace = noopTrace, recordUsage = true, onDispatch = null } = {}) {
-  if (!isCloudProvider(settings?.provider)) throw new Error(`No plan request for ${settings?.provider || 'this engine'}`);
+  if (!sendsPlanRequest(settings?.provider)) throw new Error(`No plan request for ${settings?.provider || 'this engine'}`);
   const tabs = Array.isArray(pool) ? pool : [];
   const folders = Math.max(1, Math.floor(Number(limit) || 1));
   const { provider, model } = resolveProviderRequest(settings);

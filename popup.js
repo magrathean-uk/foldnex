@@ -3,28 +3,37 @@
  */
 
 import { LearningCache, PlanOfferStore } from './src/cache-engine.js';
+import { describeEngineElsewhere } from './src/effective-behaviour.js';
 import { describeCommand } from './src/shortcuts.js';
 import {
-  ANTHROPIC_HOST,
-  CLOUD_PROVIDER_MODES,
   PROVIDER_CATALOG,
   LEGACY_PROVIDERS,
-  getEffectiveReasoningEffort,
-  getReasoningEffortOptions,
+  engineSettings,
   hasProviderHostAccess,
   isOpenAIResponsesOnlyModel,
-  providerHostPermission,
+  providerHost,
   requestProviderHostAccess,
   planReasoningEffort,
-  isLoopbackUrl,
   providerSettingKey,
   resolveProvider,
-  resolveProviderEndpoint
+  resolveProviderEndpoint,
+  sendsPlanRequest,
+  sendsTabData,
+  setupAnswerFor
 } from './src/ai-engine.js';
-import { isLocalOllama } from './src/background-classifier.js';
 import { findDuplicateTabs, getGroupableTabs, usesPlanRequest } from './src/grouper.js';
-import { describeLateFailure, describeOfferOrigin, describeResult, isReusedResult, plural } from './src/result-text.js';
-import { hasOpenaiProfile, loadSettings, saveEngineChoice } from './src/settings.js';
+import { describeLateFailure, describeOfferOrigin, describeResult, isReusedResult, OLLAMA_ORIGINS_SETTING, plural } from './src/result-text.js';
+import {
+  confirmEngineHere,
+  ENGINE_HERE_KEY,
+  engineToConfirm,
+  hasOpenaiProfile,
+  loadSettings,
+  OPENAI_ADDRESS_NOTICE_KEY,
+  saveEngineChoice,
+  saveGroupingStrategy,
+  settingsHere
+} from './src/settings.js';
 
 // DOM elements
 const tabCountLabel = document.getElementById('tabCountLabel');
@@ -49,6 +58,9 @@ const engineNoteAction = document.getElementById('engineNoteAction');
 const engineNoteActions = document.getElementById('engineNoteActions');
 const btnNoteSettings = document.getElementById('btnNoteSettings');
 const btnUseOffline = document.getElementById('btnUseOffline');
+const engineNotice = document.getElementById('engineNotice');
+const engineNoticeText = document.getElementById('engineNoticeText');
+const btnEngineNotice = document.getElementById('btnEngineNotice');
 const btnEngineRow = document.getElementById('btnEngineRow');
 const enginePanel = document.getElementById('enginePanel');
 const engineStrategyLabel = document.getElementById('engineStrategyLabel');
@@ -82,20 +94,13 @@ const btnRetryOffer = document.getElementById('btnRetryOffer');
 const planOfferTitle = document.getElementById('planOfferTitle');
 const planOfferDetail = document.getElementById('planOfferDetail');
 const planOfferGroups = document.getElementById('planOfferGroups');
-const providerPreferenceKeys = Object.entries(PROVIDER_CATALOG).flatMap(([id, config]) => {
-  if (id === 'gemini_api') return ['geminiModel', 'geminiReasoningEffort'];
-  if (config.mode === 'compatible') return [providerSettingKey(id, 'model'), providerSettingKey(id, 'reasoningEffort'), providerSettingKey(id, 'baseUrl')];
-  if (config.mode === 'anthropic') return [providerSettingKey(id, 'model'), providerSettingKey(id, 'reasoningEffort')];
-  return [];
-});
 const OLLAMA_BASE_URL_KEY = providerSettingKey('ollama', 'baseUrl');
-// Engines that send tab data to a provider: Gemini, Anthropic and compatible APIs except Ollama.
-const CLOUD_PROVIDERS = Object.keys(PROVIDER_CATALOG).filter(id => {
-  const config = PROVIDER_CATALOG[id];
-  return CLOUD_PROVIDER_MODES.includes(config.mode) && !config.local;
-});
-
-const HOST_ACCESS_HINT = `Allow access to ${ANTHROPIC_HOST} in Settings. Until then tabs are grouped on this device and nothing is sent.`;
+const providerPreferenceKeys = [
+  ...Object.keys(PROVIDER_CATALOG).filter(sendsPlanRequest).map(id => providerSettingKey(id, 'model')),
+  OLLAMA_BASE_URL_KEY
+];
+// Engines that need a key and send tab data to a provider; Ollama runs on this device.
+const CLOUD_PROVIDERS = Object.keys(PROVIDER_CATALOG).filter(id => sendsTabData({ provider: id }));
 let setupBusy = false;
 let latestPopupRun = null;
 let engineStatusRevision = 0;
@@ -253,7 +258,7 @@ function showPlanOffer(visible, { offer = undefined, failed = false } = {}) {
     planOfferDetail.textContent = 'Nothing has changed in this window.';
   } else {
     planOfferTitle.textContent = 'Late grouping ready.';
-    const settings = loadedSettings || {};
+    const settings = runSettings();
     const madeWith = lastOffer?.madeWith || {};
     const proposed = Number.isInteger(known) && known > 0
       ? `${plural(known, 'group is', 'groups are')} proposed${lastOffer?.createdAt ? `, found ${ageOf(lastOffer.createdAt)}` : ''}. `
@@ -262,7 +267,7 @@ function showPlanOffer(visible, { offer = undefined, failed = false } = {}) {
       ? `${describeOfferOrigin({
         madeWith,
         engineName: engineName(madeWith.provider),
-        sameEngine: madeWith.provider === resolveProvider(settings.provider),
+        sameEngine: madeWith.provider === settings.provider,
         sameStrategy: (madeWith.strategy === 'site') === (settings.groupingStrategy === 'site')
       })} Keep current drops it.`
       : `${proposed}Your current grouping stays in place until you apply it. Keep current drops the late one.`;
@@ -507,7 +512,7 @@ function windowLine(facts) {
   const { closing, kept, loading, groupableAfter, loose, groups } = facts;
   // Groups are there already: a full cleanup sorts their tabs again too.
   const again = groups > 0 && groupableAfter >= 2;
-  const mayKeep = !popupIncognito && usesPlanRequest(loadedSettings || {});
+  const mayKeep = !popupIncognito && usesPlanRequest(runSettings());
   const present = groups === 1 ? 'the group here, even if you made it' : 'the groups here, including any you made';
   const sortsAgain = which => (mayKeep
     ? `may sort ${which} again and rename or replace ${present}.`
@@ -581,8 +586,8 @@ function engineName(provider) {
  * recipient, what is sent and that it may charge.
  */
 function destinationLine() {
-  const settings = loadedSettings || {};
-  const provider = resolveProvider(settings.provider);
+  const settings = runSettings();
+  const { provider } = settings;
   const strategy = settings.groupingStrategy === 'site' ? 'site' : 'task';
   if (strategy === 'site') return 'Grouping stays on this device: By site category sends nothing.';
   if (popupIncognito) return 'Grouping stays on this device: private windows send nothing.';
@@ -594,14 +599,10 @@ function destinationLine() {
   if (LOCAL_BADGES.has(engineBadge.textContent)) {
     return `Grouping stays on this device for now: ${name} is not ready (${engineBadge.textContent.toLowerCase()}), so nothing is sent.`;
   }
-  const endpoint = provider === 'ollama' ? requestEndpoint(settings, provider) : null;
   const sent = 'page titles and shortened addresses';
   const kept = ' Tabs covered by your rules and tabs of social sites are not sent.';
-  if (provider === 'ollama' && endpoint && isLoopbackUrl(endpoint)) {
+  if (provider === 'ollama') {
     return `May send ${sent} to the Ollama server on this device, which can itself run cloud models.${kept}`;
-  }
-  if (provider === 'ollama' && endpoint) {
-    return `May send ${sent} to a remote Ollama server at ${new URL(endpoint).host}. It may charge for the request.${kept}`;
   }
   return `May send ${sent} to ${name}, which may charge for it.${kept}`;
 }
@@ -786,7 +787,8 @@ let engineProblem = null;
 /** What went wrong with the last request, what happened to the tabs, then what to do. */
 const LAST_RUN_FAILURES = {
   auth: ['danger', 'Last run: key rejected', name => `${name} did not accept your API key`, 'Check the key in Settings.', true],
-  quota: ['warning', 'Last run: limit reached', name => `${name} reported that a usage limit was reached`, 'Check your account there before you try again.'],
+  origin: ['warning', 'Last run: refused', () => 'Ollama refused the extension', `Start it with ${OLLAMA_ORIGINS_SETTING} and try again.`],
+  quota: ['warning', 'Last run: limit reached', name => `${name} reported that a usage limit was reached or that your credit is used up`, 'Check your account there before you try again.'],
   timeout: ['warning', 'Last run: timed out', name => `${name} did not answer in time`, 'Try again or choose another engine.'],
   permission: ['warning', 'Last run: access needed', name => `Chrome did not allow access to ${name}`, 'Allow it in Settings.', true],
   refusal: ['warning', 'Last run: declined', name => `${name} declined the last request`, 'Try again or choose another model.'],
@@ -804,7 +806,10 @@ function renderConfiguredProvider(lastRun, provider, model) {
   engineHint.textContent += ' Connection not verified.';
   if (lastRun?.provider !== provider || lastRun.strategy !== 'task' || lastRun.model !== model) return;
   if (!Object.hasOwn(LAST_RUN_FAILURES, lastRun.fallbackCode ?? '')) return;
-  const [level, word, reason, advice, fix = false] = LAST_RUN_FAILURES[lastRun.fallbackCode];
+  const [level, word, reason, usualAdvice, fix = false] = LAST_RUN_FAILURES[lastRun.fallbackCode];
+  // Nothing of the network lies between Chrome and a server on this device.
+  const advice = provider === 'ollama' && lastRun.fallbackCode === 'network'
+    ? `Check that it is running and was started with ${OLLAMA_ORIGINS_SETTING}.` : usualAdvice;
   engineBadge.className = `badge ${level}`;
   engineBadge.textContent = word;
   const httpStatus = fallbackHttpStatus(lastRun.fallbackDetail ?? lastRun.fallbackReason);
@@ -823,6 +828,8 @@ function showKeyMissing(provider) {
 // The settings the status last showed: the setup click asks Chrome for host
 // access from it, synchronously, before any storage read can spend the gesture.
 let loadedSettings = null;
+/** The same settings as a cleanup here runs with them: an engine chosen only on another computer is not used. */
+const runSettings = () => settingsHere(loadedSettings);
 
 // The setup card takes clicks only once the status has loaded the settings its
 // host-access request is made from; before that a click would find the saved
@@ -866,8 +873,19 @@ const LOCAL_BADGES = new Set(['Local', 'Local · no AI', 'Key missing', 'Access 
 
 /** Name the action beside a reused result: a new request to the engine, or a new local grouping. */
 function renderFreshAction() {
-  const sends = !popupIncognito && usesPlanRequest(loadedSettings || {}) && !LOCAL_BADGES.has(engineBadge.textContent);
+  const sends = !popupIncognito && usesPlanRequest(runSettings()) && !LOCAL_BADGES.has(engineBadge.textContent);
   btnFreshPlan.textContent = sends ? 'Ask for a new plan' : 'Group again from scratch';
+}
+
+const OPENAI_MOVED = 'Foldnex now groups on this device. Your OpenAI engine was set to another server, and that address is no longer used, so nothing is sent to OpenAI.';
+
+/** The notice under the engine row that waits for an answer: use an engine chosen elsewhere, or dismiss why OpenAI was left. */
+function renderEngineNotice() {
+  const elsewhere = popupIncognito ? null : engineToConfirm(loadedSettings);
+  const moved = !popupIncognito && loadedSettings?.[OPENAI_ADDRESS_NOTICE_KEY] === true && resolveProvider(loadedSettings.provider) === 'offline';
+  engineNotice.classList.toggle('hidden', !elsewhere && !moved);
+  setText(engineNoticeText, elsewhere ? describeEngineElsewhere(engineName(elsewhere)) : moved ? OPENAI_MOVED : '');
+  setText(btnEngineNotice, elsewhere ? `Use ${engineName(elsewhere)} here too` : 'Dismiss');
 }
 
 /**
@@ -877,8 +895,8 @@ function renderFreshAction() {
  * while the row is open.
  */
 function renderEngineView() {
-  const settings = loadedSettings || {};
-  const provider = resolveProvider(settings.provider);
+  const settings = runSettings();
+  const { provider } = settings;
   const config = PROVIDER_CATALOG[provider];
   const strategy = settings.groupingStrategy === 'site' ? 'site' : 'task';
   engineStrategyLabel.textContent = strategy === 'site' ? 'By site category' : 'By task';
@@ -886,9 +904,7 @@ function renderEngineView() {
   if (strategy === 'site') summary = 'Local, no AI';
   else if (popupIncognito || provider === 'offline' || engineHint.textContent === OLLAMA_REFUSED_HINT) summary = 'Offline smart mode';
   else {
-    const model = provider === 'gemini_api'
-      ? settings.geminiModel || config.defaultModel
-      : settings[providerSettingKey(provider, 'model')] || config.defaultModel;
+    const { model } = engineSettings(settings, provider);
     summary = model ? `${config.name} · ${model}` : config.name;
   }
   engineSummary.textContent = summary;
@@ -911,6 +927,7 @@ function renderEngineView() {
   engineNoteActions.classList.toggle('hidden', !engineProblem?.fix && engineHint.textContent !== OLLAMA_REFUSED_HINT);
   engineNote.classList.toggle('hidden', !(wash || (open && hasHint)));
   renderFreshAction();
+  renderEngineNotice();
   // The offer names the engine to switch back to.
   if (lastOffer?.settingsChanged) showPlanOffer(true);
 }
@@ -925,12 +942,11 @@ async function updateEngineStatus() {
     readHistory ? chrome.storage.local.get('foldnex_last_run').catch(() => ({})) : {}
   ]);
   if (revision !== engineStatusRevision) return;
-  const secrets = syncSettings;
   loadedSettings = syncSettings;
   setSetupChoicesActive();
   const lastRun = readHistory ? latestPopupRun || runData.foldnex_last_run : null;
 
-  const provider = resolveProvider(syncSettings.provider);
+  const { provider } = runSettings();
   const groupingStrategy = syncSettings.groupingStrategy === 'site' ? 'site' : 'task';
   const config = PROVIDER_CATALOG[provider];
   strategyInputs.forEach(input => { input.checked = input.value === groupingStrategy; });
@@ -954,82 +970,51 @@ async function updateEngineStatus() {
     return;
   }
 
-  if (provider === 'gemini_api' || config.mode === 'compatible' || config.mode === 'anthropic') {
-    const model = provider === 'gemini_api'
-      ? syncSettings.geminiModel || config.defaultModel
-      : syncSettings[providerSettingKey(provider, 'model')] || config.defaultModel;
-    const savedEffort = provider === 'gemini_api'
-      ? syncSettings.geminiReasoningEffort
-      : syncSettings[providerSettingKey(provider, 'reasoningEffort')];
-    // By task, a cleanup sends one plan request at the model's lowest effort,
-    // whatever is saved; show the effort it sends.
-    const effort = groupingStrategy === 'task'
-      ? planReasoningEffort(provider, model)
-      : getEffectiveReasoningEffort(provider, model, savedEffort);
-    const adjustable = groupingStrategy !== 'task' && getReasoningEffortOptions(provider, model).length > 0;
+  const { model, apiKey } = engineSettings(syncSettings, provider);
+  if (sendsPlanRequest(provider)) {
+    // A cleanup sends one plan request at the model's lowest effort.
+    const effort = planReasoningEffort(provider, model);
     const effortLabel = provider === 'openai' && isOpenAIResponsesOnlyModel(model)
       ? 'Unavailable in Foldnex'
       : effort
-        ? `${effort[0].toUpperCase()}${effort.slice(1)}${adjustable ? '' : ' (fixed)'}`
+        ? `${effort[0].toUpperCase()}${effort.slice(1)} (fixed)`
         : 'Provider default';
     modelReasoningSummary.textContent = `${model} · Reasoning: ${effortLabel}`;
     modelReasoningSummary.title = modelReasoningSummary.textContent;
     modelReasoningSummary.classList.remove('hidden');
   }
 
-  const hasGeminiKey = Boolean(secrets.geminiApiKey);
-
-  if (provider === 'gemini_api') {
-    engineHint.textContent = 'Cloud mode sends tab titles (up to 160 characters) and host/path hints to Google Gemini when you group.';
-    if (hasGeminiKey) {
-      renderConfiguredProvider(lastRun, provider, syncSettings.geminiModel || config.defaultModel);
-    } else {
-      showKeyMissing(provider);
-    }
-  } else if (config.mode === 'anthropic') {
-    engineHint.textContent = `Cloud mode sends tab titles (up to 160 characters) and host/path hints to ${config.name} when you group.`;
-    // Without the optional host permission a cleanup sends nothing (D48).
-    const access = await hasProviderHostAccess(provider);
-    if (revision !== engineStatusRevision) return;
-    if (!access) {
-      engineBadge.className = 'badge warning';
-      engineBadge.textContent = 'Access needed';
-      engineProblem = { text: HOST_ACCESS_HINT, fix: true };
-    } else if (secrets[providerSettingKey(provider, 'apiKey')]) {
-      renderConfiguredProvider(lastRun, provider, syncSettings[providerSettingKey(provider, 'model')] || config.defaultModel);
-    } else {
-      showKeyMissing(provider);
-    }
-  } else if (config.mode === 'compatible') {
-    const endpoint = requestEndpoint(syncSettings, provider);
-    if (!endpoint) {
-      modelReasoningSummary.classList.add('hidden');
-      engineHint.textContent = OLLAMA_REFUSED_HINT;
-      engineBadge.className = 'badge ready';
-      engineBadge.textContent = 'Local';
-      return;
-    }
-    // Only Ollama keeps a saved address; a fixed provider is named alone.
-    engineHint.textContent = isLoopbackUrl(endpoint)
-      ? 'Sends tab titles and host/path hints to the Ollama server on this device when you group. That server can itself run cloud models.'
-      : provider === 'ollama'
-        ? `Legacy remote Ollama sends eligible tab titles (up to 160 characters) and host/path hints to Ollama at ${new URL(endpoint).host} during By task cleanup in regular windows.`
-        : `Cloud mode sends tab titles (up to 160 characters) and host/path hints to ${config.name} when you group.`;
-    const apiKey = secrets[providerSettingKey(provider, 'apiKey')];
-    const hasAuth = Boolean(apiKey || (provider === 'openai' && secrets.openaiOAuthToken));
-    if (provider === 'openai' && isOpenAIResponsesOnlyModel(syncSettings.openaiModel || config.defaultModel)) {
-      engineBadge.className = 'badge danger';
-      engineBadge.textContent = 'Model unavailable';
-      engineProblem = { text: 'Foldnex cannot use this OpenAI model. Choose a Chat Completions model in Settings.', fix: true };
-    } else if (hasAuth || config.keyOptional) {
-      renderConfiguredProvider(lastRun, provider, syncSettings[providerSettingKey(provider, 'model')] || config.defaultModel);
-    } else {
-      showKeyMissing(provider);
-    }
-  } else if (provider === 'offline') {
+  if (provider === 'offline') {
     engineHint.textContent = '';
     engineBadge.className = 'badge ready';
     engineBadge.textContent = 'Local';
+    return;
+  }
+  if (!requestEndpoint(syncSettings, provider)) {
+    modelReasoningSummary.classList.add('hidden');
+    engineHint.textContent = OLLAMA_REFUSED_HINT;
+    engineBadge.className = 'badge ready';
+    engineBadge.textContent = 'Local';
+    return;
+  }
+  // Without access to its host a cleanup sends nothing.
+  const access = await hasProviderHostAccess(provider, syncSettings[OLLAMA_BASE_URL_KEY]);
+  if (revision !== engineStatusRevision) return;
+  engineHint.textContent = provider === 'ollama'
+    ? 'Sends tab titles and host/path hints to the Ollama server on this device when you group. That server can itself run cloud models.'
+    : `Cloud mode sends tab titles (up to 160 characters) and host/path hints to ${config.name} when you group.`;
+  if (provider === 'openai' && isOpenAIResponsesOnlyModel(model)) {
+    engineBadge.className = 'badge danger';
+    engineBadge.textContent = 'Model unavailable';
+    engineProblem = { text: 'Foldnex cannot use this OpenAI model. Choose a Chat Completions model in Settings.', fix: true };
+  } else if (!apiKey && !config.keyOptional) {
+    showKeyMissing(provider);
+  } else if (!access) {
+    engineBadge.className = 'badge warning';
+    engineBadge.textContent = 'Access needed';
+    engineProblem = { text: `Allow access to ${providerHost(provider)} in Settings. Until then tabs are grouped on this device and nothing is sent.`, fix: true };
+  } else {
+    renderConfiguredProvider(lastRun, provider, model);
   }
 }
 
@@ -1086,17 +1071,6 @@ function lastCleanupWhen(timestamp) {
   return new Date(Number(timestamp)).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
-/** Setup choice that matches a saved engine: cloud, offline, or keep (Ollama). */
-function setupChoiceFor(provider) {
-  if (provider === 'offline') return 'offline';
-  if (provider === 'ollama') return 'keep';
-  return CLOUD_PROVIDERS.includes(provider) ? 'cloud' : null;
-}
-
-function apiKeyStorageKey(provider) {
-  return provider === 'gemini_api' ? 'geminiApiKey' : providerSettingKey(provider, 'apiKey');
-}
-
 /**
  * Show the first-run card until a choice is saved. An engine already saved
  * by an earlier version is marked Current.
@@ -1108,7 +1082,8 @@ async function refreshSetupCard() {
     return;
   }
   // A saved engine that no longer exists (Gemini Nano) shows as Offline smart mode.
-  const current = settings.provider ? setupChoiceFor(resolveProvider(settings.provider)) : null;
+  const engine = resolveProvider(settings.provider);
+  const current = !settings.provider ? null : engine === 'ollama' ? 'keep' : setupAnswerFor({ provider: engine });
   setupChoices.forEach(choice => {
     if (choice === setupKeepChoice) return;
     const isCurrent = choice.dataset.choice === current;
@@ -1122,14 +1097,10 @@ async function refreshSetupCard() {
   setupCloudCopy.textContent = keyed
     ? `Reuses your saved ${PROVIDER_CATALOG[keyed].name} key.`
     : 'Use your own API key to connect to a cloud provider.';
-  // Ollama at another address is not on this device: say where titles go.
-  const ollamaEndpoint = requestEndpoint(settings, 'ollama');
   setSetupChoicesActive();
-  setupKeepCopy.textContent = current !== 'keep' || (ollamaEndpoint && isLoopbackUrl(ollamaEndpoint))
+  setupKeepCopy.textContent = current !== 'keep' || requestEndpoint(settings, 'ollama')
     ? 'Runs through the Ollama server on this device, which can itself run cloud models.'
-    : ollamaEndpoint
-      ? `Runs through your Ollama server at another address (${new URL(ollamaEndpoint).host}). Eligible page titles and a short site hint are sent during By task cleanup in regular windows.`
-      : OLLAMA_REFUSED_HINT;
+    : OLLAMA_REFUSED_HINT;
   setupCard.classList.remove('hidden');
 }
 
@@ -1160,7 +1131,7 @@ function finishSetup(message) {
 
 /** The cloud engine a setup click would use: the current one, OpenAI, then any other with a saved key. */
 function keyedCloudProvider(settings) {
-  const hasKey = id => Boolean(settings[apiKeyStorageKey(id)] || (id === 'openai' && settings.openaiOAuthToken));
+  const hasKey = id => Boolean(engineSettings(settings, id).apiKey);
   return [settings.provider, 'openai', ...CLOUD_PROVIDERS]
     .find(id => CLOUD_PROVIDERS.includes(id) && hasKey(id));
 }
@@ -1171,16 +1142,16 @@ function keyedCloudProvider(settings) {
  * unchanged and open Settings so the user can add a key.
  */
 async function chooseCloudSetup() {
-  // Anthropic's host is optional: ask on this click, first and synchronously,
-  // from the settings the status already loaded (the user's gesture ends at
-  // the first slow await). A saved key the popup had not seen is asked for below.
+  // Ask for the provider's host on this click, first and synchronously, from
+  // the settings the status already loaded (the user's gesture ends at the
+  // first slow await). A saved key the popup had not seen is asked for below.
   const guess = loadedSettings ? keyedCloudProvider(loadedSettings) : null;
-  let access = guess ? requestProviderHostAccess(guess) : null;
+  const access = guess ? requestProviderHostAccess(guess) : null;
   const secrets = await loadSettings();
   const keyed = keyedCloudProvider(secrets);
   if (keyed) {
-    await saveEngineChoice({ provider: keyed, setupChoice: 'cloud' });
-    if (keyed !== guess && providerHostPermission(keyed) && !(await hasProviderHostAccess(keyed))) {
+    await saveEngineChoice({ provider: keyed, setupChoice: setupAnswerFor({ provider: keyed }) });
+    if (keyed !== guess && !(await hasProviderHostAccess(keyed))) {
       // The fresh read picked an engine needing access the click did not ask for, Chrome has
       // not granted it and the gesture is spent: Settings asks from a new click.
       loadedSettings = secrets;
@@ -1195,7 +1166,8 @@ async function chooseCloudSetup() {
   }
   await saveEngineChoice({ setupChoice: 'cloud' });
   finishSetup('Add an API key in Settings to finish.');
-  await openSettingsSection('engine');
+  // An active cloud engine without its key shows its own form; otherwise a draft of OpenAI opens.
+  await openSettingsSection(sendsTabData(secrets) ? 'engine' : 'openai');
 }
 
 async function chooseSetup(choice) {
@@ -1205,9 +1177,11 @@ async function chooseSetup(choice) {
     await saveEngineChoice({ provider: 'offline', setupChoice: 'offline' });
     finishSetup('Offline smart mode chosen. Your tabs will be sorted on this device when you clean up.');
   } else if (choice === 'keep') {
+    // First, while the click is still the user's gesture.
+    const access = requestProviderHostAccess('ollama', loadedSettings?.[OLLAMA_BASE_URL_KEY]);
     const settings = await chrome.storage.sync.get(['provider', OLLAMA_BASE_URL_KEY]);
-    await saveEngineChoice({ setupChoice: isLocalOllama(settings) ? 'offline' : 'cloud' });
-    finishSetup('Keeping Ollama.');
+    await saveEngineChoice({ setupChoice: setupAnswerFor(settings) });
+    finishSetup(await access ? 'Keeping Ollama.' : 'Keeping Ollama. Allow its access in Settings; until then tabs are grouped on this device.');
   }
 }
 
@@ -1511,19 +1485,19 @@ btnUngroup.addEventListener('click', async () => {
 strategyInputs.forEach(input => input.addEventListener('change', async () => {
   if (!input.checked) return;
   setReady('engine', 'pending');
-  await chrome.storage.sync.set({ groupingStrategy: input.value });
+  await saveGroupingStrategy(input.value);
   await refreshEngineStatus();
 }));
 
 providerSelect.addEventListener('change', async (e) => {
   const newProvider = e.target.value;
   setReady('engine', 'pending');
-  // First, while the change is still the user's gesture (D48).
-  const access = requestProviderHostAccess(newProvider);
+  // First, while the change is still the user's gesture.
+  const access = requestProviderHostAccess(newProvider, newProvider === 'ollama' ? loadedSettings?.[OLLAMA_BASE_URL_KEY] : '');
   if (newProvider === 'openai') {
     const settings = await loadSettings().catch(() => null);
     if (!settings) {
-      providerSelect.value = resolveProvider(loadedSettings?.provider);
+      providerSelect.value = runSettings().provider;
       refreshEngineStatus();
       showStatus('Could not check saved OpenAI settings. Try again.', 'error');
       return;
@@ -1534,7 +1508,10 @@ providerSelect.addEventListener('change', async (e) => {
       return;
     }
   }
-  await saveEngineChoice({ provider: newProvider });
+  await saveEngineChoice({
+    provider: newProvider,
+    setupChoice: setupAnswerFor({ provider: newProvider, [OLLAMA_BASE_URL_KEY]: loadedSettings?.[OLLAMA_BASE_URL_KEY] })
+  });
   await access;
   await refreshEngineStatus();
 });
@@ -1563,12 +1540,29 @@ btnEngineRow.addEventListener('click', () => {
 btnUseOffline.addEventListener('click', async () => {
   setReady('engine', 'pending');
   try {
-    await saveEngineChoice({ provider: 'offline' });
+    await saveEngineChoice({ provider: 'offline', setupChoice: 'offline' });
     // The note and this button go with the problem.
     btnEngineRow.focus({ preventScroll: true });
   } catch {
     showStatus('Could not save this choice. Try again or open Settings.', 'error');
   }
+  await refreshEngineStatus();
+});
+
+btnEngineNotice.addEventListener('click', async () => {
+  const provider = engineToConfirm(loadedSettings);
+  // First, while the click is still the user's gesture.
+  const access = provider && requestProviderHostAccess(provider, loadedSettings[OLLAMA_BASE_URL_KEY]);
+  setReady('engine', 'pending');
+  try {
+    if (provider) await confirmEngineHere(provider);
+    else await chrome.storage.sync.remove(OPENAI_ADDRESS_NOTICE_KEY);
+    // The notice and this button go with the answer.
+    btnEngineRow.focus({ preventScroll: true });
+  } catch {
+    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+  }
+  await access;
   await refreshEngineStatus();
 });
 
@@ -1579,14 +1573,17 @@ linkManageRules.addEventListener('click', (e) => {
   openSettingsSection('rules').catch(() => chrome.runtime.openOptionsPage());
 });
 
+function engineChanged() {
+  refreshEngineStatusSoon();
+  // A waiting plan belongs to the engine, model and strategy it was made with.
+  if (lastOffer) coalesced('offer', () => refreshPlanOffer(popupWindowId));
+}
+
 // Reactive Storage Synchronization across windows/popups
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === 'sync') {
-    if (changes.provider || changes.groupingStrategy || providerPreferenceKeys.some(key => changes[key])) {
-      refreshEngineStatusSoon();
-      // A waiting plan belongs to the engine, model and strategy it was made with.
-      if (lastOffer) coalesced('offer', () => refreshPlanOffer(popupWindowId));
-    }
+    if (changes.provider || changes.groupingStrategy || providerPreferenceKeys.some(key => changes[key])) engineChanged();
+    else if (changes[OPENAI_ADDRESS_NOTICE_KEY]) refreshEngineStatusSoon();
     if (changes.setupChoice || changes.provider || changes[OLLAMA_BASE_URL_KEY]) {
       refreshSetupCard().catch(() => {});
     }
@@ -1595,6 +1592,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     }
   }
   if (areaName === 'local') {
+    if (changes[ENGINE_HERE_KEY]) engineChanged();
     if (changes.foldnex_last_run) latestPopupRun = null;
     // The popup's own cleanup reads its record once, when it has ended.
     const runChanged = changes.foldnex_last_run && !cleanupRunning;

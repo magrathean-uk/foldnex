@@ -60,6 +60,7 @@ FILES=(
   src/cache-engine.js
   src/debug-trace.js
   src/embedder.js
+  src/group-policy.js
   src/group-state.js
   src/grouper.js
   src/label-vocabulary.js

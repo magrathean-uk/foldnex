@@ -210,7 +210,7 @@ test('a model that may think without being asked gets room for it; one known not
   }
 });
 
-test('Ollama on this device gets keep_alive from the unload setting; other servers and providers do not', async () => {
+test('Ollama gets keep_alive from the unload setting; other providers do not', async () => {
   assert.deepEqual(
     ['immediately', '2m', '5m', '15m', '60m', 'never', undefined, 'forever'].map(ollamaKeepAlive),
     [0, '2m', '5m', '15m', '60m', -1, '5m', '5m']
@@ -232,9 +232,7 @@ test('Ollama on this device gets keep_alive from the unload setting; other serve
     await plan({ provider: 'ollama', ollamaBaseUrl: 'http://127.0.0.1:11434/v1', modelUnloadAfter: 'never' });
     assert.equal(lastBody().keep_alive, -1);
 
-    // A server elsewhere and cloud providers keep their own policy.
-    await plan({ provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1', modelUnloadAfter: 'never' });
-    assert.equal('keep_alive' in lastBody(), false);
+    // Cloud providers keep their own policy.
     await plan({ provider: 'openai', openaiApiKey: 'test-only', modelUnloadAfter: 'never' });
     assert.equal('keep_alive' in lastBody(), false);
   } finally {

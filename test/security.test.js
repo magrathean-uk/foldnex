@@ -67,7 +67,7 @@ test('M1: a saved or synced endpoint never pairs a fixed provider key with anoth
   }
 });
 
-test('M1: an Ollama endpoint with userinfo, query or fragment, or plain HTTP off loopback, sends nothing', async () => {
+test('M1: an Ollama endpoint with userinfo, query or fragment, or on another computer, sends nothing', async () => {
   installStorage();
   const fetchLog = captureFetch();
   try {
@@ -79,13 +79,17 @@ test('M1: an Ollama endpoint with userinfo, query or fragment, or plain HTTP off
       'http://localhost:11434/v1?token=synthetic',
       'http://localhost:11434/v1#frag',
       'http://ollama.example:11434/v1',
+      'https://ollama.example.com/v1',
+      'http://localhost.example.com:11434/v1',
+      'localhost:11434',
       'not a url'
     ]) {
       await assert.rejects(listProviderModels('ollama', { baseUrl }), /endpoint/i, baseUrl);
       await assert.rejects(planWindowWithCloud(rows, 2, { provider: 'ollama', ollamaBaseUrl: baseUrl }, { recordUsage: false }), /endpoint/i, baseUrl);
     }
     assert.equal(fetchLog.requests.length, 0);
-    assert.equal(resolveProviderEndpoint('ollama', 'https://ollama.example/v1/'), 'https://ollama.example/v1');
+    assert.equal(resolveProviderEndpoint('ollama', 'https://localhost:8443/ollama/v1/'), 'https://localhost:8443/ollama/v1');
+    assert.equal(resolveProviderEndpoint('ollama', ' http://[::1]:8080 '), 'http://[::1]:8080/v1', 'an address without a path gets the one Ollama answers at');
     assert.equal(resolveProviderEndpoint('ollama', 'http://127.0.0.1:11434/v1'), 'http://127.0.0.1:11434/v1');
     assert.equal(resolveProviderEndpoint('ollama', ''), 'http://localhost:11434/v1');
   } finally {
