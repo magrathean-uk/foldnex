@@ -70,6 +70,28 @@ test('clusterTabs joins tabs that share distinctive title words and leaves stran
   assert.deepEqual(result.unassigned, [5]);
 });
 
+test('everyday words of other languages neither join unrelated tabs nor name a group', () => {
+  const unrelated = {
+    Dutch: ['Recept voor het avondeten', 'Subsidie voor het dakraam'],
+    Portuguese: ['Uma casa que não aquece', 'Uma bicicleta que não trava'],
+    Swedish: ['Surdeg för bröd utan ugn', 'Cykel för barn utan hjul'],
+    Polish: ['Jak wybrać rower dla dziecka', 'Jak obliczyć podatek dla firmy'],
+    Turkish: ['Evde ekmek için tarif', 'Kira sözleşmesi için örnek'],
+    Indonesian: ['Resep yang mudah untuk pemula', 'Sepeda yang ringan untuk anak'],
+    Russian: ['Закваска для хлеба', 'Билеты для поезда'],
+    Arabic: ['كيف تصلح الدراجة', 'كيف تطبخ الأرز']
+  };
+  for (const [language, titles] of Object.entries(unrelated)) {
+    const result = clusterTabs(titles.map((title, index) => tab(index + 1, title)));
+    assert.deepEqual(result.groups, [], language);
+    assert.deepEqual(result.unassigned, [1, 2], language);
+  }
+  // A shared subject still joins them, and names the group.
+  const tabs = [tab(1, 'Recept voor zuurdesem', 'https://one.example/x'), tab(2, 'Zuurdesem bakken voor beginners', 'https://two.example/y')];
+  const plan = planLocally(tabs);
+  assert.deepEqual(plan.groups.map(group => [group.name, group.tabIds]), [['Zuurdesem', [1, 2]]]);
+});
+
 test('clusterTabs with vectors joins tabs whose vectors agree even without shared words', () => {
   const tabs = [tab(1, 'Ferry timetable'), tab(2, 'Harbour crossing times'), tab(3, 'Mortgage calculator'), tab(4, 'Interest rates today')];
   const vectors = new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)]]);
@@ -230,6 +252,20 @@ test('attachTabs joins each new tab to the group it is most similar to', () => {
   const result = attachTabs(groups, [tabs[4], tabs[6]], tabsById);
   assert.deepEqual([...result.placed], [[5, 0], [7, 1]]);
   assert.deepEqual(result.unplaced, []);
+});
+
+test('attachTabs keeps adding matching tabs to a group that holds most or all of the window', () => {
+  const members = ['viewing checklist', 'rental contract', 'deposit rules', 'furniture delivery', 'broadband setup', 'neighbourhood map']
+    .map((rest, index) => tab(index + 1, `Lisbon apartment ${rest}`));
+  const groups = [{ tabIds: members.map(t => t.id) }];
+  const match = tab(8, 'Lisbon apartment parking permit');
+  const stranger = tab(9, 'Telescope eyepiece focus');
+  const most = [...members, tab(7, 'Sourdough starter troubleshooting'), match, stranger];
+  const result = attachTabs(groups, [match, stranger], new Map(most.map(t => [t.id, t])));
+  assert.deepEqual([...result.placed], [[8, 0]]);
+  assert.deepEqual(result.unplaced, [9]);
+  const all = [...members, match];
+  assert.deepEqual([...attachTabs(groups, [match], new Map(all.map(t => [t.id, t]))).placed], [[8, 0]]);
 });
 
 test('attachTabs leaves a tab out below the threshold', () => {

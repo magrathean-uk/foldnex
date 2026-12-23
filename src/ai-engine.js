@@ -904,7 +904,7 @@ const COUNTRY_LABEL_RULES = [
   { pattern: /\bfrance\b/i, code: 'fr' },
   { pattern: /\bgreece\b/i, code: 'gr' },
   { pattern: /\bhungary\b/i, code: 'hu' },
-  { pattern: /\bireland\b/i, code: 'ie' },
+  { pattern: /(?<!\bnorthern[\s-]+)\bireland\b/i, code: 'ie' },
   { pattern: /\biceland\b/i, code: 'is' },
   { pattern: /\bitaly\b/i, code: 'it' },
   { pattern: /\blithuania\b/i, code: 'lt' },
@@ -957,7 +957,10 @@ function countryCodeFromTab(tab) {
 
 /**
  * Return one issue string per group whose regional or country name contradicts
- * a member's country-code domain. Empty when every name is accurate.
+ * its members' country-code domains. A region name is contradicted by any
+ * member outside it. A country name is contradicted only when no member has
+ * that country's domain and more than half belong to one other country: a trip
+ * or a project may hold a page from elsewhere. Empty when every name is accurate.
  */
 export function findRegionalLabelIssues(groups, tabs) {
   if (!Array.isArray(tabs)) return [];
@@ -974,14 +977,20 @@ export function findRegionalLabelIssues(groups, tabs) {
       ...matchedRegionRules.flatMap(rule => rule.codes),
       ...matchedCountryRules.map(rule => rule.code)
     ]);
-    const outlierCodes = new Set();
-    for (const tabId of group.tabIds || []) {
+    const memberIds = group.tabIds || [];
+    const codeCounts = new Map();
+    for (const tabId of memberIds) {
       const code = countryCodeFromTab(tabsById.get(Number(tabId)));
-      if (code && !allowedCodes.has(code)) outlierCodes.add(code);
+      if (code) codeCounts.set(code, (codeCounts.get(code) || 0) + 1);
+    }
+    let outlierCodes = [...codeCounts.keys()].filter(code => !allowedCodes.has(code));
+    if (matchedRegionRules.length === 0) {
+      const hasNamedCountry = outlierCodes.length < codeCounts.size;
+      outlierCodes = hasNamedCountry ? [] : outlierCodes.filter(code => codeCounts.get(code) * 2 > memberIds.length);
     }
 
-    if (outlierCodes.size > 0) {
-      const outliers = [...outlierCodes].map(code => COUNTRY_CODE_NAMES.get(code)).join(', ');
+    if (outlierCodes.length > 0) {
+      const outliers = outlierCodes.map(code => COUNTRY_CODE_NAMES.get(code)).join(', ');
       issues.push(`The regional group "${name}" contains ${outliers} tabs outside its label; move them to the correct region or merge under an accurate broader name`);
     }
 
@@ -996,14 +1005,21 @@ export function findRegionalLabelIssues(groups, tabs) {
   return issues;
 }
 
+/** A name the person chose: a rule's or Socials' locked group, or a remembered rename. */
+function hasChosenName(group) {
+  return group?.locked === true || group?.nameSource === 'user' || group?.nameSource === 'memory-user';
+}
+
 export function assessGroupingQuality(groups, tabsOrCount) {
   const tabs = Array.isArray(tabsOrCount) ? tabsOrCount : null;
   const tabCount = tabs ? tabs.length : Number(tabsOrCount || 0);
   const range = getAdaptiveGroupRange(tabCount);
-  const issues = findRegionalLabelIssues(groups, tabs);
+  // Only names Foldnex or a model picked are judged; the size and count checks cover every group.
+  const judged = (groups || []).filter(group => !hasChosenName(group));
+  const issues = findRegionalLabelIssues(judged, tabs);
   const codes = new Set(issues.length > 0 ? ['regional'] : []);
   const values = {};
-  const genericOversize = (groups || []).find(group => (
+  const genericOversize = judged.find(group => (
     GENERIC_GROUP_NAMES.has(String(group.name || '').trim().toLowerCase()) &&
     (group.tabIds?.length || 0) > 2
   ));

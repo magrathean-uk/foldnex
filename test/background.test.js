@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, tabSetSignature, WindowPlanStore } from '../src/cache-engine.js';
-import { buildLockedGroups, getGroupableTabs, getRunScope, loadGroupingSettings, lockedPartitionKey } from '../src/grouper.js';
+import {
+  buildLockedGroups, executeTabGrouping, getGroupableTabs, getRunScope, loadGroupingSettings, lockedPartitionKey
+} from '../src/grouper.js';
 import {
   attachNewTab,
   createBackgroundClassifier,
@@ -540,6 +542,54 @@ test('Auto-group knows a Socials, rules or Review Later group by its members and
 });
 
 /* ------------------------------------------------------------------------ */
+/* Cleanup on a strip that already has groups                               */
+/* ------------------------------------------------------------------------ */
+
+test('a repeat cleanup keeps the live groups, leaves a collapsed one collapsed and moves only a new tab', async () => {
+  const W = 320;
+  const settings = { provider: 'offline', groupingStrategy: 'task' };
+  const tabs = makeTopicTabs(W, 32000, { food: 3, travel: 3 });
+  const { calls, groups } = installBrowser(tabs, { liveGroups: true });
+  await executeTabGrouping(W, settings);
+  const food = tabs[0].groupId;
+  const travel = tabs[3].groupId;
+  assert.ok(food !== -1 && travel !== -1 && food !== travel);
+  assert.deepEqual(calls.group.map(call => call.groupId), [undefined, undefined], 'an ungrouped strip gets new groups');
+  groups.find(group => group.id === food).collapsed = true;
+  groups.find(group => group.id === travel).collapsed = true;
+  calls.group.length = 0;
+  calls.update.length = 0;
+
+  const repeat = await executeTabGrouping(W, settings);
+  assert.equal(repeat.groupsCreated, 2);
+  assert.equal(repeat.outcome, 'complete');
+  assert.deepEqual(calls, { group: [], update: [] }, 'groups that are already right are not touched');
+
+  tabs.push({ ...makeTopicTabs(W, 32050, { food: 4 })[3], index: tabs.length });
+  await executeTabGrouping(W, settings);
+  assert.deepEqual(calls.group, [{ groupId: food, tabIds: [32053] }], 'only the new tab joins its live group');
+  assert.ok(calls.update.every(call => !('collapsed' in call)));
+  assert.deepEqual(groups.map(group => group.collapsed), [true, true]);
+});
+
+test('one live group is kept for one planned group only, and it takes the planned name', async () => {
+  const W = 321;
+  const tabs = makeTopicTabs(W, 32100, { food: 3, travel: 2 }).map(tab => ({ ...tab, groupId: 90 }));
+  const { calls, groups } = installBrowser(tabs, {
+    liveGroups: true, chromeGroups: [{ id: 90, windowId: W, title: 'Everything', color: 'grey', collapsed: true }]
+  });
+  const result = await executeTabGrouping(W, { provider: 'offline', groupingStrategy: 'task' });
+  const nameOf = id => result.groups.find(group => group.tabIds.includes(id)).name;
+  assert.ok(tabs.slice(0, 3).every(tab => tab.groupId === 90), 'the larger part keeps the live group');
+  assert.equal(groups.find(group => group.id === 90).title, nameOf(32100));
+  assert.equal(groups.find(group => group.id === 90).collapsed, true);
+  assert.equal(calls.group.length, 1);
+  assert.deepEqual([...calls.group[0].tabIds].sort(), [32103, 32104]);
+  assert.equal('groupId' in calls.group[0], false, 'the other part gets a group of its own');
+  assert.equal(groups.find(group => group.id === tabs[3].groupId).title, nameOf(32103));
+});
+
+/* ------------------------------------------------------------------------ */
 /* Service worker wiring                                                    */
 /* ------------------------------------------------------------------------ */
 
@@ -591,6 +641,42 @@ test('the worker resolves private group members before reading or writing group-
   assert.deepEqual(Object.keys(session).filter(key => /^foldnex_(expected_group_update|group_title_baseline)_/.test(key)), []);
   assert.ok(!(PlanMemory.STORAGE_KEY in local));
   assert.deepEqual(local[LearningCache.STORAGE_KEY] || [], []);
+});
+
+test('a colour picked after naming a group is learned and survives the next cleanup; one on an automatic name is not', async () => {
+  const W = 322;
+  const tabs = makeTopicTabs(W, 32200, { food: 3 }).map(tab => ({ ...tab, groupId: 71 }));
+  const group = { id: 71, windowId: W, title: 'Food & Recipes', color: 'orange' };
+  const { session } = installBrowser(tabs, { chromeGroups: [group] });
+  const listeners = installWorkerEvents();
+  await import('../background.js?colour-after-name');
+  assert.ok(await waitFor(() => session.foldnex_group_title_baseline_71 === 'Food & Recipes'));
+  const learned = async () => (await PlanMemory.read()).names.map(record => [record.n, record.c]);
+
+  await listeners.groupUpdated({ ...group, color: 'cyan' });
+  await listeners.groupUpdated({ ...group, color: 'red' });
+  assert.deepEqual(await learned(), [], 'a colour does not turn an automatic name into the user\'s');
+
+  const named = { ...group, title: 'Weeknight Dinners', color: 'red' };
+  await listeners.groupUpdated(named);
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'red']]);
+  await listeners.groupUpdated({ ...named, color: 'purple' });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'purple']]);
+
+  const result = await executeTabGrouping(W, { provider: 'offline', groupingStrategy: 'task' });
+  assert.deepEqual(result.groups.map(item => [item.name, item.color]), [['Weeknight Dinners', 'purple']]);
+
+  // Foldnex's own update is not a choice, and the colour picked after it is.
+  await listeners.groupUpdated({ ...named, color: 'purple' });
+  await listeners.groupUpdated({ ...named, color: 'green' });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'green']]);
+
+  // A new browser session knows no colour yet: the remembered one tells a pick from a collapse.
+  delete session.foldnex_group_color_baseline_71;
+  await listeners.groupUpdated({ ...named, color: 'pink' });
+  assert.deepEqual(await learned(), [['Weeknight Dinners', 'pink']]);
+  listeners.groupRemoved({ id: 71 });
+  assert.ok(await waitFor(() => !Object.keys(session).some(key => key.endsWith('_71'))), 'a closed group leaves no state');
 });
 
 test('the first worker run of a browser session treats early tab events as restored tabs', async () => {
