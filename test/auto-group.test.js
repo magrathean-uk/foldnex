@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { WindowPlanStore } from '../src/cache-engine.js';
 import { makeArea, sleep } from './plan-harness.js';
 
 const CODING = 9001;
@@ -142,4 +143,39 @@ test('Auto-group on a profile still saved on Gemini Nano places by the same loca
   }
   assert.deepEqual(worker.requests, []);
   assert.equal(promptApi, 0);
+});
+
+test('a badge that cannot be shown keeps neither the operation lock nor the Auto-group pause', async () => {
+  const sync = { provider: 'offline', groupingStrategy: 'task', autoGroupNewTabs: true, setupChoice: 'offline' };
+  const worker = installWorker(64, sync);
+  const original = globalThis.setTimeout;
+  let refused = 0;
+  // The badge's expiry timers alone throw, as Chrome's setTimeout does when it is called on another object.
+  globalThis.setTimeout = (callback, ms, ...args) => {
+    if ([2200, 3000, 3500].includes(ms)) {
+      refused++;
+      throw new TypeError('Illegal invocation');
+    }
+    return original(callback, ms, ...args);
+  };
+  const message = body => new Promise(resolve => worker.listeners.message(body, {}, resolve));
+  const strip = worker.tabs.map(item => [item, item.groupId]);
+  try {
+    await import('../background.js?auto-group-badge-error');
+    let id = 6450;
+    for (const type of ['TRIGGER_GROUPING', 'UNGROUP_ALL', 'APPLY_PLAN_OFFER']) {
+      const before = refused;
+      assert.equal((await message({ type, windowId: 64 })).success, true, `${type} is answered and not refused as busy`);
+      await sleep(20);
+      assert.ok(refused > before, `${type} met the badge error`);
+      // The groups as they were, so that the next tab has one to join.
+      for (const [item, groupId] of strip) item.groupId = groupId;
+      await WindowPlanStore.remove(64);
+      const opened = await worker.open(id++, 'React hooks testing library guide');
+      assert.equal(opened.groupId, CODING, `Auto-group works again after ${type}`);
+    }
+  } finally {
+    globalThis.setTimeout = original;
+    await settle(worker, sync);
+  }
 });

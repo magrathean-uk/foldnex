@@ -368,7 +368,7 @@ test('nested pauses hold Auto-group until the last resume, and a settings change
     await load();
     assert.deepEqual(attached, [], 'still paused');
     classifier.resume();
-    await load();
+    assert.ok(await waitFor(() => attached.length > 0), 'the skipped load is tried without a second event');
     assert.deepEqual(attached, [tab.id]);
 
     // A settings change retires old admissions and leaves a cleanup hold in force.
@@ -379,8 +379,133 @@ test('nested pauses hold Auto-group until the last resume, and a settings change
     await load();
     assert.deepEqual(attached, [tab.id], 'an existing cleanup hold remains in force');
     classifier.resume();
-    await load();
+    assert.ok(await waitFor(() => attached.length > 1));
     assert.deepEqual(attached, [tab.id, tab.id]);
+  } finally {
+    classifier.pause();
+  }
+});
+
+test('an attach that was overtaken or refused gets one more try without a new event, and a taken-out tab none', async () => {
+  const W = 220;
+  const tabs = makeTopicTabs(W, 22000, { food: 4 });
+  installBrowser(tabs);
+  const [retitled, refused, busy, ungrouped] = tabs;
+  const on = { autoGroup: true };
+  const tries = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const { classifier, tracker } = recordingClassifier({
+    retryMs: 20,
+    attach: async id => {
+      tries.push(id);
+      const count = tries.filter(item => item === id).length;
+      if (id === refused.id) throw new Error('Tabs cannot be edited right now');
+      if (id === busy.id && count === 1) await held;
+      return count === 1 ? { placed: false, reason: 'moved' } : { placed: true };
+    }
+  });
+  const triesOf = tab => tries.filter(id => id === tab.id).length;
+  const load = tab => classifier.noteTabUpdated(tab.id, { status: 'complete' }, { ...tab }, on);
+  try {
+    for (const tab of tabs) await tracker.markNew(tab.id);
+    await load(retitled);
+    await load(refused);
+    // A title that arrives while the attempt runs is refused as an event.
+    const running = load(busy);
+    assert.ok(await waitFor(() => triesOf(busy) === 1));
+    await classifier.noteTabUpdated(busy.id, { title: 'Kitchen notes' }, { ...busy, title: 'Kitchen notes' }, on);
+    release();
+    await running;
+    assert.ok(await waitFor(() => [retitled, refused, busy].every(tab => triesOf(tab) === 2)));
+
+    // Skipped during an Ungroup: its tabs stay out after the pause.
+    classifier.pause();
+    await load(ungrouped);
+    await classifier.noteWindowUngrouped(W);
+    classifier.resume();
+    await sleep(100);
+    assert.equal(triesOf(ungrouped), 0);
+    assert.deepEqual([retitled, refused, busy].map(triesOf), [2, 2, 2], 'one more try, not a loop');
+  } finally {
+    classifier.pause();
+  }
+});
+
+test('a second try cut short by a pause is tried again, even when it settles after the pause has ended', async () => {
+  const W = 224;
+  const [tab] = makeTopicTabs(W, 22400, { food: 1 });
+  installBrowser([tab]);
+  let tries = 0;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const { classifier, tracker } = recordingClassifier({
+    retryMs: 20,
+    attach: async (id, { signal }) => {
+      const count = ++tries;
+      if (count === 1) return { placed: false, reason: 'moved' };
+      if (count > 2) return { placed: true };
+      await held;
+      return { placed: false, reason: signal.aborted ? 'cancelled' : 'no_match' };
+    }
+  });
+  try {
+    await tracker.markNew(tab.id);
+    await classifier.noteTabUpdated(tab.id, { status: 'complete' }, { ...tab }, { autoGroup: true });
+    assert.ok(await waitFor(() => tries === 2), 'the second try runs');
+
+    // A cleanup that stopped waiting for the attach: it ends while the try is still out.
+    classifier.pause();
+    classifier.resume();
+    await sleep(60);
+    assert.equal(tries, 2, 'nothing starts while the try is still out');
+    release();
+    assert.ok(await waitFor(() => tries === 3), 'the cancelled try is made up for');
+    await classifier.whenIdle();
+    assert.deepEqual(await tracker.candidateIds(), [], 'the tab is placed');
+    await sleep(60);
+    assert.equal(tries, 3, 'and not tried again');
+  } finally {
+    classifier.pause();
+  }
+});
+
+test('an event refused during a tab\'s own attach still gets its try when another tab\'s retry comes first', async () => {
+  const W = 225;
+  const tabs = makeTopicTabs(W, 22500, { food: 2 });
+  installBrowser(tabs);
+  const [slow, other] = tabs;
+  const on = { autoGroup: true };
+  const tries = [];
+  const triesOf = tab => tries.filter(id => id === tab.id).length;
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const { classifier, tracker } = recordingClassifier({
+    retryMs: 20,
+    attach: async id => {
+      tries.push(id);
+      if (id === other.id) return { placed: false, reason: triesOf(other) === 1 ? 'moved' : 'no_match' };
+      if (triesOf(slow) > 1) return { placed: true };
+      await held;
+      return { placed: false, reason: 'no_match' };
+    }
+  });
+  try {
+    await tracker.markNew(slow.id);
+    await tracker.markNew(other.id);
+    const running = classifier.noteTabUpdated(slow.id, { status: 'complete' }, { ...slow }, on);
+    assert.ok(await waitFor(() => triesOf(slow) === 1));
+    // A new title arrives while the attempt still decides on the old one.
+    await classifier.noteTabUpdated(slow.id, { title: 'Kitchen notes' }, { ...slow, title: 'Kitchen notes' }, on);
+    await classifier.noteTabUpdated(other.id, { status: 'complete' }, { ...other }, on);
+    assert.ok(await waitFor(() => triesOf(other) === 2), 'the other tab is retried while the first attempt is out');
+    assert.equal(triesOf(slow), 1, 'no second attempt beside the running one');
+    release();
+    await running;
+    assert.ok(await waitFor(() => triesOf(slow) === 2), 'the refused event is made up for');
+    await classifier.whenIdle();
+    await sleep(60);
+    assert.deepEqual([slow, other].map(triesOf), [2, 2], 'one more try each, not a loop');
   } finally {
     classifier.pause();
   }
@@ -557,7 +682,13 @@ function installWorkerEvents() {
   chrome.tabs.onRemoved = event('tabRemoved');
   chrome.tabGroups.onUpdated = event('groupUpdated');
   chrome.tabGroups.onRemoved = event('groupRemoved');
-  chrome.windows = { onRemoved: event('windowRemoved') };
+  chrome.windows = {
+    onRemoved: event('windowRemoved'),
+    async getAll() {
+      const tabs = await chrome.tabs.query({});
+      return [...new Set(tabs.map(tab => tab.windowId))].map(id => ({ id, type: 'normal', incognito: tabs.some(tab => tab.windowId === id && tab.incognito) }));
+    }
+  };
   chrome.management = { async getSelf() { return { installType: 'normal' }; } };
   return listeners;
 }
@@ -833,6 +964,7 @@ test('the Ungroup shortcut shows no success badge when Chrome ungroups only part
   await import('../background.js?partial-ungroup-badge');
   badge.length = 0;
   await listeners.command('ungroup-tabs', { windowId: 251 });
+  await sleep(40); // the worker does not wait for the toolbar to paint
   assert.ok(!badge.some(([kind, value]) => kind === 'colour' && value === '#10b981'), 'no green success badge');
   assert.deepEqual(badge.filter(([kind]) => kind === 'text').at(-1), ['text', '5!']);
 });
@@ -1062,11 +1194,11 @@ test('direct toolbar mode opens the popup only for the window with a verified la
     // The click's answer misses the deadline; the late answer then lands.
     const done = await message({ type: 'TRIGGER_GROUPING', windowId: W });
     assert.equal(done.result.source, 'plan-pending');
-    assert.equal(tabPopup(24000), undefined, 'nothing waits yet');
+    assert.notEqual(tabPopup(24000), 'popup.html', 'nothing waits yet');
     const groupedBefore = groupCalls();
     plan.release();
     assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'), 'the window with the offer opens the popup');
-    assert.equal(tabPopup(24100), undefined, 'another window keeps the direct click');
+    assert.notEqual(tabPopup(24100), 'popup.html', 'another window keeps the direct click');
     assert.ok(popups.filter(details => details.popup === 'popup.html' && details.tabId !== undefined).every(details => details.tabId < 24100));
     assert.equal(groupCalls(), groupedBefore, 'a late answer never changes the strip by itself');
 
@@ -1131,7 +1263,8 @@ test('direct toolbar mode opens the popup only for the window with a verified la
     // Leaving direct mode returns the normal popup for everyone.
     sync.oneClickIconMode = false;
     listeners.storageChanged({ oneClickIconMode: { newValue: false } }, 'sync');
-    assert.ok(await waitFor(() => popups.at(-1).popup === 'popup.html' && popups.at(-1).tabId === undefined));
+    assert.ok(await waitFor(() => popups.filter(details => details.tabId === undefined).at(-1).popup === 'popup.html'));
+    assert.ok(await waitFor(() => tabs.every(tab => tabPopup(tab.id) === 'popup.html')), 'no tab keeps the direct click');
   } finally {
     plan.restore();
     sync.groupingStrategy = 'site';
@@ -1183,7 +1316,7 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
   const W = 260;
   const OTHER = 261;
   const tabs = [...makeTopicTabs(W, 26000, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 26100, { dev: 3 })];
-  const { sync, session } = installBrowser(tabs, { sync: { groupingStrategy: 'site', setupChoice: 'offline', provider: 'offline' } });
+  const { sync, session } = installBrowser(tabs, { sync: { groupingStrategy: 'site', setupChoice: 'offline', provider: 'offline', oneClickIconMode: true } });
   session.foldnex_session_started_v1 = true;
   const listeners = installWorkerEvents();
   const toolbar = recordToolbar();
@@ -1202,7 +1335,7 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
       assert.match(textOf(id), /^\d+G$/, 'groups created, not tabs');
       assert.match(toolbar.shown.get(id).title, /^Foldnex cleanup: created \d+ groups?/);
     }
-    for (const id of otherTabs) assert.equal(toolbar.shown.get(id), undefined, 'another window shows nothing');
+    for (const id of otherTabs) assert.ok(!textOf(id), 'another window shows nothing');
     assert.ok(toolbar.texts.some(([, text]) => text === '...'), 'loading was shown');
     assert.ok(toolbar.texts.every(([, text]) => text.length <= 4));
 
@@ -1213,7 +1346,7 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
       assert.match(textOf(id), /^6U$/);
       assert.match(toolbar.shown.get(id).title, /^Foldnex ungroup: ungrouped 6 tabs/);
     }
-    for (const id of otherTabs) assert.equal(toolbar.shown.get(id), undefined);
+    for (const id of otherTabs) assert.ok(!textOf(id));
 
     // Ungrouping again changes nothing, and says so.
     await listeners.command('ungroup-tabs', { windowId: W });
@@ -1305,12 +1438,12 @@ test('a late answer shows waiting on its window, then a plan cue in direct mode 
     await sleep(40);
     assert.equal(textOf(26300), 'WAIT');
     assert.match(toolbar.shown.get(26300).title, /late grouping is being prepared for this window/);
-    assert.equal(textOf(26400), undefined);
+    assert.ok(!textOf(26400));
 
     plan.release();
     assert.ok(await waitFor(() => textOf(26300) === 'PLAN' && /waiting/.test(toolbar.shown.get(26300).title)), 'the waiting offer is visible on the window\'s tabs');
     assert.match(toolbar.shown.get(26300).title, /late grouping is waiting/);
-    assert.equal(textOf(26400), undefined, 'another window shows no cue');
+    assert.ok(!textOf(26400), 'another window shows no cue');
 
     // A tab that changes the window makes the offer stale: the cue is taken back with it.
     tabs.push({ ...makeTopicTabs(W, 26350, { dev: 1 })[0], index: 6 });
@@ -1339,4 +1472,211 @@ test('a late answer shows waiting on its window, then a plan cue in direct mode 
     plan.restore();
     sync.groupingStrategy = 'site';
   }
+});
+
+/** Stores an offer that fits the window as it now is. */
+async function storeFittingOffer(windowId) {
+  const groupable = getGroupableTabs(await chrome.tabs.query({ windowId }));
+  await PlanOfferStore.put(windowId, {
+    signature: await tabSetSignature(groupable),
+    scope: getRunScope(await loadGroupingSettings()).cacheScope,
+    locked: lockedPartitionKey((await buildLockedGroups(groupable)).locked),
+    membership: groupable.map(tab => [tab.id, Number.isInteger(tab.groupId) ? tab.groupId : -1]).sort((a, b) => a[0] - b[0]),
+    groups: [{ name: 'Food Plan', color: 'red', tabIds: groupable.slice(0, 3).map(tab => tab.id), kind: 'folder' },
+      { name: 'Trip Plan', color: 'blue', tabIds: groupable.slice(3).map(tab => tab.id), kind: 'folder' }]
+  }, { epoch: await readResetEpoch() });
+}
+
+test('in popup mode the plan cue goes once the offer is kept or applied', async () => {
+  const W = 265;
+  const tabs = makeTopicTabs(W, 26500, { food: 3, travel: 3 });
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.runtime.sendMessage = async () => {};
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const textOf = id => toolbar.shown.get(id)?.text;
+  try {
+    await import('../background.js?toolbar-popup-mode-offer');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+
+    // A cleanup of the unchanged window points to the offer; the user keeps the current grouping.
+    await storeFittingOffer(W);
+    const pointed = await message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.equal(pointed.result.source, 'plan-offer-pending');
+    assert.ok(await waitFor(() => textOf(26500) === 'PLAN'));
+    assert.deepEqual(await message({ type: 'DISMISS_PLAN_OFFER', windowId: W }), { success: true });
+    assert.ok(await waitFor(() => textOf(26500) === '', 4000), 'nothing waits after Keep current');
+
+    await storeFittingOffer(W);
+    await message({ type: 'GET_PLAN_OFFER', windowId: W });
+    assert.ok(await waitFor(() => textOf(26500) === 'PLAN'), 'a waiting offer shows its cue in popup mode too');
+    assert.equal((await message({ type: 'APPLY_PLAN_OFFER', windowId: W })).result.success, true);
+    assert.ok(await waitFor(() => textOf(26500) === '2G'));
+    assert.ok(await waitFor(() => textOf(26500) === '', 4000), 'nothing waits after Apply');
+  } finally {
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a worker restarted in popup mode shows the plan cue only for an offer that still fits its window', async () => {
+  const W = 269;
+  const OTHER = 270;
+  const tabs = [...makeTopicTabs(W, 26900, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 27000, { food: 3, travel: 3 })];
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+  installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.runtime.sendMessage = async () => {};
+  const textOf = id => toolbar.shown.get(id)?.text;
+  try {
+    // Both offers were stored by the earlier worker; one window has gained a tab since.
+    await storeFittingOffer(W);
+    await storeFittingOffer(OTHER);
+    tabs.push({ ...makeTopicTabs(W, 26950, { dev: 1 })[0], index: 6 });
+
+    await import('../background.js?toolbar-popup-mode-restart');
+    assert.ok(await waitFor(() => textOf(27000) === 'PLAN'), 'an offer that still fits shows its cue again');
+    assert.ok(await waitFor(() => textOf(26900) === '' && textOf(26950) === ''), 'the changed window shows none');
+    assert.ok(!toolbar.texts.some(([id, text]) => id < 27000 && text === 'PLAN'), 'not even for a moment');
+    assert.equal(await PlanOfferStore.get(W), null, 'the stale offer is dropped');
+    assert.ok(await PlanOfferStore.get(OTHER), 'the fitting offer is kept');
+  } finally {
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('WAIT goes when Ungroup or a new cleanup cancels the late request', async () => {
+  const W = 266;
+  const tabs = makeTopicTabs(W, 26600, { food: 3, travel: 3 });
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.runtime.sendMessage = async () => {};
+  const plan = installHeldPlanFetch();
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const textOf = id => toolbar.shown.get(id)?.text;
+  const lateClick = async () => {
+    const done = await message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.equal(done.result.source, 'plan-pending');
+    assert.ok(await waitFor(() => textOf(26600) === 'WAIT'));
+  };
+  try {
+    await import('../background.js?toolbar-late-cancelled');
+    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+
+    await lateClick();
+    assert.equal((await message({ type: 'UNGROUP_ALL', windowId: W })).success, true);
+    assert.ok(await waitFor(() => textOf(26600) === '', 4000), 'nothing is being prepared after Ungroup');
+
+    tabs.forEach(tab => { tab.title += ' again'; });
+    await lateClick();
+    tabs.forEach(tab => { tab.title += ' and again'; });
+    const sent = plan.requests.length;
+    const second = message({ type: 'TRIGGER_GROUPING', windowId: W });
+    assert.ok(await waitFor(() => plan.requests.length > sent));
+    plan.release();
+    assert.equal((await second).result.source, 'cloud-plan');
+    assert.ok(await waitFor(() => textOf(26600) === '2G'));
+    assert.ok(await waitFor(() => textOf(26600) === '', 4000), 'nothing is being prepared after the new cleanup');
+  } finally {
+    plan.restore();
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('a tab moved out of a window with a waiting offer takes the click of its new window', async () => {
+  const W = 271;
+  const OTHER = 272;
+  const tabs = [...makeTopicTabs(W, 27100, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 27200, { dev: 2 })];
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', oneClickIconMode: true, groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+  const listeners = installWorkerEvents();
+  chrome.tabs.onAttached = { addListener(listener) { listeners.tabAttached = listener; } };
+  chrome.tabs.onDetached = { addListener(listener) { listeners.tabDetached = listener; } };
+  chrome.runtime.sendMessage = async () => {};
+  const perTab = new Map();
+  chrome.action.setPopup = async ({ tabId, popup }) => { if (tabId !== undefined) perTab.set(tabId, popup); };
+  try {
+    await storeFittingOffer(W);
+    await import('../background.js?moved-tab-popup');
+    const moved = tabs.find(tab => tab.id === 27105);
+    assert.ok(await waitFor(() => perTab.get(moved.id) === 'popup.html' && perTab.get(27200) === ''), 'only the window with the offer opens the popup');
+
+    moved.windowId = OTHER;
+    moved.index = 2;
+    listeners.tabDetached(moved.id, { oldWindowId: W, oldPosition: 5 });
+    listeners.tabAttached(moved.id, { newWindowId: OTHER, newPosition: 2 });
+    assert.ok(await waitFor(() => tabs.every(tab => perTab.get(tab.id) === '')), 'the moved tab and both windows have the direct click');
+    assert.equal(await PlanOfferStore.get(W), null, 'the changed window drops its offer');
+  } finally {
+    sync.groupingStrategy = 'site';
+  }
+});
+
+test('every open tab follows Run from toolbar when it is switched, also after a worker restart', async () => {
+  const W = 267;
+  const OTHER = 268;
+  const tabs = [...makeTopicTabs(W, 26700, { food: 2 }), ...makeTopicTabs(OTHER, 26800, { dev: 2 })];
+  const { sync, session, calls } = installBrowser(tabs, { sync: { provider: 'offline', setupChoice: 'offline', oneClickIconMode: true, groupingStrategy: 'site' } });
+  session.foldnex_session_started_v1 = true;
+  // Chrome keeps these values over a worker restart; a tab's own value wins over the global one.
+  const perTab = new Map();
+  let global = 'popup.html';
+  const install = () => {
+    const listeners = installWorkerEvents();
+    chrome.action.setPopup = async ({ tabId, popup }) => {
+      if (tabId === undefined) global = popup;
+      else perTab.set(tabId, popup);
+    };
+    chrome.runtime.sendMessage = async () => {};
+    return listeners;
+  };
+  const opens = id => perTab.get(id) ?? global;
+  const allOpen = popup => waitFor(() => global === popup && tabs.every(tab => opens(tab.id) === popup));
+  const switchTo = (listeners, on) => {
+    sync.oneClickIconMode = on;
+    listeners.storageChanged({ oneClickIconMode: { oldValue: !on, newValue: on } }, 'sync');
+  };
+
+  install();
+  await import('../background.js?mode-first-worker');
+  assert.ok(await allOpen(''));
+  const listeners = install();
+  await import('../background.js?mode-second-worker');
+  await sleep(40);
+  assert.ok(await allOpen(''));
+
+  switchTo(listeners, false);
+  assert.ok(await allOpen('popup.html'), 'switched off, every tab opens the popup');
+  switchTo(listeners, true);
+  assert.ok(await allOpen(''), 'switched on again, no tab keeps the popup');
+
+  // Switched off during an operation: the tabs are set once it ends.
+  const message = body => new Promise(resolve => listeners.message(body, {}, resolve));
+  const ungroup = chrome.tabs.ungroup;
+  let release;
+  chrome.tabs.ungroup = async ids => {
+    await new Promise(resolve => { release = resolve; });
+    return ungroup(ids);
+  };
+  tabs[0].groupId = 5;
+  const running = message({ type: 'UNGROUP_ALL', windowId: W });
+  assert.ok(await waitFor(() => Boolean(release)));
+  switchTo(listeners, false);
+  assert.ok(await waitFor(() => global === 'popup.html'));
+  await sleep(40);
+  release();
+  assert.equal((await running).success, true);
+  assert.ok(await allOpen('popup.html'), 'the check held back by the operation still sets every tab');
+
+  // A click that still reaches the worker cleans up nothing and repairs the tab.
+  perTab.set(26700, '');
+  await listeners.actionClicked({ id: 26700, windowId: W });
+  assert.deepEqual(calls.group, []);
+  assert.equal(opens(26700), 'popup.html');
 });

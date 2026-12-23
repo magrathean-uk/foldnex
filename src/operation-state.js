@@ -114,13 +114,17 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
       }
     }
     const lost = data.active;
-    if (lost && Number.isInteger(lost.windowId) && lost.incognito === false && KINDS.has(lost.kind) && !recent.has(lost.windowId)) {
+    const lostStartedAt = Number(lost?.startedAt) || now();
+    // Only a later run, recorded by this worker, outranks the lost one; the
+    // window's outcome from before it does not.
+    if (lost && Number.isInteger(lost.windowId) && lost.incognito === false && KINDS.has(lost.kind)
+      && !(recent.get(lost.windowId)?.startedAt > lostStartedAt)) {
       recent.set(lost.windowId, {
         operationId: String(lost.operationId || ''),
         kind: lost.kind,
         incognito: false,
         outcome: 'interrupted',
-        startedAt: Number(lost.startedAt) || now(),
+        startedAt: lostStartedAt,
         finishedAt: now(),
         summary: {}
       });
