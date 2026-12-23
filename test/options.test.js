@@ -370,7 +370,7 @@ test('the engine chooser keeps legacy providers behind a native disclosure', asy
 });
 
 test('a saved legacy engine stays selected and can be changed from the keyboard-accessible register', async () => {
-  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' } });
+  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key', xaiApiKey: 'synthetic-xai-key' } });
   assert.equal(options.byId('providerSelectorName').textContent, 'Groq');
   assert.match(options.byId('providerSelectorMode').textContent, /Legacy/);
   // The register is always shown; a saved legacy engine opens its disclosure so the lit row is visible.
@@ -612,7 +612,8 @@ test('a provider switch during Save cannot pair the original API key with the ne
   assert.equal(options.sync.openaiBaseUrl, undefined, 'a fixed provider endpoint is never stored');
   assert.equal(options.sync.openaiReasoningEffort, 'low');
   assert.equal(options.sync.openaiModel, 'gpt-6-luna');
-  assert.equal(options.sync.provider, 'xai');
+  assert.equal(options.sync.provider, 'openai', 'xAI has no saved key, so it is only a draft');
+  assert.equal(options.byId('providerSelectorName').textContent, PROVIDER_NAME_XAI);
   assert.equal(options.sync.xaiBaseUrl, undefined, 'switching or typing does not save the other draft');
 });
 
@@ -648,7 +649,8 @@ test('Anthropic: choosing it, Save and Test connection each ask Chrome for its h
   await flush();
   // The page runs in its own realm: compare its objects as JSON.
   assert.equal(JSON.stringify(asked), '[{"origins":["https://api.anthropic.com/*"]}]', 'selecting the engine asks once');
-  assert.equal(options.sync.provider, 'anthropic', 'the choice is saved either way');
+  assert.equal(options.sync.provider, 'offline', 'without a key the choice is a draft');
+  assert.doesNotMatch(options.byId('toast').textContent, /cleanups run locally/, 'a refused draft says nothing about the active engine');
   assert.equal(options.byId('compatibleBaseUrl').value, 'https://api.anthropic.com/v1', 'the fixed endpoint is shown');
 
   options.byId('compatibleApiKey').value = 'synthetic-anthropic-key';
@@ -668,6 +670,7 @@ test('Anthropic: choosing it, Save and Test connection each ask Chrome for its h
   await options.byId('btnSaveCompatible').fire('click');
   await flush();
   assert.equal(asked.length, 4, 'Save asks');
+  assert.equal(options.sync.provider, 'anthropic', 'the saved key makes the draft active');
   assert.equal(options.local.anthropicApiKey, 'synthetic-anthropic-key', 'the key goes to local storage');
   assert.equal(Object.hasOwn(options.sync, 'anthropicApiKey'), false);
   assert.equal(Object.hasOwn(options.sync, 'anthropicBaseUrl'), false, 'no endpoint is stored');
@@ -1064,7 +1067,7 @@ test('selecting an already configured OpenAI profile still switches immediately'
 test('a new OpenAI draft preserves a configured working engine and switching elsewhere stays immediate', async () => {
   const options = await openOptions({
     sync: { provider: 'groq', groqModel: 'saved-groq' },
-    storedLocal: { groqApiKey: 'synthetic-groq-key' }
+    storedLocal: { groqApiKey: 'synthetic-groq-key', xaiApiKey: 'synthetic-xai-key' }
   });
   await options.selectProvider('openai');
   assert.equal(options.sync.provider, 'groq');
@@ -1073,6 +1076,69 @@ test('a new OpenAI draft preserves a configured working engine and switching els
   await options.selectProvider('xai');
   assert.equal(options.sync.provider, 'xai');
   assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+});
+
+test('looking at any cloud engine without a saved key keeps the working engine until its key is saved', async () => {
+  for (const [provider, field, save] of [
+    ['anthropic', 'compatibleApiKey', 'btnSaveCompatible'],
+    ['xai', 'compatibleApiKey', 'btnSaveCompatible'],
+    ['gemini_api', 'geminiApiKey', 'btnSaveGemini']
+  ]) {
+    const options = await openOptions({
+      sync: { provider: 'groq', setupChoice: 'cloud' },
+      storedLocal: { groqApiKey: 'synthetic-groq-key' }
+    });
+    const { name } = ai.PROVIDER_CATALOG[provider];
+    await options.selectProvider(provider);
+    assert.equal(options.sync.provider, 'groq', provider);
+    assert.equal(options.byId('providerSelectorName').textContent, name, 'its settings are shown');
+    assert.equal(options.byId('figEngine').textContent, 'Groq');
+    assert.equal(options.byId('pendingEngineNote').textContent,
+      `Draft, not saved: ${name}. Foldnex keeps using Groq until you save a key for ${name}.`);
+
+    // Returning to this section shows the same draft, not the active engine's name over it.
+    await options.navigateHash('#rules');
+    await options.navigateHash('#engine');
+    assert.equal(options.byId('providerSelectorName').textContent, name);
+    assert.equal(options.sync.provider, 'groq');
+
+    options.byId(field).value = 'synthetic-new-key';
+    await options.byId(save).fire('click');
+    assert.equal(options.sync.provider, provider, 'saving the key switches');
+    assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+  }
+});
+
+test('leaving a keyless draft restores or switches the engine at once, and a saved key records the setup answer', async () => {
+  const options = await openOptions({
+    sync: { provider: 'groq', setupChoice: 'cloud' },
+    storedLocal: { groqApiKey: 'synthetic-groq-key', deepseekApiKey: 'synthetic-deepseek-key' }
+  });
+  await options.selectProvider('xai');
+  await options.selectProvider('groq');
+  assert.equal(options.sync.provider, 'groq');
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+  await options.selectProvider('xai');
+  await options.selectProvider('deepseek');
+  assert.equal(options.sync.provider, 'deepseek', 'an engine with a saved key still switches at once');
+  await options.selectProvider('xai');
+  await options.selectProvider('offline');
+  assert.equal(options.sync.provider, 'offline');
+
+  // An active engine whose key is missing is not offered as a draft of itself.
+  const keyless = await openOptions({ sync: { provider: 'groq' } });
+  await keyless.selectProvider('xai');
+  await keyless.selectProvider('groq');
+  assert.equal(keyless.sync.provider, 'groq');
+  assert.equal(keyless.byId('pendingEngineNote').classList.contains('hidden'), true);
+
+  const fresh = await openOptions({ sync: { provider: 'offline', setupChoice: 'offline' } });
+  await fresh.selectProvider('groq');
+  assert.equal(fresh.sync.setupChoice, 'offline');
+  fresh.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await fresh.byId('btnSaveCompatible').fire('click');
+  assert.equal(fresh.sync.provider, 'groq');
+  assert.equal(fresh.sync.setupChoice, 'cloud');
 });
 
 test('a failed later provenance read cannot expose credentials and is retryable', async () => {
@@ -1369,7 +1435,7 @@ test('an unsaved draft is labelled and the active engine stays identified', asyn
 
 test('a failed engine save restores the saved choice and explains it', async () => {
   let fail = false;
-  const options = await openOptions({ sync: { provider: 'offline' }, syncSetHook: () => { if (fail) throw new Error('quota'); } });
+  const options = await openOptions({ sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key' }, syncSetHook: () => { if (fail) throw new Error('quota'); } });
   fail = true;
   await options.selectProvider('groq');
   assert.equal(options.sync.provider, 'offline');

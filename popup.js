@@ -2,7 +2,7 @@
  * Foldnex - Popup Interface Controller
  */
 
-import { LearningCache } from './src/cache-engine.js';
+import { LearningCache, PlanOfferStore } from './src/cache-engine.js';
 import { describeCommand } from './src/shortcuts.js';
 import {
   ANTHROPIC_HOST,
@@ -75,6 +75,7 @@ const btnKeepPlan = document.getElementById('btnKeepPlan');
 const btnRetryOffer = document.getElementById('btnRetryOffer');
 const planOfferTitle = document.getElementById('planOfferTitle');
 const planOfferDetail = document.getElementById('planOfferDetail');
+const planOfferGroups = document.getElementById('planOfferGroups');
 const providerPreferenceKeys = Object.entries(PROVIDER_CATALOG).flatMap(([id, config]) => {
   if (id === 'gemini_api') return ['geminiModel', 'geminiReasoningEffort'];
   if (config.mode === 'compatible') return [providerSettingKey(id, 'model'), providerSettingKey(id, 'reasoningEffort'), providerSettingKey(id, 'baseUrl')];
@@ -200,8 +201,8 @@ function offerAge(createdAt, now = Date.now()) {
 }
 
 /**
- * The offer strip: nothing, a verified offer (count, age, Apply or Keep) or a
- * failed lookup, which says so and offers another check instead of "none".
+ * The offer strip: nothing, a verified offer (count, age, its groups, Apply or
+ * Keep) or a failed lookup, which says so and offers another check instead of "none".
  */
 function showPlanOffer(visible, { offer = undefined, failed = false } = {}) {
   if (offer !== undefined) lastOffer = offer;
@@ -219,9 +220,24 @@ function showPlanOffer(visible, { offer = undefined, failed = false } = {}) {
     const proposed = Number.isInteger(known) && known > 0
       ? `${plural(known, 'group is', 'groups are')} proposed${lastOffer?.createdAt ? `, found ${offerAge(lastOffer.createdAt)}` : ''}. `
       : 'A grouping is proposed. ';
-    planOfferDetail.textContent = `${proposed}Your current grouping stays in place until you apply it.`;
+    planOfferDetail.textContent = `${proposed}Your current grouping stays in place until you apply it. Keep current drops the late one.`;
   }
+  const rows = (failed ? [] : lastOffer?.proposedGroups || [])
+    .map(group => groupRow(group.name, group.color, group.tabIds.length));
+  planOfferGroups.textContent = '';
+  planOfferGroups.append(...rows);
+  planOfferGroups.classList.toggle('hidden', rows.length === 0);
   syncActionEnabled();
+}
+
+/**
+ * A verified offer with the groups it proposes, read from the session record
+ * the worker keeps. If that record cannot be read, or is no longer the offer
+ * that was verified, no groups are listed.
+ */
+async function withProposedGroups(windowId, offer) {
+  const stored = await PlanOfferStore.get(windowId).catch(() => null);
+  return { ...offer, proposedGroups: stored && stored.createdAt === offer.createdAt ? stored.groups : [] };
 }
 
 /**
@@ -236,16 +252,20 @@ async function refreshPlanOffer(windowId) {
     showPlanOffer(true, { offer: null, failed: true });
     return false;
   }
-  showPlanOffer(Boolean(response?.offer), { offer: response?.offer || null });
-  return Boolean(response?.offer);
+  const offer = response?.offer ? await withProposedGroups(windowId, response.offer) : null;
+  if (windowId !== popupWindowId || popupIncognito) return false;
+  showPlanOffer(Boolean(offer), { offer });
+  return Boolean(offer);
 }
 
-/** Add the count and age to a strip already shown on the worker's word; never hides it. */
+/** Add the count, age and groups to a strip already shown on the worker's word; never hides it. */
 async function fillOfferDetails(windowId) {
   if (!Number.isInteger(windowId) || popupIncognito) return;
   const response = await chrome.runtime.sendMessage({ type: 'GET_PLAN_OFFER', windowId }).catch(() => null);
   if (windowId !== popupWindowId || popupIncognito || !response?.offer) return;
-  if (!planOffer.classList.contains('hidden')) showPlanOffer(true, { offer: response.offer });
+  const offer = await withProposedGroups(windowId, response.offer);
+  if (windowId !== popupWindowId || popupIncognito) return;
+  if (!planOffer.classList.contains('hidden')) showPlanOffer(true, { offer });
 }
 
 /**
@@ -511,6 +531,8 @@ async function resolveWindow() {
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
     noteActiveTab(activeTab);
     setReady('window', Number.isInteger(activeTab?.windowId) ? 'ok' : 'failed');
+    // What Ungroup would remove is on show before it is clicked.
+    renderGroupRegister(popupWindowId);
     return refreshPlanOffer(popupWindowId);
   } catch {
     setReady('window', 'failed');
@@ -523,9 +545,30 @@ btnRetryScan.addEventListener('click', () => {
   refreshEngineStatus();
 });
 
-/** The window's groups after a cleanup, with Chrome's own colours and tab counts. */
+/** One row of a group list: Chrome's own colour, the name and the tab count. */
+function groupRow(title, color, tabCount) {
+  const row = document.createElement('li');
+  row.className = 'register-row';
+  const mark = document.createElement('span');
+  mark.className = `gmark g-${color || 'grey'}`;
+  mark.setAttribute('aria-hidden', 'true');
+  const name = document.createElement('span');
+  name.className = 'register-name';
+  name.textContent = title || 'Untitled group';
+  const count = document.createElement('span');
+  count.className = 'register-count';
+  count.textContent = String(tabCount);
+  const noun = document.createElement('small');
+  noun.textContent = tabCount === 1 ? 'tab' : 'tabs';
+  count.append(noun);
+  row.append(mark, name, count);
+  return row;
+}
+
+/** The window's groups, when the popup opens and after each action. */
 const REGISTER_OPEN_MAX = 3;
 let registerChoice = null; // the user's own open/closed choice, kept across refreshes
+let registerRevision = 0; // only the latest read may draw the register
 
 function setRegisterOpen(open) {
   btnGroupRegister.setAttribute('aria-expanded', String(open));
@@ -535,11 +578,13 @@ function setRegisterOpen(open) {
 /** `created` is the number of groups the last action made, or undefined when unknown. */
 async function renderGroupRegister(windowId, created) {
   if (!Number.isInteger(windowId) || !chrome.tabGroups?.query) return;
+  const revision = ++registerRevision;
   try {
     const [groups, tabs] = await Promise.all([
       chrome.tabGroups.query({ windowId }),
       chrome.tabs.query({ windowId })
     ]);
+    if (revision !== registerRevision) return;
     const counts = new Map();
     const firstIndex = new Map();
     for (const tab of tabs) {
@@ -550,25 +595,7 @@ async function renderGroupRegister(windowId, created) {
     const rows = groups
       .filter(group => counts.get(group.id) > 0)
       .sort((a, b) => (firstIndex.get(a.id) ?? Infinity) - (firstIndex.get(b.id) ?? Infinity))
-      .map(group => {
-        const row = document.createElement('li');
-        row.className = 'register-row';
-        const mark = document.createElement('span');
-        mark.className = `gmark g-${group.color || 'grey'}`;
-        mark.setAttribute('aria-hidden', 'true');
-        const name = document.createElement('span');
-        name.className = 'register-name';
-        name.textContent = group.title || 'Untitled group';
-        const count = document.createElement('span');
-        count.className = 'register-count';
-        const n = counts.get(group.id);
-        count.textContent = String(n);
-        const noun = document.createElement('small');
-        noun.textContent = n === 1 ? 'tab' : 'tabs';
-        count.append(noun);
-        row.append(mark, name, count);
-        return row;
-      });
+      .map(group => groupRow(group.title, group.color, counts.get(group.id)));
     groupList.textContent = '';
     groupList.append(...rows);
     const known = Number.isInteger(created) && created >= 0;
@@ -584,7 +611,7 @@ async function renderGroupRegister(windowId, created) {
     setRegisterOpen(rows.length > 0 && (registerChoice ?? rows.length <= REGISTER_OPEN_MAX));
     groupRegister.classList.toggle('hidden', rows.length === 0 && !known);
   } catch {
-    groupRegister.classList.add('hidden');
+    if (revision === registerRevision) groupRegister.classList.add('hidden');
   }
 }
 
@@ -594,6 +621,7 @@ btnGroupRegister.addEventListener('click', () => {
 });
 
 function hideGroupRegister() {
+  registerRevision++;
   groupRegister.classList.add('hidden');
   groupList.textContent = '';
 }
@@ -1224,8 +1252,8 @@ function renderOperation() {
     if (recent.outcome !== 'interrupted' && recent.outcome !== 'failed') {
       refreshTabCount();
       refreshStats();
-      if (recent.kind === 'ungroup' && recent.outcome === 'complete') hideGroupRegister();
-      else renderGroupRegister(popupWindowId);
+      // Read even after an ungroup: groups may have been made since, and none hides the register.
+      renderGroupRegister(popupWindowId);
     }
     if (!(recent.kind === 'cleanup' && lateReply)) hideStatusAfter(8000);
   }
@@ -1283,7 +1311,10 @@ btnGroupTabs.addEventListener('click', async () => {
       windowId: activeTab?.windowId
     });
     // A refused run (busy) leaves any offer strip as it was and shows what is running.
-    if (!response?.success && response?.error === BUSY_ERROR && await showBusyOperation()) return;
+    if (!response?.success && response?.error === BUSY_ERROR && await showBusyOperation()) {
+      renderGroupRegister(popupWindowId);
+      return;
+    }
     settleOwnAction();
     if (!response?.success) {
       const refused = new Error(response?.error || 'Grouping failed');
@@ -1388,6 +1419,7 @@ btnGroupTabs.addEventListener('click', async () => {
     settleOwnAction();
     const closed = Number(error?.duplicateTabsClosed) || 0;
     if (closed > 0) refreshTabCount();
+    renderGroupRegister(popupWindowId);
     const closedNote = closed > 0 ? ` ${closed === 1 ? '1 duplicate tab was' : `${closed} duplicate tabs were`} already closed.` : '';
     showStatus(`${error.message || 'Grouping failed. Check options.'}${closedNote}`, 'error');
   } finally {

@@ -38,12 +38,15 @@ class FakeElement {
       .map(([name, value]) => [name.slice(5), value]));
     this.children = [];
     this.listeners = {};
-    this.textContent = '';
+    this.text = '';
     this.value = attributes.value || '';
     this.checked = 'checked' in attributes;
     this.disabled = false;
     this.title = '';
   }
+  // The element's own text; setting it removes the children, as in a browser.
+  get textContent() { return this.text; }
+  set textContent(value) { this.text = String(value); this.children = []; }
   get className() { return [...this.classList.names].join(' '); }
   set className(value) { this.classList = new FakeClassList(String(value).split(/\s+/).filter(Boolean)); }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
@@ -76,7 +79,7 @@ function parsePopup(html) {
   for (const [, closing, tag, rawAttributes, text] of body.matchAll(/<(\/?)([a-zA-Z0-9]+)([^>]*)>|([^<]+)/g)) {
     const parent = stack[stack.length - 1];
     if (text !== undefined) {
-      if (text.trim()) parent.textContent += text.trim();
+      if (text.trim()) parent.text += text.trim();
       continue;
     }
     if (closing) {
@@ -116,7 +119,7 @@ function makeArea(store, areaName, listeners, reads = null, failRuns = false) {
 let popupInstance = 0;
 
 /** Load a fresh popup instance over the given storage; every touch of Chrome's Prompt API is counted. */
-async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null, failRuns = false, commands = [] } = {}) {
+async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null, failRuns = false, commands = [], session = null } = {}) {
   const root = parsePopup(POPUP_HTML);
   const documentListeners = {};
   globalThis.document = {
@@ -139,6 +142,7 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
     storage: {
       sync: makeArea(sync, 'sync', listeners),
       local: makeArea(local, 'local', listeners, reads, failRuns),
+      ...(session ? { session: makeArea(session, 'session', listeners, reads) } : {}),
       onChanged: { addListener: listener => listeners.push(listener) }
     },
     tabs: {
@@ -894,7 +898,7 @@ test('the big count is labelled as groupable tabs and leaves out pinned and brow
   assert.deepEqual(one.byId('tabCountLabel').children.map(child => child.textContent), ['1', ' groupable tab']);
 });
 
-test('a cleanup lists the window\'s groups in tab order with Chrome colours, and Ungroup clears the list', async () => {
+test('opening the popup and a cleanup list the window\'s groups in tab order with Chrome colours, and Ungroup clears the list', async () => {
   const windowTabs = [
     { id: 1, index: 0, windowId: 1, url: 'https://a.example/', groupId: 9 },
     { id: 2, index: 1, windowId: 1, url: 'https://b.example/', groupId: 4 },
@@ -912,7 +916,13 @@ test('a cleanup lists the window\'s groups in tab order with Chrome colours, and
     groupingResult: { source: 'offline', groupsCreated: 2, windowId: 1 },
     reply: message => (message.type === 'UNGROUP_ALL' ? { success: true, result: { ungroupedCount: 3 } } : undefined)
   });
-  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), true);
+  // Before anything is clicked: how many groups Ungroup would remove, and which.
+  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), false);
+  assert.equal(popup.byId('groupSummary').textContent, '2 groups now · 3 tabs');
+  assert.equal(popup.byId('groupCreated').classList.contains('hidden'), true, 'nothing was just created');
+  assert.deepEqual(popup.byId('groupList').children.map(row => row.children[1].textContent), ['Docs and specs', 'Research']);
+  assert.ok(!popup.sent.some(message => message.type === 'TRIGGER_GROUPING' || message.type === 'UNGROUP_ALL'));
+
   await popup.byId('btnGroupTabs').click();
   await sleep(10);
   const rows = popup.byId('groupList').children;
@@ -924,6 +934,44 @@ test('a cleanup lists the window\'s groups in tab order with Chrome colours, and
 
   await popup.byId('btnUngroup').click();
   assert.equal(popup.byId('groupRegister').classList.contains('hidden'), true);
+});
+
+test('a window without groups shows no list, and the list survives a failed cleanup and an earlier ungroup', async () => {
+  const windowTabs = [
+    { id: 1, index: 0, windowId: 1, url: 'https://a.example/', groupId: 4 },
+    { id: 2, index: 1, windowId: 1, url: 'https://b.example/', groupId: 4 }
+  ];
+  const groups = [{ id: 4, windowId: 1, title: 'Research', color: 'blue' }];
+  const none = await openPopup({ windowTabs: windowTabs.map(tab => ({ ...tab, groupId: -1 })), groups: [] });
+  assert.equal(none.byId('groupRegister').classList.contains('hidden'), true);
+
+  const failed = await openPopup({
+    windowTabs,
+    groups,
+    reply: message => (message.type === 'TRIGGER_GROUPING' ? { success: false, error: 'Synthetic failure' } : undefined)
+  });
+  await failed.byId('btnGroupTabs').click();
+  await sleep(10);
+  assert.equal(failed.byId('statusMessage').textContent, 'Synthetic failure');
+  assert.equal(failed.byId('groupRegister').classList.contains('hidden'), false);
+
+  // Groups made after an ungroup are listed even while that ungroup is the recent outcome.
+  const regrouped = await openPopup({
+    windowTabs,
+    groups,
+    reply: withState({ recent: { operationId: 'op-ungroup', kind: 'ungroup', incognito: false, outcome: 'complete', startedAt: 1, finishedAt: 2, dispatched: false, summary: { ungroupedCount: 5 } } })
+  });
+  assert.equal(regrouped.byId('groupRegister').classList.contains('hidden'), false);
+  assert.equal(regrouped.byId('groupSummary').textContent, '1 group now · 2 tabs');
+});
+
+test('Run from toolbar says one click closes duplicates and groups at once, and the setup card names what it waits for', async () => {
+  const popup = await openPopup();
+  assert.equal(popup.byId('toggleOneClickMode').getAttribute('aria-describedby'), 'oneClickDesc');
+  assert.equal(popup.byId('oneClickDesc').textContent,
+    'One click on the icon cleans up this window at once: it closes duplicates and groups the rest.');
+  const intro = popup.byId('setupCard').querySelector('.setup-intro').textContent;
+  assert.match(intro, /Run from toolbar starts once you choose one here; until then the icon opens this popup/);
 });
 
 test('an engine problem shows as one washed note with its fix; a ready engine shows none until the row opens', async () => {
@@ -1338,7 +1386,8 @@ test('the late grouping strip states the proposed count and age with the singula
   });
   assert.equal(popup.byId('planOffer').classList.contains('hidden'), false, 'a reopened popup finds the waiting offer');
   assert.equal(popup.byId('planOfferDetail').textContent,
-    '1 group is proposed, found 2 minutes ago. Your current grouping stays in place until you apply it.');
+    '1 group is proposed, found 2 minutes ago. Your current grouping stays in place until you apply it. Keep current drops the late one.');
+  assert.equal(popup.byId('planOfferGroups').classList.contains('hidden'), true, 'no stored groups could be read');
   assert.ok(!popup.sent.some(message => message.type === 'TRIGGER_GROUPING'), 'finding the offer starts no cleanup');
   assert.equal(popup.byId('btnKeepPlan').classList.contains('hidden'), false);
 
@@ -1346,6 +1395,49 @@ test('the late grouping strip states the proposed count and age with the singula
   popup.deliver({ type: 'PLAN_OFFER_READY', windowId: 61 });
   await sleep(10);
   assert.match(popup.byId('planOfferDetail').textContent, /^3 groups are proposed, found just now\./);
+});
+
+test('the late grouping lists its groups with colours and tab counts, only for the offer that was verified', async () => {
+  const createdAt = Date.now();
+  const key = 'foldnex_plan_offer_v1:64';
+  const record = {
+    v: 1, g: 0, windowId: 64, createdAt, signature: 'synthetic', scope: '', locked: '', membership: [],
+    groups: [
+      { name: 'Trip planning', color: 'green', tabIds: [1, 2, 3] },
+      { name: 'Review Later', color: 'grey', tabIds: [4] }
+    ]
+  };
+  const open = (session, options = {}) => openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 64,
+    session,
+    reply: message => {
+      if (message.type === 'GET_PLAN_OFFER') return { ok: true, offer: { windowId: 64, groups: 2, createdAt } };
+      if (message.type === 'DISMISS_PLAN_OFFER') return { success: true };
+      return undefined;
+    },
+    ...options
+  });
+
+  const popup = await open({ [key]: record });
+  const list = popup.byId('planOfferGroups');
+  assert.equal(list.classList.contains('hidden'), false);
+  assert.deepEqual(list.children.map(row => [
+    row.children[0].className, row.children[1].textContent, `${row.children[2].textContent} ${row.children[2].children[0].textContent}`
+  ]), [['gmark g-green', 'Trip planning', '3 tabs'], ['gmark g-grey', 'Review Later', '1 tab']]);
+  await popup.byId('btnKeepPlan').click();
+  assert.equal(list.classList.contains('hidden'), true, 'the list goes with the offer');
+  assert.equal(list.children.length, 0);
+
+  // A record that is not the verified offer is not shown as if it were.
+  const replaced = await open({ [key]: { ...record, createdAt: createdAt + 1 } });
+  assert.equal(replaced.byId('planOffer').classList.contains('hidden'), false);
+  assert.equal(replaced.byId('planOfferGroups').classList.contains('hidden'), true);
+
+  // A private window's popup reads no stored offer at all.
+  const hidden = await open({ [key]: record }, { incognito: true });
+  assert.equal(hidden.byId('planOfferGroups').classList.contains('hidden'), true);
+  assert.equal(hidden.reads.some(read => read.areaName === 'session'), false);
 });
 
 test('Keep current grouping drops the offer without applying it, and a refused drop leaves it waiting', async () => {
