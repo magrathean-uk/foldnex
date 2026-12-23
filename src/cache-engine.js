@@ -111,10 +111,11 @@ async function setUnlessReset(epoch, values, area = chrome.storage.local) {
 
 /**
  * Clean & sanitize URL to retain semantic paths while stripping noise, tokens & auth credentials.
+ * The path is cut to maxPath characters for prompts; rule matching passes Infinity.
  * @param {string} rawUrl
  * @returns {string}
  */
-export function sanitizeUrl(rawUrl) {
+export function sanitizeUrl(rawUrl, { maxPath = 80 } = {}) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   try {
     const parsed = new URL(rawUrl);
@@ -139,8 +140,8 @@ export function sanitizeUrl(rawUrl) {
 
     let host = parsed.hostname.replace(/^www\./, '').toLowerCase();
     let pathname = parsed.pathname.replace(/\/+$/, ''); // strip trailing slashes
-    if (pathname.length > 80) {
-      pathname = pathname.slice(0, 80) + '…';
+    if (pathname.length > maxPath) {
+      pathname = pathname.slice(0, maxPath) + '…';
     }
 
     const queryStr = cleanParams.toString();
@@ -415,35 +416,45 @@ export class LearningCache {
       if (!domainMap.has(host)) {
         domainMap.set(host, []);
       }
-      const prefix = foldRuleCase(pattern.replace(/\/\*$/, ''));
+      const page = pattern.replace(/\/\*$/, '');
+      const wildcardPage = page.includes('*');
       domainMap.get(host).push({
         ...rule,
-        prefix,
-        _regex: safeGlobToRegExp(pattern)
+        prefix: foldRuleCase(page),
+        // "path" and "path/*" mean the same, so both rank as "path/*".
+        _rank: wildcardPage ? pattern.length : page.length + 2,
+        _regex: safeGlobToRegExp(pattern),
+        // "a/*/b/*" covers the page "a/x/b" itself as well as the pages below it.
+        _pageRegex: wildcardPage && page !== pattern ? safeGlobToRegExp(page) : null
       });
     }
     return domainMap;
   }
 
   /**
-   * Find matching rule for a tab using domain-indexed matching
+   * Find matching rule for a tab using domain-indexed matching. A rule matches
+   * the address with its kept query values or without any query, so a rule for a
+   * site or path holds whatever the query. The longer pattern wins, then the
+   * rule saved last. A view-source: tab is matched by the page it shows.
    */
   static matchUrl(url, domainIndex) {
     if (!url || !domainIndex) return null;
-    const sanitized = foldRuleCase(sanitizeUrl(url));
+    const pageUrl = String(url).replace(/^view-source:/i, '');
+    const sanitized = foldRuleCase(sanitizeUrl(pageUrl, { maxPath: Infinity }));
+    const addresses = [sanitized, sanitized.split('?', 1)[0]];
 
     try {
-      const host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+      const host = new URL(pageUrl).hostname.replace(/^www\./, '').toLowerCase();
       const candidates = domainIndex.get(host);
       if (!candidates || candidates.length === 0) return null;
 
-      // Check longest prefix match first (most specific rule wins)
-      candidates.sort((a, b) => b.prefix.length - a.prefix.length);
-      for (const rule of candidates) {
-        if (sanitized === rule.prefix || sanitized.startsWith(rule.prefix + '/')) {
-          return rule;
-        }
-        if (rule._regex && rule._regex.test(sanitized)) {
+      const savedAt = rule => Number(rule.updatedAt ?? rule.createdAt) || 0;
+      const ranked = candidates
+        .map((rule, position) => ({ rule, position }))
+        .sort((a, b) => b.rule._rank - a.rule._rank || savedAt(b.rule) - savedAt(a.rule) || b.position - a.position);
+      for (const { rule } of ranked) {
+        if (addresses.some(address => address === rule.prefix || address.startsWith(rule.prefix + '/')
+          || rule._regex?.test(address) || rule._pageRegex?.test(address))) {
           return rule;
         }
       }
@@ -539,7 +550,9 @@ export class LearningCache {
             if (existing.category.toLowerCase() === group.name.toLowerCase()) {
               existing.confidence = Math.min(1.0, (existing.confidence || 0.8) + 0.1);
               existing.matchCount = (existing.matchCount || 0) + count;
-              existing.updatedAt = Date.now();
+              // matchUrl breaks ties by the rule saved last; an observation is
+              // not a save, so it leaves the date of the user's own rule alone.
+              if (!existing.userOverride) existing.updatedAt = Date.now();
             }
           } else if (count >= 1) {
             // Learn new pattern

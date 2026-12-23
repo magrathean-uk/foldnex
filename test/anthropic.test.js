@@ -122,6 +122,35 @@ test('effort choices follow the model: none only where thinking can be off', () 
   assert.deepEqual([...getReasoningEffortOptions('anthropic', 'claude-fable-5-2')], ['low', 'medium', 'high', 'xhigh', 'max']);
 });
 
+test('the family table matches exact names and dated ones, so a later version gets no foreign field', () => {
+  registerAnthropicModelProfile(null);
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+    assert.equal(anthropicModelProfile(model).off, null, `${model} cannot turn thinking off`);
+    assert.equal(planReasoningEffort('anthropic', model), 'low');
+  }
+  for (const model of ['claude-opus-5', 'claude-opus-5-20260101']) assert.equal(anthropicModelProfile(model).off, 'disabled', model);
+  for (const model of ['claude-opus-5-7', 'claude-sonnet-5-7', 'claude-haiku-5-5-1']) {
+    assert.deepEqual([...getReasoningEffortOptions('anthropic', model)], [], model);
+    assert.equal(anthropicModelProfile(model).off, null, model);
+  }
+});
+
+test('a retry that drops the thinking-off setting gets room to think', async () => {
+  installBrowser([]);
+  registerAnthropicModelProfile(null);
+  const api = installAnthropic({ fail: payload => payload.thinking ? { message: 'rejected', param: 'thinking.type' } : null });
+  try {
+    await planWindowWithCloud(rows, 2, { ...ANTHROPIC, anthropicModel: 'claude-haiku-5-5' }, { recordUsage: false });
+    const [first, retry] = api.requests.map(request => request.payload);
+    assert.equal(api.requests.length, 2);
+    assert.equal(first.max_tokens, planRequestBudget(rows.length, 'none'));
+    assert.equal(retry.thinking, undefined);
+    assert.equal(retry.max_tokens, planRequestBudget(rows.length, 'low'));
+  } finally {
+    api.restore();
+  }
+});
+
 test('Models API capabilities give the profile: efforts and the off setting as listed', () => {
   const profile = anthropicProfileFromCapabilities({
     effort: { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: { supported: false }, max: { supported: true } },
@@ -171,6 +200,9 @@ test('answer parsing: the text after any fallback block counts, thinking never d
   assert.equal(anthropicAnswerText({ stop_reason: 'end_turn', content: [{ type: 'redacted_thinking', data: 'x' }, { type: 'text', text: plan }] }), plan);
   assert.throws(() => anthropicAnswerText({ stop_reason: 'refusal', content: [{ type: 'text', text: plan }] }), error => error.code === 'refusal');
   assert.throws(() => anthropicAnswerText({ stop_reason: 'max_tokens', content: [{ type: 'text', text: '{"folders":[' }] }), error => error.code === 'max_tokens');
+  assert.throws(() => anthropicAnswerText({ stop_reason: 'model_context_window_exceeded', content: [{ type: 'text', text: '{"folders":[' }] }), error => error.code === 'max_tokens');
+  // A complete-looking answer that failed schema enforcement is discarded too.
+  assert.throws(() => anthropicAnswerText({ stop_reason: 'schema_enforcement_failed', content: [{ type: 'text', text: plan }] }), error => error.code === 'unusable');
 });
 
 test('a refusal, a cut-off answer and malformed JSON end the plan without a usable answer', async () => {

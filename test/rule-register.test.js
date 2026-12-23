@@ -77,12 +77,56 @@ test('overlap notes follow the matcher: the longer pattern wins', async () => {
   assert.equal(await groupOf(records, 3), 'Guide');
   assert.equal(await groupOf(records, 4), 'Docs');
 
-  // The matcher ranks by pattern text length, so this wider-looking pattern wins and the note says so.
+  // guide and guide/* mean the same page tree, so the rule for the tree wins over the wider guide*.
   const records2 = [rule('docs.example/guide*', 'Wide'), rule('docs.example/guide/*', 'Deep')];
   const [wide, deep] = LearningCache.describeRules(records2);
   assert.equal(wide.shadowedBy, null);
-  assert.equal(deep.shadowedBy, 'docs.example/guide*');
-  assert.equal(await groupOf(records2, 3), 'Wide');
+  assert.equal(deep.shadowedBy, null);
+  assert.equal(await groupOf(records2, 3), 'Deep');
+});
+
+test('of two patterns for the same pages the register names the one saved last, as the matcher does', async () => {
+  const tab = { id: 1, url: 'https://site.example/page?ref=4' };
+  for (const [siteSaved, treeSaved, winner] of [[1, 2, 'Tree'], [2, 1, 'Site'], [1, 1, 'Tree']]) {
+    const label = `site saved ${siteSaved}, tree saved ${treeSaved}`;
+    const records = [
+      rule('site.example', 'Site', { updatedAt: siteSaved }),
+      rule('site.example/*', 'Tree', { updatedAt: treeSaved })
+    ];
+    const [site, tree] = LearningCache.describeRules(records);
+    assert.equal(site.shadowedBy, winner === 'Tree' ? 'site.example/*' : null, label);
+    assert.equal(tree.shadowedBy, winner === 'Site' ? 'site.example' : null, label);
+
+    installStorage(records);
+    const { matchedGroups } = await LearningCache.classifyExplicit([tab]);
+    assert.deepEqual(matchedGroups.map(group => group.name), [winner], label);
+  }
+});
+
+test('active rules group tabs with any query, a long path or a wildcard before the ending', async () => {
+  const longFolder = 'section/'.repeat(12);
+  const records = [
+    rule('docs.example/*', 'Docs'),
+    rule(`docs.example/${longFolder}*`, 'Deep'),
+    rule('git.example/*/website/*', 'Website'),
+    rule('search.example/find', 'Find')
+  ];
+  const states = LearningCache.describeRules(records);
+  assert.ok(states.every(state => state.active && state.shadowedBy === null));
+
+  installStorage(records);
+  const { matchedGroups, matchedTabIds } = await LearningCache.classifyExplicit([
+    { id: 1, url: 'https://docs.example/?q=clinic' },
+    { id: 2, url: `https://docs.example/${longFolder}page?id=4` },
+    { id: 3, url: 'https://git.example/team/website?tab=files' },
+    { id: 4, url: 'https://search.example/find?q=clinic' },
+    { id: 5, url: 'https://search.example/finder?q=clinic' }
+  ]);
+  assert.deepEqual(
+    matchedGroups.map(group => [group.name, group.tabs.map(item => item.id)]),
+    [['Docs', [1]], ['Deep', [2]], ['Website', [3]], ['Find', [4]]]
+  );
+  assert.deepEqual([...matchedTabIds], [1, 2, 3, 4]);
 });
 
 test('observed and invalid records are inactive, and unreachable paths are named', () => {
