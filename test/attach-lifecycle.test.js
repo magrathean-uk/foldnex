@@ -20,7 +20,7 @@ test('a pause invalidates an admission still reading its candidates', async () =
       assert.equal(key, NEW_TABS_KEY);
       reached.resolve();
       await release.promise;
-      return { [NEW_TABS_KEY]: { fresh: [27], candidates: [27], out: {} } };
+      return { [NEW_TABS_KEY]: { fresh: [27], candidates: { 27: { windowId: 2, loadedAt: null } }, out: {}, pages: {} } };
     },
     async set() {}
   }) });
