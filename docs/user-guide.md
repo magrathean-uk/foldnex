@@ -40,7 +40,7 @@ Private (Incognito) windows send nothing, whatever engine is selected: By task u
 
 - No request is sent when the window has fewer than two eligible tabs or no free group slot.
 - After a plan has been applied, a second click on a window that has not changed sends nothing and gives the same groups. A failed or discarded request can be sent again on the next click.
-- If at most 10% of the window's eligible tabs are new or changed since the model's last plan, Foldnex keeps the groups and adds the new tabs on this computer, with no request. Tabs it cannot match wait in Review Later, and some may stay ungrouped. If you added, changed or deleted a rule since then, only the tabs of that rule move. Past 10%, the next cleanup asks for a new plan.
+- If at most 10% of the window's eligible tabs are new or changed since the model's last plan, Foldnex keeps the groups and adds the new tabs on this computer, with no request. Tabs it cannot match wait in Review Later, and some may stay ungrouped. If you added, changed or deleted a rule since then, only the tabs of that rule move. A tab that opened another page in a group Foldnex put it in is sorted again; one you placed yourself stays. Past 10%, the next cleanup asks for a new plan.
 - Foldnex waits about 5.4 seconds for the answer. If it is later, the local grouping is applied straight away, and an answer that arrives within 30 seconds and still matches the window is offered in the popup. It is applied only when you select **Apply**. Cancelling or ignoring it does not retract what the provider already received.
 - If the request fails, the local grouping is applied and the popup says why. The request has still been sent.
 

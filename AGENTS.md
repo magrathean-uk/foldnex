@@ -44,9 +44,9 @@ The tests replace `chrome` with a mock, so a pass says nothing about what Chrome
 
 **Closing a tab destroys work.** A page can hold a half-written form that no address shows.
 
-- Close a tab only after proving, immediately before the close, that a different tab in the same window has the same identity, which `getDuplicateTabKey` in `src/grouper.js` defines. Check again for each tab, because the window can change between two closes.
+- Close a tab only after proving, immediately before the close, that a different tab in the same window has the same identity, which `getDuplicateTabKey` in `src/grouper.js` defines: the whole address and the title. Check again for each tab, because the window can change between two closes.
 - Never close a pinned, audible or active tab. When the proof is ambiguous, keep both tabs: an extra tab is a nuisance and a lost one is not recoverable.
-- `popup.js` counts the duplicates that `src/grouper.js` will close. Change both together, or the popup promises something else than the cleanup does.
+- The popup's count and the cleanup both choose with `findDuplicateTabs` in `src/grouper.js`. Keep it that way, or the popup promises something else than the cleanup does.
 - A change to duplicate handling needs tests for a second window, for a private window and for a tab that changes or disappears halfway.
 
 **Local means local.** People choose the offline engine because nothing leaves the browser.

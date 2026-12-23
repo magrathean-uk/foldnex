@@ -2,6 +2,23 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
+## Unreleased
+
+Corrections from the December 2026 review. Permissions are unchanged from 2026.12.1.
+
+- A cleanup no longer ends in an error when the toolbar badge is set, and the popup has its full width again.
+- A duplicate closes only when address and title are the same, including the part after `#`. A page that asks before it closes stays open and no longer blocks the cleanup; the popup says so, also when it is opened again.
+- When the copy that closes is in a group and the kept one is not, the kept tab takes its place in the group.
+- Before a click the popup says when a cleanup sorts tabs again and replaces groups, including those you made.
+- A page without a title no longer sends its address as a title to a model provider.
+- Rules match whatever the query and the length of the path, and a rule added, changed or deleted after a model plan takes effect at the next cleanup.
+- "Try again" after a refused grouping places the plan again. While a tab is dragged, a cleanup waits for about two seconds instead of giving up.
+- A tab that opened another page is sorted again, groups you made stay apart, and Review Later is recognised under another name. A title that changes by itself no longer discards a late grouping.
+- Offline, a window about one subject keeps its group instead of ending in Review Later, and sites under endings such as `com.ar` or `github.io` get their own names.
+- The toolbar icon follows **Run from toolbar** at once in every tab, and the waiting badges go when the work behind them ends.
+- Settings never saves over a key it could not read. Arrow keys only mark an engine, and a cloud engine without a key does not replace the working one.
+- Claude Opus 5.6 and Sonnet 5.6 work without an extra failed request.
+
 ## 2026.12.1
 
 Fix release, 19 December 2026, from the 18 December 2026 issue batch (#2 to #20). Permissions are unchanged from 2.5.0. Version numbers follow the calendar scheme from 2026.12.0 onward.

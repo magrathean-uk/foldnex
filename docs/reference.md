@@ -5,7 +5,7 @@ Operating detail moved out of the README: engines and provider rules, installing
 ## What a cleanup does
 
 - Removes duplicate ordinary web pages in the current window. It keeps pinned and audible tabs, prefers the active copy where possible and checks for a matching live copy before each removal.
-- Ignores ordinary document fragments when identifying duplicates, but keeps route-like fragments and keeps HTTP and HTTPS distinct.
+- Compares the whole address, including the part after `#`, and the title without a leading unread count. HTTP and HTTPS stay distinct.
 - A short allowlist of stateless Chrome pages, including extensions, downloads, history, and bookmarks, may also be deduplicated by exact URL.
 - Leaves pinned tabs and browser-internal, extension, and developer-tool pages outside grouping.
 - Offers **By task**, which uses page titles and short site hints, and **By site category**, a deterministic local taxonomy.

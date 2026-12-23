@@ -309,7 +309,7 @@
                 <label for="newRulePattern">URL pattern</label>
                 <div class="ctl">
                   <input type="text" id="newRulePattern" placeholder="github.com/my-org/*" class="form-input" aria-describedby="newRulePatternHelp">
-                  <span id="newRulePatternHelp" class="form-help">Write the exact host, then an optional path: <code>github.com/my-org/*</code>. A host alone covers the whole site, and <code>*</code> works in the path only. Leave out <code>https://</code>, <code>www.</code>, ports and a trailing <code>/</code>. If two rules match a tab, the longer pattern wins.</span>
+                  <span id="newRulePatternHelp" class="form-help">Write the exact host, then an optional path: <code>github.com/my-org/*</code>. A host alone covers the whole site, and <code>*</code> works in the path only. Leave out <code>https://</code>, <code>www.</code>, ports and a trailing <code>/</code>. The part after <code>?</code> does not matter. If two rules match a tab, the longer pattern wins.</span>
                   <span id="newRulePatternStatus" class="form-help" role="status" aria-live="polite"></span>
                 </div>
               </div>
@@ -395,7 +395,7 @@
               </div>
               <div class="note"><b>Regular windows only.</b> Private windows always use Offline smart mode and do not read rules.</div>
               <div class="note"><b>Kept out of requests.</b> A tab matched by an active rule goes to that rule’s group and is left out of provider requests. Inactive rules match nothing, so their tabs are treated like any other tab.</div>
-              <div class="note"><b>Matching.</b> Hosts match exactly and wildcards work in the path only. Where two rules overlap, the longer pattern wins.</div>
+              <div class="note"><b>Matching.</b> Hosts match exactly and wildcards work in the path only. Where two rules overlap, the longer pattern wins, then the rule saved last.</div>
               <div class="note"><b>Window memory.</b> An unchanged window’s result is reused for up to six hours.</div>
             </section>
           </div>

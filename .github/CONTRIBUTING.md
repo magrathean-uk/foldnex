@@ -26,7 +26,7 @@ git diff --check
 
 Use a disposable Chrome window with sample tabs when testing cleanup, since the action closes duplicate tabs. Check the actual popup, settings page, shortcut, or toolbar path affected by the change.
 
-- For duplicate handling, cover ordinary anchors, route fragments, different queries, pinned copies, active-tab preference, and tabs navigating during the run.
+- For duplicate handling, cover different fragments, queries and titles, pinned copies, active-tab preference, and tabs navigating during the run.
 - For grouping, check complete coverage, explicit URL overrides, tab order, and fallback when the selected engine fails.
 - For providers, check the outgoing data boundary and use synthetic tabs for the connection test. A successful connection test is separate from current-window grouping.
 - For storage, check secret migration, local versus sync settings, cache invalidation, and incognito behaviour.
