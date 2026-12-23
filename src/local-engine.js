@@ -36,7 +36,9 @@ import { describeSite, siteKeyForUrl } from './site-clusterer.js';
  * word overlap. attach: the minimum mean title-word similarity for a new tab
  * to join a group. maxShare: when vectors put more than this share of the
  * window's tabs in one cluster, the window is clustered on title words instead
- * (the English-centred table lumps mostly non-English windows). Attach never uses vectors in the product: on title words at
+ * (the English-centred table lumps mostly non-English windows), unless that
+ * cluster is one subject which title words would scatter (see clusterWindow).
+ * Attach never uses vectors in the product: on title words at
  * 0.05 it scores as well as with them and makes half as many wrong attaches.
  */
 export const LOCAL_SETTINGS = Object.freeze({
@@ -246,14 +248,32 @@ function averageLinkage(S, n, tau) {
  * with groups in order of first member, plus `channel`: 'vectors' when the
  * vectors made the clusters, 'words' when title words did (none given, or the
  * vectors' largest cluster held more than LOCAL_SETTINGS.vectors.maxShare of
- * the tabs). Deterministic for a given tab order.
+ * the tabs and was not one subject that title words scatter). Deterministic
+ * for a given tab order.
  */
 export function clusterTabs(tabs, { vectors = null, limit = MAX_GROUPS } = {}) {
   const { groups, unassigned, channel } = clusterWindow(tabs, vectors, limit);
   return { groups, unassigned, channel };
 }
 
-/** clusterTabs plus `dropped`, the clusters of two or more tabs cut by the limit. */
+/** True when more than half of the tabs share one site or one title word. */
+function sharesSubject(tabs) {
+  const counts = new Map();
+  for (const tab of tabs) {
+    const keys = [...titleTokenDetails(tab).tokens].map(token => `word:${token}`);
+    const site = siteKeyForUrl(tabUrl(tab));
+    if (site) keys.push(`site:${site}`);
+    for (const key of keys) counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return [...counts.values()].some(count => count * 2 > tabs.length);
+}
+
+/**
+ * clusterTabs plus `dropped`, the clusters of two or more tabs cut by the limit.
+ * An oversized vector cluster gives way to title words, except when it is one
+ * subject that they scatter: a word most tabs share has almost no idf, so the
+ * clearer the subject, the more of its tabs title words leave alone.
+ */
 function clusterWindow(tabs, vectors, limit) {
   const list = Array.isArray(tabs) ? tabs : [];
   const n = list.length;
@@ -262,10 +282,15 @@ function clusterWindow(tabs, vectors, limit) {
   let clusters = null;
   if (useVectors && n >= 2) {
     clusters = averageLinkage(similarityMatrix(list, vectors), n, LOCAL_SETTINGS.vectors.tau);
-    const largest = Math.max(...clusters.map(cluster => cluster.length));
-    if (largest > n * LOCAL_SETTINGS.vectors.maxShare) {
-      useVectors = false;
-      clusters = null;
+    const largest = clusters.reduce((a, b) => (b.length > a.length ? b : a));
+    if (largest.length > n * LOCAL_SETTINGS.vectors.maxShare) {
+      const words = averageLinkage(similarityMatrix(list, null), n, LOCAL_SETTINGS.words.tau);
+      const alone = new Set(words.filter(cluster => cluster.length < 2).flat());
+      const scattered = largest.filter(index => alone.has(index)).length * 2 > largest.length;
+      if (!scattered || !sharesSubject(largest.map(index => list[index]))) {
+        useVectors = false;
+        clusters = words;
+      }
     }
   }
   if (!clusters) clusters = n < 2 ? [[0]] : averageLinkage(similarityMatrix(list, null), n, LOCAL_SETTINGS.words.tau);
