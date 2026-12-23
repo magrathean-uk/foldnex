@@ -187,15 +187,6 @@ export function hasExplicitColor(group) {
     && CHROME_GROUP_COLORS.includes(group?.color);
 }
 
-/** Flag groups whose colour came from a saved rename, after applyGroupPreferences. */
-function markPreferenceColors(before, after) {
-  return after.map((group, index) => (
-    group.color !== before[index]?.color && CHROME_GROUP_COLORS.includes(group.color)
-      ? { ...group, colorExplicit: true }
-      : group
-  ));
-}
-
 /**
  * Merge groups that share a name (case-insensitively). Tie-break: the first
  * group with an explicit colour wins; with none, the first group's colour.
@@ -1394,7 +1385,7 @@ export async function applyPlanOffer(windowId, settings = null) {
 
   let groups = offer.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
   const before = groups;
-  const renamed = markPreferenceColors(before, await LearningCache.applyGroupPreferences(before, groupable));
+  const renamed = await LearningCache.applyGroupPreferences(before, groupable);
   groups = mergeGroupsByName(renamed.map((group, index) => (
     group.name !== before[index]?.name ? { ...group, nameSource: 'user' } : group
   )));
@@ -1658,7 +1649,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
 
     let explicitGroups = [];
     if (!isIncognitoWindow) {
-      finalGroups = markPreferenceColors(finalGroups, await LearningCache.applyGroupPreferences(finalGroups, groupableTabs));
+      finalGroups = await LearningCache.applyGroupPreferences(finalGroups, groupableTabs);
       ({ matchedGroups: explicitGroups } = await LearningCache.classifyExplicit(groupableTabs));
       finalGroups = mergeExplicitGroups(finalGroups, explicitGroups);
     }
@@ -1824,7 +1815,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     // C10: exact-cohort renames, then the ceiling as a safety net on every source.
     if (!isIncognitoWindow) {
       const before = finalGroups;
-      const renamed = markPreferenceColors(before, await LearningCache.applyGroupPreferences(before, groupableTabs));
+      const renamed = await LearningCache.applyGroupPreferences(before, groupableTabs);
       finalGroups = renamed.map((group, index) => (
         group.name !== before[index]?.name ? { ...group, nameSource: 'user' } : group
       ));
