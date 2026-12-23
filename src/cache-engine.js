@@ -1398,7 +1398,8 @@ export class PlanOfferStore {
       v: PLAN_OFFER_VERSION,
       g: origin,
       windowId: id,
-      createdAt: Date.now(),
+      // An offer stored again after a partial Apply is still the same answer.
+      createdAt: Number.isFinite(offer.createdAt) ? offer.createdAt : Date.now(),
       signature: offer.signature,
       scope: typeof offer.scope === 'string' ? offer.scope : '',
       locked: typeof offer.locked === 'string' ? offer.locked : '',

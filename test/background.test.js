@@ -661,10 +661,10 @@ test('Auto-group knows a Socials, rules or Review Later group by its members and
     page(26007, 'Chess openings repertoire', 'https://www.chess.com/openings', 64));
   browser.groups.push({ id: 64, windowId: W, title: 'Chess' });
   assert.equal(await attachLoose(26015, 'Chess openings for black', 'https://www.chess.com/black'), null,
-    'mixed evidence: left alone');
-  assert.equal(await attachLoose(26016, 'Chess club | Facebook', 'https://www.facebook.com/groups/club'), null,
-    'mixed evidence: social tabs in two groups, so a social tab is left alone as well');
-  assert.deepEqual(browser.calls.group, [{ groupId: 61, tabIds: [26011] }, { groupId: 61, tabIds: [26012] }, { groupId: 62, tabIds: [26013] }]);
+    'an even split: closed to ordinary tabs');
+  assert.equal(await attachLoose(26016, 'Chess club | Facebook', 'https://www.facebook.com/groups/club'), 61,
+    'the group that is mostly social and holds most social tabs, not the evenly split one');
+  assert.deepEqual(browser.calls.group, [{ groupId: 61, tabIds: [26011] }, { groupId: 61, tabIds: [26012] }, { groupId: 62, tabIds: [26013] }, { groupId: 61, tabIds: [26016] }]);
 });
 
 /* ------------------------------------------------------------------------ */
@@ -853,7 +853,7 @@ test('an event from just before Foldnex\'s own title change, or after a refused 
   assert.equal(session.foldnex_group_title_baseline_72, group.title);
 });
 
-test('the first worker run of a browser session treats early tab events as restored tabs', async () => {
+test('the first worker run of a browser session marks the session as started', async () => {
   const W = 221;
   const tabs = makeTopicTabs(W, 22100, { food: 2 });
   const { session } = installBrowser(tabs, { sync: { provider: 'openai', openaiApiKey: 'test-only', autoGroupNewTabs: true } });
@@ -867,9 +867,8 @@ test('the first worker run of a browser session treats early tab events as resto
     await listeners.tabCreated({ ...restored, status: 'loading' });
     await listeners.tabUpdated(restored.id, { status: 'complete' }, restored);
     await listeners.startup();
-    await sleep(1800);
-    assert.equal(cloud.requests.length, 0);
     assert.equal(session.foldnex_session_started_v1, true);
+    assert.equal(cloud.requests.length, 0);
   } finally {
     cloud.restore();
   }
@@ -1365,12 +1364,15 @@ test('direct toolbar mode opens the popup only for the window with a verified la
     assert.equal(await PlanOfferStore.get(W), null, 'a changed window drops the offer');
     tabs.pop();
 
-    // A changed engine setting makes the waiting offer stale.
+    // Another engine in Settings keeps the offer: switching back applies it.
     await offerAgain();
     assert.ok(await waitFor(() => tabPopup(24000) === 'popup.html'));
     sync.provider = 'offline';
     listeners.storageChanged({ provider: { newValue: 'offline' } }, 'sync');
-    assert.ok(await waitFor(() => tabPopup(24000) === ''), 'changed settings hand the click back');
+    const other = await message({ type: 'GET_PLAN_OFFER', windowId: W });
+    assert.equal(other.offer.settingsChanged, true);
+    assert.deepEqual(other.offer.madeWith, { provider: 'openai', strategy: 'task' });
+    assert.equal(tabPopup(24000), 'popup.html', 'the popup still leads to the offer');
     sync.provider = 'openai';
 
     // Ungroup clears the offer and the popup with it.

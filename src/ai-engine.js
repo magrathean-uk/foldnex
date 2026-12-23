@@ -1791,7 +1791,7 @@ export const PLAN_REQUEST_TIMEOUT_MS = 30000;
  * `json` is null when the answer is not parseable JSON.
  * @returns {Promise<{json: any, usage: object|null, model: string, provider: string, reasoningEffort: string|null, latencyMs: number}>}
  */
-export async function requestProviderJson(settings, {
+async function requestProviderJson(settings, {
   system,
   user,
   schemaName = 'foldnex_answer',

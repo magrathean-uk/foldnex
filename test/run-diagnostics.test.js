@@ -12,22 +12,23 @@ function noNames(value) {
   for (const name of names) assert.ok(!stored.includes(name), `${name} must not be stored`);
 }
 
-test('a cleanup run record keeps group sizes and no names', async () => {
-  installBrowser(makeTabs(901, 90100));
+test('a cleanup keeps one run record without group names, and removes the list of earlier runs', async () => {
+  const { local } = installBrowser(makeTabs(901, 90100));
+  local.foldnex_run_history_v1 = [{ timestamp: 1, source: 'offline' }];
   const provider = installProvider();
   try {
     await executeTabGrouping(901, OPENAI);
-    const { foldnex_last_run: run, foldnex_run_history_v1: history } = await chrome.storage.local.get(['foldnex_last_run', 'foldnex_run_history_v1']);
-    assert.deepEqual(run.groups.map(group => Object.keys(group)), [['size'], ['size']]);
-    assert.ok(run.groups.every(group => group.size > 0));
+    const { foldnex_last_run: run, ...stored } = await chrome.storage.local.get();
+    assert.equal(run.groupsCreated, 2);
+    assert.equal('groups' in run, false);
     noNames(run);
-    noNames(history);
+    assert.equal('foldnex_run_history_v1' in stored, false);
   } finally {
     provider.restore();
   }
 });
 
-test('a late-plan run record keeps group sizes and no names', async () => {
+test('a late-plan run record keeps no group names and starts no list', async () => {
   installBrowser(makeTabs(902, 90200));
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -39,11 +40,12 @@ test('a late-plan run record keeps group sizes and no names', async () => {
     assert.ok(await waitFor(() => offered));
     const applied = await applyPlanOffer(902, OPENAI);
     assert.equal(applied.source, 'plan-offer');
-    const { foldnex_last_run: run, foldnex_run_history_v1: history } = await chrome.storage.local.get(['foldnex_last_run', 'foldnex_run_history_v1']);
+    const { foldnex_last_run: run, ...stored } = await chrome.storage.local.get();
     assert.equal(run.source, 'plan-offer');
-    assert.deepEqual(run.groups.map(group => Object.keys(group)), [['size'], ['size']]);
+    assert.equal(run.groupsCreated, 2);
+    assert.equal('groups' in run, false);
     noNames(run);
-    noNames(history);
+    assert.equal('foldnex_run_history_v1' in stored, false);
   } finally {
     provider.restore();
   }
@@ -56,28 +58,21 @@ function installStorage(initial) {
   return { local, writes };
 }
 
-test('the scrub removes names from both keys, keeping other fields and order', async () => {
-  const old = (tag, extra = {}) => ({ timestamp: tag, source: 'cloud-plan', groups: [{ name: 'Secret A', size: 3 }, { name: 'Secret B', size: 1 }], ...extra });
+test('the scrub removes the groups of the last run and the list of earlier runs, and keeps the rest', async () => {
+  const old = tag => ({ timestamp: tag, source: 'cloud-plan', groups: [{ name: 'Secret A', size: 3 }, { name: 'Secret B', size: 1 }] });
   const { local, writes } = installStorage({
     foldnex_last_run: old(3),
-    foldnex_run_history_v1: [old(3), { timestamp: 2, groups: [{ size: 2 }] }, old(1, { nameSources: { model: 2 } })],
+    foldnex_run_history_v1: [old(3), old(1)],
     openaiApiKey: 'keep'
   });
   await scrubRunRecordNames();
-  assert.deepEqual(local.foldnex_last_run, { timestamp: 3, source: 'cloud-plan', groups: [{ size: 3 }, { size: 1 }] });
-  assert.deepEqual(local.foldnex_run_history_v1, [
-    { timestamp: 3, source: 'cloud-plan', groups: [{ size: 3 }, { size: 1 }] },
-    { timestamp: 2, groups: [{ size: 2 }] },
-    { timestamp: 1, source: 'cloud-plan', groups: [{ size: 3 }, { size: 1 }], nameSources: { model: 2 } }
-  ]);
-  assert.equal(local.openaiApiKey, 'keep');
-  assert.deepEqual([...new Set(writes)].sort(), ['foldnex_last_run', 'foldnex_run_history_v1']);
+  assert.deepEqual(local, { foldnex_last_run: { timestamp: 3, source: 'cloud-plan' }, openaiApiKey: 'keep' });
+  assert.deepEqual(writes, ['foldnex_last_run']);
 });
 
-test('the scrub writes nothing when no record has a name', async () => {
+test('the scrub writes nothing when there is nothing to remove', async () => {
   const { writes } = installStorage({
-    foldnex_last_run: { timestamp: 1, groups: [{ size: 2 }] },
-    foldnex_run_history_v1: [{ timestamp: 1, groups: [{ size: 2 }] }, { timestamp: 2 }]
+    foldnex_last_run: { timestamp: 1, qualityFlags: ['oversized'], qualityValues: { oversized: 22 } }
   });
   await scrubRunRecordNames();
   assert.deepEqual(writes, []);
@@ -86,15 +81,11 @@ test('the scrub writes nothing when no record has a name', async () => {
 });
 
 test('the scrub tolerates malformed stored values', async () => {
-  const { local } = installStorage({
-    foldnex_last_run: 'oops',
-    foldnex_run_history_v1: [null, 7, { groups: 'x' }, { groups: [null, 4, { name: 'Gone', size: 1 }] }]
-  });
-  await scrubRunRecordNames();
-  assert.deepEqual(local.foldnex_run_history_v1, [null, 7, { groups: 'x' }, { groups: [null, 4, { size: 1 }] }]);
-  assert.equal(local.foldnex_last_run, 'oops');
-  installStorage({ foldnex_last_run: null, foldnex_run_history_v1: { not: 'an array' } });
-  await scrubRunRecordNames();
+  for (const [stored, left] of [['oops', 'oops'], [null, null], [7, 7], [{ groups: 'x' }, {}], [{ groups: [null, 4, { name: 'Gone' }] }, {}]]) {
+    const { local } = installStorage({ foldnex_last_run: stored, foldnex_run_history_v1: { not: 'an array' } });
+    await scrubRunRecordNames();
+    assert.deepEqual(local, { foldnex_last_run: left });
+  }
 });
 
 test('a quality warning is stored as a fixed code and number, never the group name', async () => {
@@ -102,12 +93,11 @@ test('a quality warning is stored as a fixed code and number, never the group na
   const provider = installProvider({ answer: rows => ({ folders: [{ name: 'Side Project', ids: rows.map(([id]) => id) }] }) });
   try {
     const result = await executeTabGrouping(903, OPENAI);
-    const { foldnex_last_run: run, foldnex_run_history_v1: history } = await chrome.storage.local.get(['foldnex_last_run', 'foldnex_run_history_v1']);
+    const { foldnex_last_run: run } = await chrome.storage.local.get();
     assert.ok(run.qualityFlags.includes('oversized'), JSON.stringify(run.qualityFlags));
     assert.ok(run.qualityFlags.every(flag => /^[a-z_]+$/.test(flag)));
     assert.ok(Number.isInteger(run.qualityValues.oversized));
     noNames(run);
-    noNames(history);
     noNames(result.qualityFlags);
   } finally {
     provider.restore();
@@ -119,13 +109,12 @@ test('the scrub turns older quality descriptions into codes and withholds unknow
     timestamp: 5,
     qualityFlags: ['The group "Japan Holiday" is too broad at 22 tabs', 'plan_timeout', 'free text Side Project']
   };
-  const { local } = installStorage({ foldnex_last_run: old, foldnex_run_history_v1: [old] });
+  const { local } = installStorage({ foldnex_last_run: old });
   await scrubRunRecordNames();
-  for (const record of [local.foldnex_last_run, local.foldnex_run_history_v1[0]]) {
-    assert.deepEqual(record.qualityFlags, ['oversized', 'plan_timeout']);
-    assert.deepEqual(record.qualityValues, { oversized: 22 });
-    noNames(record);
-  }
+  const record = local.foldnex_last_run;
+  assert.deepEqual(record.qualityFlags, ['oversized', 'plan_timeout']);
+  assert.deepEqual(record.qualityValues, { oversized: 22 });
+  noNames(record);
 });
 
 // ---- #14: records say what was enforced, assessed and reported ----

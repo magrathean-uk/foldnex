@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
-import { applyPlanOffer, changeOutcome, executeTabGrouping, ungroupAllTabs } from '../src/grouper.js';
+import { ExactResultCache, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
+import { applyPlanOffer, changeOutcome, executeTabGrouping, getPlanOffer, ungroupAllTabs } from '../src/grouper.js';
 
 import { installBrowser, makeTabs, OPENAI, installProvider, waitFor } from './plan-harness.js';
 
@@ -58,7 +58,9 @@ test('cleanup with one group refused is partial and counts only confirmed groups
   assert.equal(record.outcome, 'partial');
   assert.equal(record.groupsCreated, total - 1);
   assert.equal(record.tabsGrouped, tabs.filter(tab => tab.groupId !== -1).length, 'the record counts confirmed tabs');
-  assert.equal(record.tabsAttempted, tabs.length);
+  assert.equal(record.tabsUnplaced, tabs.filter(tab => tab.groupId === -1).length, 'and those left without a group');
+  assert.equal(record.tabsGrouped + record.tabsUnplaced, tabs.length);
+  assert.equal(result.tabsConfirmed, record.tabsGrouped);
 });
 
 test('cleanup with every group refused is failed', async () => {
@@ -71,6 +73,7 @@ test('cleanup with every group refused is failed', async () => {
   assert.deepEqual(result.groups, []);
   assert.equal(local.foldnex_last_run.outcome, 'failed');
   assert.equal(local.foldnex_last_run.tabsGrouped, 0);
+  assert.equal(local.foldnex_last_run.tabsUnplaced, tabs.length);
 });
 
 test('a refused title update is reported, not counted as a clean group', async () => {
@@ -83,7 +86,7 @@ test('a refused title update is reported, not counted as a clean group', async (
   assert.equal(local.foldnex_last_run.outcome, result.outcome);
 });
 
-test('a vanished tab is skipped, not failed', async () => {
+test('a vanished tab is skipped, not failed, and not counted', async () => {
   const tabs = makeTabs(704, 70400);
   const { local } = installBrowser(tabs);
   const first = await quiet(() => executeTabGrouping(704, OFFLINE));
@@ -103,6 +106,10 @@ test('a vanished tab is skipped, not failed', async () => {
   assert.ok(result.groupsSkipped >= 1);
   assert.notEqual(result.outcome, 'failed');
   assert.notEqual(local.foldnex_last_run.outcome, 'failed');
+  assert.ok(tabs.every(tab => tab.groupId !== -1));
+  assert.equal(local.foldnex_last_run.tabsGrouped, tabs.length, 'only the tabs that are still there');
+  assert.equal(local.foldnex_last_run.tabsUnplaced, 0);
+  assert.deepEqual(result.groups.flatMap(group => group.tabIds).sort(), tabs.map(tab => tab.id).sort());
 });
 
 test('a later failure keeps the confirmed duplicate closures on the error', async () => {
@@ -117,17 +124,88 @@ test('a later failure keeps the confirmed duplicate closures on the error', asyn
   await assert.rejects(quiet(() => executeTabGrouping(705, OFFLINE)), error => error.duplicateTabsClosed === 1);
 });
 
-test('duplicate-only cleanup reports a complete outcome with its closures', async () => {
-  const tabs = makeTabs(706, 70600, { count: 2 });
-  tabs[1].url = tabs[0].url;
-  tabs[1].title = tabs[0].title;
-  tabs[0].active = false;
-  tabs[1].active = true;
-  installBrowser(tabs);
+test('duplicate-only cleanup reports and records its closures, but not from a private window', async () => {
+  for (const incognito of [false, true]) {
+    const tabs = makeTabs(706, 70600, { count: 2, incognito });
+    tabs[1].url = tabs[0].url;
+    tabs[1].title = tabs[0].title;
+    tabs[0].active = false;
+    tabs[1].active = true;
+    const { local } = installBrowser(tabs);
+    chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
+    const result = await quiet(() => executeTabGrouping(706, OFFLINE));
+    assert.equal(result.duplicateTabsClosed, 1);
+    assert.equal(result.outcome, 'complete');
+    const run = local.foldnex_last_run;
+    if (incognito) assert.equal(run, undefined);
+    else assert.deepEqual([run.source, run.outcome, run.duplicateTabsClosed, run.groupsCreated, run.tabsGrouped], ['duplicates-only', 'complete', 1, 0, 0]);
+
+    // Nothing closed and nothing grouped is no run to remember.
+    if (!incognito) {
+      delete local.foldnex_last_run;
+      await executeTabGrouping(706, OFFLINE);
+      assert.equal(local.foldnex_last_run, undefined);
+    }
+  }
+});
+
+test('closing duplicates while a late plan is still out leaves a record', async () => {
+  const tabs = makeTabs(715, 71500);
+  const { local } = installBrowser(tabs);
   chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
-  const result = await quiet(() => executeTabGrouping(706, OFFLINE));
-  assert.equal(result.duplicateTabsClosed, 1);
+  let release;
+  const provider = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
+  try {
+    assert.equal((await executeTabGrouping(715, OPENAI, { budgetMs: 80 })).source, 'plan-pending');
+    tabs.push({ ...tabs[1], id: 71590, index: 8, groupId: -1 });
+    const click = await executeTabGrouping(715, OPENAI);
+    assert.equal(click.source, 'plan-pending');
+    assert.equal(click.duplicateTabsClosed, 1);
+    const run = local.foldnex_last_run;
+    assert.deepEqual([run.source, run.duplicateTabsClosed, run.groupsCreated], ['duplicates-only', 1, 0]);
+  } finally {
+    release();
+    provider.restore();
+  }
+});
+
+/** Storage that refuses the exact result and the run record, as on a full disk. */
+function fillDisk() {
+  const { set } = chrome.storage.local;
+  chrome.storage.local.set = async values => {
+    if (ExactResultCache.STORAGE_KEY in values || 'foldnex_last_run' in values) throw new Error('Synthetic full disk');
+    return set(values);
+  };
+}
+
+test('a result that cannot be stored does not turn a finished cleanup or Apply into a failure', async () => {
+  const tabs = makeTabs(716, 71600);
+  installBrowser(tabs);
+  fillDisk();
+  const result = await quiet(() => executeTabGrouping(716, OFFLINE));
+  assert.equal(result.success, true);
   assert.equal(result.outcome, 'complete');
+  assert.equal(result.notRemembered, true);
+  assert.ok(tabs.every(tab => tab.groupId !== -1));
+  assert.ok(await WindowPlanStore.get(716), 'what can be stored still is');
+
+  const late = makeTabs(717, 71700);
+  installBrowser(late);
+  const provider = installProvider({ delayMs: 250 });
+  const offers = [];
+  try {
+    await executeTabGrouping(717, OPENAI, { budgetMs: 80, onPlanOffer: id => offers.push(id) });
+    assert.ok(await waitFor(() => offers.length > 0));
+    fillDisk();
+    const applied = await quiet(() => applyPlanOffer(717, OPENAI));
+    assert.equal(applied.success, true);
+    assert.equal(applied.outcome, 'complete');
+    assert.equal(applied.notRemembered, true);
+    assert.equal(await PlanOfferStore.get(717), null);
+    assert.ok((await WindowPlanStore.get(717)).applied);
+  } finally {
+    provider.restore();
+  }
 });
 
 test('a click after Chrome refused part of a model plan places the whole plan, with no request', async () => {
@@ -171,7 +249,7 @@ test('a By site category cleanup ends the stored model plan', async () => {
   }
 });
 
-test('a partly applied late grouping reports what exists and is not recorded as applied', async () => {
+test('a partly applied late grouping reports what exists, is not recorded as applied, and a second Apply finishes it', async () => {
   const tabs = makeTabs(707, 70700);
   const { local } = installBrowser(tabs);
   const provider = installProvider({ delayMs: 250 });
@@ -181,18 +259,40 @@ test('a partly applied late grouping reports what exists and is not recorded as 
     assert.equal(run.source, 'plan-pending');
     assert.ok(await waitFor(async () => offers.length > 0 && Boolean(await PlanOfferStore.get(707))));
     const offer = await PlanOfferStore.get(707);
+    const group = chrome.tabs.group;
     refuseTabs(new Set(offer.groups[0].tabIds));
     const result = await quiet(() => applyPlanOffer(707, OPENAI));
     assert.equal(result.success, false);
     assert.equal(result.reason, 'failed');
     assert.equal(result.outcome, 'partial');
     assert.equal(result.groupsCreated, offer.groups.length - 1);
-    assert.match(result.message, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups placed`));
+    assert.match(result.message, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups placed\\. Apply again to finish`));
     assert.equal(result.groups.length, result.groupsCreated);
-    assert.equal(await PlanOfferStore.get(707), null, 'a part-applied offer is spent');
+    assert.equal(result.offerKept, true);
+    const waiting = await PlanOfferStore.get(707);
+    assert.equal(waiting.createdAt, offer.createdAt, 'the same answer still waits');
+    assert.deepEqual(waiting.membership, tabs.map(tab => [tab.id, tab.groupId]), 'for the strip as it now is');
     const stored = await WindowPlanStore.get(707);
     assert.equal(stored?.applied ?? null, null, 'never recorded as the applied plan');
-    assert.notEqual(local.foldnex_last_run?.source, 'plan-offer');
+    const partial = local.foldnex_last_run;
+    assert.deepEqual([partial.source, partial.outcome, partial.groupsCreated, partial.groupsAttempted],
+      ['plan-offer', 'partial', offer.groups.length - 1, offer.groups.length]);
+    assert.equal(partial.tabsUnplaced, offer.groups[0].tabIds.length);
+    assert.equal(partial.tabsGrouped, tabs.length - partial.tabsUnplaced);
+
+    const cleanup = await quiet(() => executeTabGrouping(707, OPENAI));
+    assert.equal(cleanup.source, 'plan-offer-pending', 'a cleanup points to the offer');
+    chrome.tabs.group = group;
+    const finished = await quiet(() => applyPlanOffer(707, OPENAI));
+    assert.equal(finished.success, true);
+    assert.equal(finished.groupsCreated, offer.groups.length);
+    assert.equal(local.foldnex_last_run.outcome, 'complete');
+    assert.equal(local.foldnex_last_run.tabsGrouped, tabs.length);
+    for (const { tabIds } of offer.groups) {
+      assert.equal(new Set(tabs.filter(tab => tabIds.includes(tab.id)).map(tab => tab.groupId)).size, 1);
+    }
+    assert.equal(await getPlanOffer(707), null);
+    assert.equal(provider.requests.length, 1, 'the paid answer is not asked for again');
   } finally {
     provider.restore();
   }
@@ -200,7 +300,7 @@ test('a partly applied late grouping reports what exists and is not recorded as 
 
 test('a late grouping refused entirely keeps its offer', async () => {
   const tabs = makeTabs(708, 70800);
-  installBrowser(tabs);
+  const { local } = installBrowser(tabs);
   const provider = installProvider({ delayMs: 250 });
   const offers = [];
   try {
@@ -209,7 +309,10 @@ test('a late grouping refused entirely keeps its offer', async () => {
     refuseTabs(new Set(tabs.map(tab => tab.id)));
     const result = await quiet(() => applyPlanOffer(708, OPENAI));
     assert.equal(result.outcome, 'failed');
+    assert.equal(result.offerKept, true);
     assert.ok(await PlanOfferStore.get(708), 'nothing changed, so the offer stays');
+    const run = local.foldnex_last_run;
+    assert.deepEqual([run.source, run.outcome, run.groupsCreated, run.tabsGrouped], ['plan-offer', 'failed', 0, 0]);
   } finally {
     provider.restore();
   }
@@ -265,4 +368,10 @@ test('ungroup of a clean window keeps its count and reports complete', async () 
   assert.equal(result.ungroupedCount, 6);
   assert.equal(result.outcome, 'complete');
   assert.equal(result.remainingGroups, 0);
+});
+
+test('ungroup without a window touches no tab', async () => {
+  const tabs = groupedWindow(718, 71800);
+  await assert.rejects(ungroupAllTabs(), /No target window/);
+  assert.ok(tabs.every(tab => tab.groupId !== -1));
 });

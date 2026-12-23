@@ -65,8 +65,8 @@ function tableVectors(table, tabs) {
 // Mean pair score over all tabs of the twelve windows, as measured. A change of
 // the title words, the address words or the clustering that moves a score by
 // more than the margin has to state the new one here and in the documents that
-// quote it. null: not measured yet.
-const MEASURED = { words: null, vectors: null };
+// quote it.
+const MEASURED = { words: 0.3366, vectors: 0.3919 };
 const MEASURED_MARGIN = 0.005;
 
 test('the groups on the twelve evaluation windows score as well as measured', t => {
@@ -82,7 +82,6 @@ test('the groups on the twelve evaluation windows score as well as measured', t 
     });
     const mean = scores.reduce((sum, value) => sum + value, 0) / scores.length;
     t.diagnostic(`${channel}: mean pair score ${mean.toFixed(4)}`);
-    if (MEASURED[channel] === null) continue;
     assert.ok(mean >= MEASURED[channel] - MEASURED_MARGIN, `${channel}: ${mean.toFixed(4)}, measured ${MEASURED[channel]}`);
   }
 });

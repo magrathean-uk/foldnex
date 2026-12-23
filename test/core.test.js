@@ -26,8 +26,7 @@ import {
   LearningCache,
   PlanMemory,
   WindowPlanStore,
-  fingerprintTab,
-  sanitizeSemanticUrl
+  fingerprintTab
 } from '../src/cache-engine.js';
 import {
   createClickBudget,
@@ -403,7 +402,6 @@ test('plan rows cap titles and use compact local ordinals without URL fragments'
   assert.ok(prompt.includes('app.example.com/projects/:id/details'));
   assert.ok(prompt.includes('example.com'));
   assert.ok(!prompt.includes('#/settings'));
-  assert.equal(sanitizeSemanticUrl('https://example.com/#/settings'), 'example.com#/settings');
 });
 
 test('group ranges follow the ceiling and quality flags only real problems', () => {
@@ -1037,9 +1035,8 @@ test('an empty plan answer falls back to the local result and is not cached', as
     assert.equal(cloud.plans().length, 1);
     assert.equal(result.fallbackUsed, true);
     assert.equal(result.source, 'offline-fallback');
-    // The local engine: one group per topic by shared title words, named by
-    // majority category or, with none, by the shared words.
-    assert.deepEqual(result.groups.map(group => group.name).sort(), ['Food & Recipes', 'React Hooks', 'Travel']);
+    // The local engine: one group per topic, named by the words all its tabs share.
+    assert.deepEqual(result.groups.map(group => group.name).sort(), ['Cheap Tokyo', 'Easy Ramen', 'React Hooks']);
     assert.deepEqual(result.groups.map(group => group.tabIds.length), [3, 3, 3]);
     assert.ok(result.groups.every(group => new Set(group.tabIds.map(id => Math.floor((id - 1550) / 3))).size === 1));
     assert.equal(local.foldnex_exact_results_v1, undefined);
@@ -1107,20 +1104,21 @@ test('an incognito task run stores nothing', async () => {
   assert.ok(!Object.keys(session).some(key => key.startsWith(WindowPlanStore.KEY_PREFIX)));
 });
 
-test('run diagnostics hold counts and names, never titles or URLs', async () => {
+test('run diagnostics hold counts and codes, never titles, URLs or group names', async () => {
   const tabs = makeTopicTabs(47, 1700, { food: 5, travel: 5, dev: 5 });
   const { local } = installBrowser(tabs);
   {
-    await executeTabGrouping(47, { provider: 'offline' });
+    const result = await executeTabGrouping(47, { provider: 'offline' });
     const run = local.foldnex_last_run;
-    assert.equal(Object.hasOwn(run, 'provisionalTabs'), false);
-    assert.equal(run.labelSources.model, 0);
-    assert.deepEqual(Object.keys(run.labelSources).sort(), ['cache', 'lexicon', 'model', 'review', 'site', 'siteAffinity', 'tokenAttach']);
+    assert.deepEqual(Object.keys(run).sort(), [
+      'cacheWriteTokens', 'cachedTokens', 'completionTokens', 'duplicateTabsClosed', 'fallbackCode', 'fallbackDetail',
+      'groupCeiling', 'groupLimit', 'groupsAttempted', 'groupsCreated', 'latencyMs', 'model', 'modelCalls', 'outcome',
+      'promptTokens', 'provider', 'providerLatencyMs', 'qualityAssessed', 'qualityFlags', 'qualityValues',
+      'reasoningEffort', 'reasoningTokens', 'source', 'strategy', 'tabsGrouped', 'tabsUnplaced', 'timestamp', 'usageReported'
+    ]);
     assert.deepEqual(run.modelCalls, {}, 'an Offline click counts no model call');
-    assert.deepEqual(Object.keys(run.nameSources).sort(), ['deterministic', 'memory', 'model', 'user']);
-    assert.equal(run.deadlineHit, false);
-    assert.equal(run.budgetMs, 4500);
     const stored = JSON.stringify(run);
+    for (const group of result.groups) assert.ok(!stored.includes(group.name));
     for (const tab of tabs) {
       assert.ok(!stored.includes(tab.title));
       assert.ok(!stored.includes(tab.url));
@@ -1172,9 +1170,9 @@ test('offline smart mode applies the local engine: shared-word clusters, Review 
     // two recipe clusters stay apart instead of merging by category.
     assert.deepEqual(result.groups.map(group => [group.name, [...group.tabIds].sort((a, b) => a - b)]).sort(), [
       ['Bolivia Flats', [2104, 2105]],
-      ['Food & Recipes', [2100, 2102]],
       ['Kestrel Telescope', [2106, 2107]],
       ['Lasagne', [2101, 2103]],
+      ['Ramen', [2100, 2102]],
       ['Review Later', [2108, 2109]]
     ]);
   } finally {
@@ -1394,13 +1392,13 @@ test('a user rename sticks to its group after a tab is added', async () => {
     assert.equal(typeof listeners.groupUpdated, 'function');
 
     const first = await executeTabGrouping(60, { provider: 'offline' });
-    const foodIndex = first.groups.findIndex(group => group.name === 'Food & Recipes');
+    const foodIndex = first.groups.findIndex(group => group.name === 'Easy Ramen');
     assert.ok(foodIndex >= 0);
-    const foodUpdate = calls.update.find(update => update.title === 'Food & Recipes');
+    const foodUpdate = calls.update.find(update => update.title === 'Easy Ramen');
     const group = { id: foodUpdate.id, windowId: 60, color: 'orange' };
 
     // Foldnex's own title event is ignored; the user's rename is learned.
-    await listeners.groupUpdated({ ...group, title: 'Food & Recipes' });
+    await listeners.groupUpdated({ ...group, title: 'Easy Ramen' });
     await listeners.groupUpdated({ ...group, title: 'Recipes' });
     const memory = await PlanMemory.read();
     const record = memory.names.find(item => item.s === 'user');
@@ -1514,15 +1512,22 @@ test('clearing memory during Chrome application rejects the old cleanup result a
     if (first) { first = false; reached(); await gate; }
     return originalGroup(details);
   };
-  const run = executeTabGrouping(76, { provider: 'offline' });
-  await applying;
-  await LearningCache.resetRules();
-  release();
-  assert.equal((await run).success, true, 'the requested Chrome operation still completes');
-  assert.equal(local.foldnex_exact_results_v1, undefined);
-  assert.equal(await WindowPlanStore.get(76), null);
-  const fresh = await executeTabGrouping(76, { provider: 'offline' });
-  assert.equal(fresh.success, true);
-  assert.equal(local.foldnex_exact_results_v1.length, 1, 'new work can save an exact result');
-  assert.ok(await WindowPlanStore.get(76));
+  // A model plan: an Offline result made without the word table is never kept.
+  const settings = { provider: 'openai', openaiApiKey: 'synthetic-reset-key' };
+  const cloud = installCloudFetch();
+  try {
+    const run = executeTabGrouping(76, settings);
+    await applying;
+    await LearningCache.resetRules();
+    release();
+    assert.equal((await run).source, 'cloud-plan', 'the requested Chrome operation still completes');
+    assert.equal(local.foldnex_exact_results_v1, undefined);
+    assert.equal(await WindowPlanStore.get(76), null);
+    const fresh = await executeTabGrouping(76, settings);
+    assert.equal(fresh.source, 'cloud-plan');
+    assert.equal(local.foldnex_exact_results_v1.length, 1, 'new work can save an exact result');
+    assert.ok(await WindowPlanStore.get(76));
+  } finally {
+    cloud.restore();
+  }
 });

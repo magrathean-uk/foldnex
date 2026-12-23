@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ExactResultCache, LearningCache, WindowPlanStore } from '../src/cache-engine.js';
-import { executeTabGrouping, getPlanOffer, mergeGroupsByName, ungroupAllTabs } from '../src/grouper.js';
+import { applyPlanOffer, executeTabGrouping, getPlanOffer, mergeGroupsByName, ungroupAllTabs } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, OPENAI, topicFolders, waitFor } from './plan-harness.js';
 
@@ -410,5 +410,280 @@ test('a tab does not follow its group into another window', async () => {
     assert.notEqual(late.groupId, kept, moment);
     assert.ok(mates.every(tab => tab.windowId === W + 1 && tab.groupId === kept), `${moment}: the moved group stays where the person put it`);
     assert.equal(result.success, true);
+  }
+});
+
+test('Auto-collapse leaves the group with the active tab open, also when its title is refused at first', async () => {
+  const W = 857;
+  const tabs = makeTabs(W, 85700);
+  const browser = installBrowser(tabs, { liveGroups: true });
+  dragDuring('tabGroups', 'update', 1);
+  await quiet(() => executeTabGrouping(W, { ...OFFLINE, collapseGroupsOnCreation: true }));
+  const open = tabs[0].groupId;
+  const others = [...browser.groups.values()].filter(group => group.id !== open);
+  assert.equal(browser.groups.get(open).collapsed, false);
+  assert.ok(others.length > 0 && others.every(group => group.collapsed === true));
+});
+
+test('both halves of a split view go to one group: that of a rule, else of the active half, else of the left one', async () => {
+  // Tab 1 is about coding and tab 2 about travel.
+  for (const [W, active, rule, home] of [[834, 2, false, 3], [835, 7, false, 0], [836, 2, true, 1]]) {
+    const tabs = makeTabs(W, W * 100);
+    tabs.forEach((tab, index) => { tab.active = index === active; });
+    tabs[1].splitViewId = tabs[2].splitViewId = 5;
+    const browser = installBrowser(tabs, { liveGroups: true });
+    if (rule) {
+      await LearningCache.ensureSchema();
+      browser.local[LearningCache.STORAGE_KEY] = [{
+        pattern: `${new URL(tabs[1].url).hostname.replace(/^www\./, '')}/*`, category: 'Acme', color: 'red', source: 'manual_rule', confidence: 1, userOverride: true
+      }];
+    }
+    const provider = installProvider();
+    try {
+      const result = await executeTabGrouping(W, OPENAI);
+      assert.equal(result.source, 'cloud-plan');
+      assert.equal(tabs[1].groupId, tabs[2].groupId);
+      assert.equal(tabs[1].groupId, tabs[home].groupId);
+      assert.equal(titleOf(browser, tabs[1]), rule ? 'Acme' : home === 3 ? 'Japan Holiday' : 'Side Project');
+      assert.equal(result.groups.flatMap(group => group.tabIds).length, tabs.length, 'each tab is in one group');
+    } finally {
+      provider.restore();
+    }
+  }
+});
+
+test('upkeep and a late plan place the halves of a split view together', async () => {
+  const W = 837;
+  const tabs = makeTabs(W, 83700, { count: 40 });
+  installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(W, OPENAI);
+    const travel = tabs[2].groupId;
+    const coding = addTab(tabs, 83790, 'React hooks reference testing guide');
+    const trip = addTab(tabs, 83791, 'Kyoto hotel deals in autumn');
+    tabs[0].active = false;
+    trip.active = true;
+    coding.splitViewId = trip.splitViewId = 9;
+    const result = await executeTabGrouping(W, OPENAI);
+    assert.equal(result.source, 'plan-upkeep');
+    assert.deepEqual([coding.groupId, trip.groupId], [travel, travel]);
+    assert.equal(provider.requests.length, 1);
+  } finally {
+    provider.restore();
+  }
+
+  const late = makeTabs(838, 83800);
+  installBrowser(late, { liveGroups: true });
+  late[1].splitViewId = late[2].splitViewId = 5;
+  let release;
+  const held = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
+  try {
+    await executeTabGrouping(838, OPENAI, { budgetMs: 300 });
+    assert.equal(late[1].groupId, late[2].groupId, 'the local result');
+    release();
+    assert.ok(await waitFor(async () => Boolean(await getPlanOffer(838, { verify: true, settings: OPENAI }))));
+    assert.equal((await applyPlanOffer(838, OPENAI)).success, true);
+    assert.equal(late[1].groupId, late[2].groupId, 'the late plan');
+    assert.notEqual(late[1].groupId, -1);
+  } finally {
+    release();
+    held.restore();
+  }
+});
+
+test('a tab the person moved to another group stays there when the unchanged window is cleaned up again', async () => {
+  for (const [W, settings] of [[841, OFFLINE], [842, OPENAI], [843, { ...OFFLINE, groupingStrategy: 'site' }]]) {
+    const tabs = makeTabs(W, W * 100);
+    // One site for the two tabs about React, so By site category groups them as well.
+    tabs[0].url = 'https://mail.google.com/mail/first';
+    tabs[4].url = 'https://mail.google.com/mail/second';
+    const browser = installBrowser(tabs, { liveGroups: true });
+    chrome.tabs.remove = async id => { tabs.splice(tabs.findIndex(tab => tab.id === id), 1); };
+    const provider = installProvider();
+    try {
+      await executeTabGrouping(W, settings);
+      const target = tabs[2].groupId;
+      assert.equal(tabs[0].groupId, tabs[4].groupId);
+      assert.notEqual(tabs[0].groupId, target);
+
+      tabs[0].groupId = target;
+      browser.groups.get(target).title = 'Lisbon';
+      const strip = tabs.map(tab => tab.groupId);
+      tabs.push({ ...tabs[1], id: W * 100 + 90, index: 8, groupId: -1 });
+      const [grouped, updated] = [browser.calls.group.length, browser.calls.update.length];
+      const result = await executeTabGrouping(W, settings);
+      assert.equal(result.source, 'kept-changes');
+      assert.equal(result.duplicateTabsClosed, 1);
+      assert.equal(result.outcome, 'complete');
+      assert.ok(result.groups.find(group => group.name === 'Lisbon').tabIds.includes(tabs[0].id));
+      assert.equal(browser.local.foldnex_last_run.source, 'kept-changes');
+
+      const again = await executeTabGrouping(W, settings);
+      assert.equal(again.source, 'kept-changes');
+      assert.equal(again.outcome, 'unchanged');
+      assert.deepEqual(tabs.map(tab => tab.groupId), strip);
+      assert.deepEqual([browser.calls.group.length, browser.calls.update.length], [grouped, updated], 'nothing is grouped or renamed');
+
+      // After Ungroup there is no arrangement to keep; By task still has it as its result.
+      await ungroupAllTabs(W);
+      const restored = await executeTabGrouping(W, settings);
+      assert.equal(restored.source, settings.groupingStrategy === 'site' ? 'site-category' : 'exact-cache');
+      assert.ok(tabs.every(tab => tab.groupId !== -1));
+      if (settings.groupingStrategy !== 'site') assert.equal(tabs[0].groupId, tabs[2].groupId);
+      assert.equal(provider.requests.length, settings === OPENAI ? 1 : 0);
+    } finally {
+      provider.restore();
+    }
+  }
+});
+
+test('new tabs join the groups as the person rearranged them, with no request', async () => {
+  const W = 844;
+  const tabs = makeTabs(W, 84400, { count: 20 });
+  installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(W, OPENAI);
+    const [coding, travel] = [tabs[0].groupId, tabs[2].groupId];
+    tabs[4].groupId = travel;
+    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'kept-changes');
+    const added = addTab(tabs, 84490, 'Kyoto hotel deals in autumn');
+    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'plan-upkeep');
+    assert.deepEqual([tabs[0].groupId, tabs[4].groupId, added.groupId], [coding, travel, travel]);
+    assert.equal(provider.requests.length, 1);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a tab without a group, a group made by hand, a cleanup by site in between or a fresh cleanup keeps no rearranged strip', async () => {
+  const cases = [
+    [845, tabs => { tabs[1].groupId = -1; }],
+    [846, tabs => chrome.tabs.group({ tabIds: [tabs[1].id], createProperties: { windowId: 846 } })],
+    [847, () => executeTabGrouping(847, { ...OPENAI, groupingStrategy: 'site' })],
+    [848, () => {}, { fresh: true }]
+  ];
+  for (const [W, change, options] of cases) {
+    const tabs = makeTabs(W, W * 100);
+    installBrowser(tabs, { liveGroups: true });
+    const provider = installProvider();
+    try {
+      await executeTabGrouping(W, OPENAI);
+      tabs[0].groupId = tabs[2].groupId;
+      await change(tabs);
+      const result = await executeTabGrouping(W, OPENAI, options);
+      assert.equal(result.source, options ? 'cloud-plan' : 'exact-cache', `window ${W}`);
+      assert.equal(tabs[0].groupId, tabs[1].groupId);
+      assert.notEqual(tabs[0].groupId, tabs[2].groupId);
+    } finally {
+      provider.restore();
+    }
+  }
+});
+
+test('a fresh plan that Chrome refused in part is finished by the next click, and is not taken for the person\'s own arrangement', async () => {
+  const W = 849;
+  const tabs = makeTabs(W, 84900, { count: 12 });
+  const browser = installBrowser(tabs, { liveGroups: true });
+  let answer = topicFolders;
+  const provider = installProvider({ answer: rows => answer(rows) });
+  try {
+    await executeTabGrouping(W, OPENAI);
+    // The first tab changes group, and tabs 1 and 9 get a group of their own.
+    answer = () => ({ folders: [
+      { name: 'Side Project', ids: [4, 5, 8] }, { name: 'Japan Holiday', ids: [0, 2, 3, 6, 7, 10, 11] }, { name: 'Alpha Project', ids: [1, 9] }
+    ] });
+    const group = chrome.tabs.group;
+    chrome.tabs.group = async details => {
+      if (details.tabIds.includes(tabs[1].id)) throw new Error('Synthetic refusal');
+      return group(details);
+    };
+    const partial = await quiet(() => executeTabGrouping(W, OPENAI, { fresh: true }));
+    assert.equal(partial.outcome, 'partial');
+    assert.equal(tabs[0].groupId, tabs[2].groupId);
+    assert.equal(tabs[1].groupId, tabs[4].groupId);
+
+    chrome.tabs.group = group;
+    const next = await executeTabGrouping(W, OPENAI);
+    assert.equal(next.outcome, 'complete');
+    assert.deepEqual([0, 1, 4, 9].map(index => titleOf(browser, tabs[index])), ['Japan Holiday', 'Alpha Project', 'Side Project', 'Alpha Project']);
+    assert.equal(provider.requests.length, 2);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('new tabs that Chrome refuses are reported and tried again by the next click, without moving a tab the person moved', async () => {
+  const W = 850;
+  const tabs = makeTabs(W, 85000, { count: 40 });
+  const browser = installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  const refuse = ids => {
+    const group = chrome.tabs.group;
+    chrome.tabs.group = async details => {
+      if (details.tabIds.some(id => ids.includes(id))) throw new Error('Synthetic refusal');
+      return group(details);
+    };
+    return () => { chrome.tabs.group = group; };
+  };
+  const run = () => browser.local.foldnex_last_run;
+  try {
+    await executeTabGrouping(W, OPENAI);
+    const [coding, travel] = [tabs[0].groupId, tabs[2].groupId];
+    tabs[4].groupId = travel;
+    const added = [85090, 85091].map(id => addTab(tabs, id, 'React hooks reference testing guide'));
+    const stranger = addTab(tabs, 85092, 'Sourdough starter hydration');
+
+    let allow = refuse([...added, stranger].map(tab => tab.id));
+    const failed = await quiet(() => executeTabGrouping(W, OPENAI));
+    assert.equal(failed.source, 'plan-upkeep');
+    assert.deepEqual([failed.outcome, failed.upkeepFailed, failed.upkeepAttached], ['failed', 3, 0]);
+    assert.match(failed.message, /3 new tabs could not be added; the other groups were kept/);
+    assert.deepEqual([run().outcome, run().tabsGrouped, run().tabsUnplaced], ['failed', 40, 3]);
+    allow();
+
+    allow = refuse([stranger.id]);
+    const partial = await quiet(() => executeTabGrouping(W, OPENAI));
+    assert.equal(partial.source, 'plan-upkeep');
+    assert.deepEqual([partial.outcome, partial.upkeepFailed, partial.upkeepAttached], ['partial', 1, 2]);
+    assert.deepEqual(added.map(tab => tab.groupId), [coding, coding]);
+    allow();
+
+    const complete = await executeTabGrouping(W, OPENAI);
+    assert.deepEqual([complete.outcome, complete.upkeepFailed, complete.upkeepReview], ['complete', 0, 1]);
+    assert.equal(titleOf(browser, stranger), 'Review Later');
+    assert.equal(run().tabsGrouped, tabs.length);
+    assert.equal(tabs[4].groupId, travel, 'the tab the person moved stays there');
+    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'stored-plan');
+    assert.equal(tabs[4].groupId, travel);
+    assert.equal(provider.requests.length, 1);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a new tab that closes just before upkeep places it does not keep the others out', async () => {
+  const W = 851;
+  const tabs = makeTabs(W, 85100, { count: 20 });
+  installBrowser(tabs, { liveGroups: true });
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(W, OPENAI);
+    const kept = addTab(tabs, 85190, 'React hooks reference testing guide');
+    const closed = addTab(tabs, 85191, 'React hooks reference testing guide');
+    const group = chrome.tabs.group;
+    chrome.tabs.group = async details => {
+      if (details.tabIds.includes(closed.id)) {
+        tabs.splice(tabs.indexOf(closed), 1);
+        throw new Error(`No tab with id: ${closed.id}`);
+      }
+      return group(details);
+    };
+    const result = await quiet(() => executeTabGrouping(W, OPENAI));
+    assert.deepEqual([result.outcome, result.upkeepFailed, result.upkeepAttached], ['complete', 0, 1]);
+    assert.equal(kept.groupId, tabs[0].groupId);
+  } finally {
+    provider.restore();
   }
 });

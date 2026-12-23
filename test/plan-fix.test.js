@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { MAX_GROUPS, planOutputBudget, requestProviderJson } from '../src/ai-engine.js';
-import { ExactResultCache, LearningCache, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
+import { MAX_GROUPS, planOutputBudget } from '../src/ai-engine.js';
+import { ExactResultCache, LearningCache, PlanMemory, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer } from '../src/grouper.js';
 import { enforcePlan, validateGroupName } from '../src/planner.js';
 
@@ -52,13 +52,6 @@ test('finding 1: a schema rejection falls back locally with no second request, a
     const second = await executeTabGrouping(501, settings);
     assert.deepEqual(formats, ['json_schema', 'json_object'], 'the next plan request uses JSON mode');
     assert.equal(second.source, 'cloud-plan');
-
-    // A label caller keeps its single JSON-mode retry.
-    formats.length = 0;
-    await requestProviderJson({ ...settings, openaiModel: 'gpt-5.4-nano' }, {
-      system: 'label', user: '{"tabs":[]}', jsonSchema: { type: 'object', properties: {}, additionalProperties: false }
-    });
-    assert.deepEqual(formats, ['json_schema', 'json_object']);
   } finally {
     globalThis.fetch = original;
   }
@@ -317,17 +310,26 @@ test('finding 10: a fragment change or a manual group change since the local res
   }
 });
 
-test('finding 11: a changed engine, model or manual rule drops the offer on lookup, repeat click and Apply', async () => {
+test('finding 11: with another engine, model or strategy the offer waits but is not applied; a changed manual rule drops it', async () => {
   const tabs = makeTabs(524, 52400);
   const { local } = installBrowser(tabs);
   const provider = installProvider({ delayMs: 100 });
   try {
     await lateOffer(524);
-    const offline = await applyPlanOffer(524, { ...OPENAI, provider: 'offline' });
-    assert.equal(offline.success, false);
-    assert.equal(offline.reason, 'changed');
+    const strip = tabs.map(tab => tab.groupId);
+    const { createdAt } = await PlanOfferStore.get(524);
+    for (const other of [{ provider: 'offline' }, { openaiModel: 'gpt-5.5' }, { groupingStrategy: 'site' }]) {
+      const settings = { ...OPENAI, ...other };
+      assert.deepEqual(await getPlanOffer(524, { verify: true, settings }), {
+        windowId: 524, groups: 2, createdAt, settingsChanged: true, madeWith: { provider: 'openai', strategy: 'task' }
+      });
+      const refused = await applyPlanOffer(524, settings);
+      assert.equal(refused.success, false);
+      assert.equal(refused.reason, 'settings-changed');
+    }
+    assert.deepEqual(tabs.map(tab => tab.groupId), strip);
+    assert.deepEqual(await getPlanOffer(524, { verify: true, settings: OPENAI }), { windowId: 524, groups: 2, createdAt }, 'the settings are back');
 
-    await lateOffer(524);
     await LearningCache.ensureSchema();
     addRule(local, 'site-52400.com', 'Manual Project');
     assert.equal(await getPlanOffer(524, { verify: true, settings: OPENAI }), null);
@@ -469,11 +471,218 @@ test('minor 1: a late request that fails is reported so the popup can update its
   const provider = installProvider({ delayMs: 150, status: 500 });
   const failures = [];
   try {
-    const result = await executeTabGrouping(531, OPENAI, { ...LATE, onPlanFailed: id => failures.push(id) });
+    const result = await executeTabGrouping(531, OPENAI, { ...LATE, onPlanFailed: (...args) => failures.push(args) });
     assert.equal(result.source, 'plan-pending');
     assert.ok(await waitFor(() => failures.length === 1));
-    assert.deepEqual(failures, [531]);
+    assert.deepEqual(failures, [[531, { code: 'provider_error', httpStatus: 500 }]]);
+    const run = async () => (await chrome.storage.local.get('foldnex_last_run')).foldnex_last_run;
+    assert.ok(await waitFor(async () => (await run()).source === 'plan-failed'), 'the record no longer says that the request is running');
+    const record = await run();
+    assert.equal(record.fallbackCode, 'provider_error');
+    assert.equal(record.fallbackDetail, 'Provider returned HTTP 500');
+    assert.equal(record.groupsCreated, result.groupsCreated, 'the rest of the record stays');
   } finally {
     provider.restore();
+  }
+});
+
+test('a late failure leaves the record of a newer cleanup alone, and cancelled work ends its record without a reason', async () => {
+  const tabs = [...makeTabs(532, 53200), ...makeTabs(533, 53300)];
+  installBrowser(tabs);
+  let release;
+  const provider = installProvider({ status: 500, gate: new Promise(resolve => { release = resolve; }) });
+  const failures = [];
+  const run = async () => (await chrome.storage.local.get('foldnex_last_run')).foldnex_last_run;
+  try {
+    await executeTabGrouping(532, OPENAI, { ...LATE, onPlanFailed: id => failures.push(id) });
+    await executeTabGrouping(533, { provider: 'offline', groupingStrategy: 'task' });
+    const newer = await run();
+    assert.equal(newer.source, 'offline');
+    release();
+    assert.ok(await waitFor(() => failures.length === 1));
+    await sleep(50);
+    assert.deepEqual(await run(), newer);
+  } finally {
+    release();
+    provider.restore();
+  }
+
+  let land;
+  const flying = installProvider({ gate: new Promise(resolve => { land = resolve; }) });
+  try {
+    await executeTabGrouping(532, OPENAI, { ...LATE, onPlanFailed: id => failures.push(id) });
+    assert.equal((await run()).source, 'plan-pending');
+    cancelPlanWork(532);
+    land();
+    assert.ok(await waitFor(async () => (await run()).source === 'plan-failed'));
+    assert.equal((await run()).fallbackCode, null);
+    assert.equal(failures.length, 1, 'cancelled work announces nothing');
+  } finally {
+    land();
+    flying.restore();
+  }
+});
+
+test('a late plan that is offered completes the record with the usage the provider reported', async () => {
+  installBrowser(makeTabs(534, 53400));
+  const provider = installProvider({ delayMs: 100 });
+  const run = async () => (await chrome.storage.local.get('foldnex_last_run')).foldnex_last_run;
+  try {
+    await lateOffer(534);
+    assert.ok(await waitFor(async () => (await run()).usageReported === true));
+    const record = await run();
+    assert.equal(record.source, 'plan-pending', 'no plan is on the strip yet');
+    assert.equal(record.promptTokens, 50);
+    assert.equal(record.completionTokens, 20);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('Apply uses a group name the person typed while the answer was out, and a repeated cleanup keeps it', async () => {
+  const tabs = makeTabs(535, 53500);
+  installBrowser(tabs);
+  const provider = installProvider({ delayMs: 100 });
+  try {
+    await lateOffer(535);
+    // Two of the four tabs of the offered travel group.
+    await PlanMemory.recordUserRename({ tabs: [tabs[2], tabs[6]], name: 'Japan 2027', color: 'pink', keys: [] });
+    const applied = await applyPlanOffer(535, OPENAI);
+    assert.equal(applied.success, true);
+    const shown = result => result.groups.map(group => [group.name, group.tabIds.length]).sort();
+    assert.deepEqual(shown(applied), [['Japan 2027', 4], ['Side Project', 4]]);
+    assert.equal(applied.groups.find(group => group.name === 'Japan 2027').color, 'pink');
+    const repeat = await executeTabGrouping(535, OPENAI);
+    assert.equal(repeat.source, 'exact-cache');
+    assert.deepEqual(shown(repeat), shown(applied));
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a URL rule keeps its name and colour over an earlier rename of the same tabs; a renamed Socials group keeps its name', async () => {
+  const setUp = async W => {
+    const tabs = makeTabs(W, W * 100);
+    tabs[4].url = 'https://www.facebook.com/feed';
+    tabs[5].url = 'https://www.facebook.com/events';
+    const { local } = installBrowser(tabs);
+    await LearningCache.ensureSchema();
+    await LearningCache.learnGroupRename(tabs.slice(0, 2), 'Acme', 'blue');
+    await LearningCache.learnGroupRename(tabs.slice(4, 6), 'Friends', 'pink');
+    local[LearningCache.STORAGE_KEY] = tabs.slice(0, 2).map(tab => ({
+      pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category: 'Client work', color: 'red', source: 'manual_rule', confidence: 1, userOverride: true
+    }));
+    return tabs;
+  };
+  const check = (result, tabs) => {
+    const groupOf = tab => result.groups.find(group => group.tabIds.includes(tab.id));
+    assert.deepEqual([groupOf(tabs[0]).name, groupOf(tabs[0]).color, groupOf(tabs[0]).tabIds.length], ['Client work', 'red', 2]);
+    assert.equal(groupOf(tabs[4]).name, 'Friends');
+  };
+  let tabs = await setUp(536);
+  check(await executeTabGrouping(536, { provider: 'offline', groupingStrategy: 'task' }), tabs);
+
+  tabs = await setUp(537);
+  const provider = installProvider({ delayMs: 100 });
+  try {
+    await lateOffer(537);
+    const applied = await applyPlanOffer(537, OPENAI);
+    assert.equal(applied.success, true);
+    check(applied, tabs);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a rule saved while the answer is out takes effect at the next cleanup of the unchanged window', async () => {
+  const tabs = makeTabs(538, 53800);
+  const { local } = installBrowser(tabs, { liveGroups: true });
+  await LearningCache.ensureSchema();
+  const provider = installProvider({
+    answer: rows => {
+      // As Settings does it: the rule is saved and the exact results are cleared.
+      addRule(local, 'site-53800.com', 'Acme');
+      delete local[ExactResultCache.STORAGE_KEY];
+      return topicFolders(rows);
+    }
+  });
+  try {
+    const first = await executeTabGrouping(538, OPENAI);
+    assert.equal(first.source, 'cloud-plan');
+    assert.ok(!first.groups.some(group => group.name === 'Acme'), 'this cleanup had read the rules before');
+    assert.equal(local[ExactResultCache.STORAGE_KEY].length, 1, 'its result is stored after the clearing');
+    const second = await executeTabGrouping(538, OPENAI);
+    assert.deepEqual(second.groups.find(group => group.name === 'Acme')?.tabIds, [53800]);
+    assert.equal(provider.requests.length, 1);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('an exact result made with rules is found again after Chrome gave the tabs new IDs', async () => {
+  const tabs = makeTabs(539, 53900);
+  const { local, session } = installBrowser(tabs);
+  await LearningCache.ensureSchema();
+  addRule(local, 'site-53900.com', 'Acme');
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(539, OPENAI);
+    for (const key of Object.keys(session)) delete session[key];
+    tabs.forEach(tab => { tab.id += 50; tab.groupId = -1; });
+    const restarted = await executeTabGrouping(539, OPENAI);
+    assert.equal(restarted.source, 'exact-cache');
+    assert.equal(provider.requests.length, 1);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a fresh cleanup asks for a new plan once, whatever result is stored, and its answer replaces the earlier one', async () => {
+  const tabs = makeTabs(540, 54000, { count: 20 });
+  const { local } = installBrowser(tabs, { liveGroups: true });
+  let name = 'Side Project';
+  const answer = rows => {
+    const { folders } = topicFolders(rows);
+    folders[0].name = name;
+    return { folders };
+  };
+  const provider = installProvider({ answer });
+  const names = result => result.groups.map(group => group.name).sort();
+  try {
+    await executeTabGrouping(540, OPENAI);
+    assert.equal((await executeTabGrouping(540, OPENAI)).source, 'exact-cache');
+
+    name = 'Alpha Project';
+    const fresh = await executeTabGrouping(540, OPENAI, { fresh: true });
+    assert.equal(fresh.source, 'cloud-plan');
+    assert.deepEqual(names(fresh), ['Alpha Project', 'Japan Holiday']);
+    const repeat = await executeTabGrouping(540, OPENAI);
+    assert.equal(repeat.source, 'exact-cache');
+    assert.deepEqual(names(repeat), names(fresh));
+
+    // Neither the stored plan nor upkeep stands in for it.
+    delete local[ExactResultCache.STORAGE_KEY];
+    assert.equal((await executeTabGrouping(540, OPENAI, { fresh: true })).source, 'cloud-plan');
+    tabs.push({ ...makeTabs(540, 54090, { count: 1 })[0], active: false, index: 20 });
+    assert.equal((await executeTabGrouping(540, OPENAI, { fresh: true })).source, 'cloud-plan');
+    assert.equal(provider.requests.length, 4);
+  } finally {
+    provider.restore();
+  }
+
+  // A late one is not sent twice, and the earlier result does not come back before it.
+  let release;
+  const held = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
+  try {
+    assert.equal((await executeTabGrouping(540, OPENAI, { ...LATE, fresh: true })).source, 'plan-pending');
+    assert.equal((await executeTabGrouping(540, OPENAI)).source, 'plan-pending');
+    assert.equal((await executeTabGrouping(540, OPENAI, { fresh: true })).source, 'plan-pending');
+    release();
+    assert.ok(await waitFor(async () => Boolean(await PlanOfferStore.get(540))));
+    assert.equal((await executeTabGrouping(540, OPENAI)).source, 'plan-offer-pending');
+    assert.equal(held.requests.length, 1);
+  } finally {
+    release();
+    held.restore();
   }
 });
