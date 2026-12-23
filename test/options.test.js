@@ -124,7 +124,8 @@ async function openOptions({
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
   permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null,
-  realRules = null, confirmAnswer = true, confirmPrompts = [], commands = undefined
+  realRules = null, confirmAnswer = true, confirmPrompts = [], commands = undefined,
+  bootFails = false
 } = {}) {
   scrollLog.length = 0;
   const root = parseOptions();
@@ -225,7 +226,8 @@ async function openOptions({
   vm.runInContext(OPTIONS_SCRIPT, context, { filename: 'options/options.js' });
   await Promise.all((documentListeners.DOMContentLoaded || []).map(listener => listener()));
   await flush();
-  assert.deepEqual(warnings, [], 'settings initialization should succeed');
+  if (bootFails) assert.equal(warnings.length, 1, 'the failed first read is logged');
+  else assert.deepEqual(warnings, [], 'settings initialization should succeed');
   return {
     root, sync, local, requests, scrollLog, catalogRequests,
     byId: id => context.document.getElementById(id),
@@ -370,7 +372,7 @@ test('the engine chooser keeps legacy providers behind a native disclosure', asy
 });
 
 test('a saved legacy engine stays selected and can be changed from the keyboard-accessible register', async () => {
-  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' } });
+  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key', xaiApiKey: 'synthetic-xai-key' } });
   assert.equal(options.byId('providerSelectorName').textContent, 'Groq');
   assert.match(options.byId('providerSelectorMode').textContent, /Legacy/);
   // The register is always shown; a saved legacy engine opens its disclosure so the lit row is visible.
@@ -578,6 +580,51 @@ test('late connection success or failure cannot describe a changed configuration
     assert.equal(options.catalogRequests.length, before, outcome);
     assert.doesNotMatch(options.byId('toast').textContent, /grouping test passed|API key missing or rejected|synthetic-old-secret/, outcome);
     assert.equal(options.byId('btnTestCompatible').disabled, false);
+    // No outdated test leaves its running text behind.
+    assert.equal(options.byId('compatibleTestStatus').textContent,
+      ['model', 'priority'].includes(outcome) ? 'Settings changed. Test again.' : '', outcome);
+  }
+});
+
+test('Test and Save results name the tested model and go when the settings they describe change', async () => {
+  const options = await openOptions({ sync: { provider: 'openai', openaiModel: 'gpt-6' }, models: ['gpt-6', 'gpt-6-mini'], storedLocal: { openaiApiKey: 'synthetic-key' } });
+  const edits = {
+    compatibleModel: ['input', field => { field.value = 'typed-model'; }],
+    compatibleModelOptions: ['change', field => { field.value = 'gpt-6-mini'; }],
+    prefOpenaiPriority: ['change', field => { field.checked = !field.checked; }],
+    compatibleApiKey: ['input', field => { field.value = 'synthetic-other-key'; }]
+  };
+  for (const [id, [event, edit]] of Object.entries(edits)) {
+    await options.byId('btnSaveCompatible').fire('click');
+    await options.byId('btnTestCompatible').fire('click');
+    assert.ok(options.byId('compatibleTestStatus').textContent.includes(`Test passed: ${options.byId('compatibleModel').value} `), id);
+    assert.match(options.byId('compatibleSaveStatus').textContent, /^Saved/, id);
+    edit(options.byId(id));
+    await options.byId(id).fire(event);
+    assert.equal(options.byId('compatibleTestStatus').textContent, '', id);
+    assert.equal(options.byId('compatibleSaveStatus').textContent, '', id);
+  }
+});
+
+test('a key edited while Save still stores the previous one is not reported as saved', async () => {
+  for (const [provider, field, button, status, stored] of [
+    ['openai', 'compatibleApiKey', 'btnSaveCompatible', 'compatibleSaveStatus', 'openaiApiKey'],
+    ['gemini_api', 'geminiApiKey', 'btnSaveGemini', 'geminiSaveStatus', 'geminiApiKey']
+  ]) {
+    const save = deferred();
+    const options = await openOptions({ sync: { provider }, saveSecretsResponse: () => save.promise });
+    options.byId(field).value = 'synthetic-key-one';
+    const saving = options.byId(button).fire('click');
+    await flush();
+    options.byId(field).value = 'synthetic-key-two';
+    await options.byId(field).fire('input');
+    save.resolve();
+    await saving;
+    assert.equal(options.local[stored], 'synthetic-key-one', provider);
+    assert.equal(options.byId(status).textContent, 'Settings changed. Save again.', provider);
+    await options.byId(button).fire('click');
+    assert.equal(options.local[stored], 'synthetic-key-two', provider);
+    assert.equal(options.byId(status).textContent, 'Saved.', provider);
   }
 });
 
@@ -612,8 +659,43 @@ test('a provider switch during Save cannot pair the original API key with the ne
   assert.equal(options.sync.openaiBaseUrl, undefined, 'a fixed provider endpoint is never stored');
   assert.equal(options.sync.openaiReasoningEffort, 'low');
   assert.equal(options.sync.openaiModel, 'gpt-6-luna');
-  assert.equal(options.sync.provider, 'xai');
+  assert.equal(options.sync.provider, 'openai', 'xAI has no saved key, so it is only a draft');
+  assert.equal(options.byId('providerSelectorName').textContent, PROVIDER_NAME_XAI);
   assert.equal(options.sync.xaiBaseUrl, undefined, 'switching or typing does not save the other draft');
+  assert.equal(options.byId('btnSaveCompatible').textContent, 'Save provider', 'the engine shown now can be saved');
+  assert.equal(options.byId('btnSaveCompatible').disabled, false);
+});
+
+test('Save ends when the settings are stored, and a form that is still loading stays closed', async () => {
+  const save = deferred();
+  const load = deferred();
+  const list = deferred();
+  const options = await openOptions({
+    saveSecretsResponse: () => save.promise,
+    savedSettingsResponse: async (number, values) => number === 3 ? load.promise : values,
+    catalogResponse: async (_request, number) => number === 1 ? ['gpt-6'] : list.promise
+  });
+  const button = options.byId('btnSaveCompatible');
+  options.byId('compatibleApiKey').value = 'synthetic-openai-key';
+  const saving = button.fire('click');
+  await flush();
+  await options.selectProvider('xai');
+  save.resolve();
+  await saving;
+  assert.equal(button.textContent, 'Save provider');
+  assert.equal(button.disabled, true, 'the fields of the new engine are still empty');
+  load.resolve({ xaiApiKey: 'synthetic-xai-key' });
+  await flush();
+  assert.equal(button.disabled, false);
+  // The model list has not answered; it does not hold Save.
+  const second = button.fire('click');
+  // Each mocked storage write takes a turn of its own.
+  for (let turn = 0; turn < 8; turn++) await flush();
+  assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved. xAI · Grok is now the active engine.');
+  assert.equal(button.textContent, 'Save provider');
+  assert.equal(button.disabled, false);
+  list.resolve(['synthetic-model']);
+  await second;
 });
 
 test('a synced endpoint override for a fixed provider is never shown, used or saved again', async () => {
@@ -648,7 +730,8 @@ test('Anthropic: choosing it, Save and Test connection each ask Chrome for its h
   await flush();
   // The page runs in its own realm: compare its objects as JSON.
   assert.equal(JSON.stringify(asked), '[{"origins":["https://api.anthropic.com/*"]}]', 'selecting the engine asks once');
-  assert.equal(options.sync.provider, 'anthropic', 'the choice is saved either way');
+  assert.equal(options.sync.provider, 'offline', 'without a key the choice is a draft');
+  assert.doesNotMatch(options.byId('toast').textContent, /cleanups run locally/, 'a refused draft says nothing about the active engine');
   assert.equal(options.byId('compatibleBaseUrl').value, 'https://api.anthropic.com/v1', 'the fixed endpoint is shown');
 
   options.byId('compatibleApiKey').value = 'synthetic-anthropic-key';
@@ -668,6 +751,7 @@ test('Anthropic: choosing it, Save and Test connection each ask Chrome for its h
   await options.byId('btnSaveCompatible').fire('click');
   await flush();
   assert.equal(asked.length, 4, 'Save asks');
+  assert.equal(options.sync.provider, 'anthropic', 'the saved key makes the draft active');
   assert.equal(options.local.anthropicApiKey, 'synthetic-anthropic-key', 'the key goes to local storage');
   assert.equal(Object.hasOwn(options.sync, 'anthropicApiKey'), false);
   assert.equal(Object.hasOwn(options.sync, 'anthropicBaseUrl'), false, 'no endpoint is stored');
@@ -1054,17 +1138,47 @@ test('first OpenAI selection keeps the active engine until credentials are saved
   assert.equal(reopened.sync.provider, 'openai');
 });
 
-test('selecting an already configured OpenAI profile still switches immediately', async () => {
-  const options = await openOptions({ sync: { provider: 'offline', openaiModel: 'existing-model' } });
-  await options.selectProvider('openai');
-  assert.equal(options.sync.provider, 'openai');
-  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+test('selecting an OpenAI profile with a key or token switches immediately; without one the working engine stays', async () => {
+  for (const [storedLocal, active] of [
+    [{ openaiApiKey: 'synthetic-key' }, 'openai'], [{ openaiOAuthToken: 'synthetic-token' }, 'openai'], [{}, 'offline'], [{ openaiApiKey: '' }, 'offline']
+  ]) {
+    const options = await openOptions({ sync: { provider: 'offline', openaiModel: 'existing-model' }, storedLocal });
+    await options.selectProvider('openai');
+    assert.equal(options.sync.provider, active);
+    assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), active === 'openai');
+  }
+});
+
+test('an engine without a key chosen while the previous choice is still being saved keeps its form and the typed key', async () => {
+  let release;
+  const options = await openOptions({
+    sync: { provider: 'groq', setupChoice: 'cloud' },
+    storedLocal: { groqApiKey: 'synthetic-groq-key', deepseekApiKey: 'synthetic-deepseek-key' },
+    syncSetHook: async values => { if (values.provider === 'deepseek') await new Promise(resolve => { release = resolve; }); }
+  });
+  const radios = options.root.querySelectorAll('input[name="providerSelect"]');
+  const pick = provider => {
+    radios.forEach(radio => { radio.checked = radio.value === provider; });
+    return radios.find(radio => radio.value === provider).fire('change');
+  };
+  const first = pick('deepseek');
+  await flush();
+  await flush();
+  await pick('xai');
+  options.byId('compatibleApiKey').value = 'synthetic-typed-key';
+  release();
+  await first;
+  await flush();
+  assert.equal(options.sync.provider, 'deepseek');
+  assert.equal(options.byId('compatibleApiKey').value, 'synthetic-typed-key');
+  assert.match(options.byId('compatibleProviderTitle').textContent, /xAI/);
+  assert.match(options.byId('pendingEngineNote').textContent, /keeps using DeepSeek/);
 });
 
 test('a new OpenAI draft preserves a configured working engine and switching elsewhere stays immediate', async () => {
   const options = await openOptions({
     sync: { provider: 'groq', groqModel: 'saved-groq' },
-    storedLocal: { groqApiKey: 'synthetic-groq-key' }
+    storedLocal: { groqApiKey: 'synthetic-groq-key', xaiApiKey: 'synthetic-xai-key' }
   });
   await options.selectProvider('openai');
   assert.equal(options.sync.provider, 'groq');
@@ -1073,6 +1187,69 @@ test('a new OpenAI draft preserves a configured working engine and switching els
   await options.selectProvider('xai');
   assert.equal(options.sync.provider, 'xai');
   assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+});
+
+test('looking at any cloud engine without a saved key keeps the working engine until its key is saved', async () => {
+  for (const [provider, field, save] of [
+    ['anthropic', 'compatibleApiKey', 'btnSaveCompatible'],
+    ['xai', 'compatibleApiKey', 'btnSaveCompatible'],
+    ['gemini_api', 'geminiApiKey', 'btnSaveGemini']
+  ]) {
+    const options = await openOptions({
+      sync: { provider: 'groq', setupChoice: 'cloud' },
+      storedLocal: { groqApiKey: 'synthetic-groq-key' }
+    });
+    const { name } = ai.PROVIDER_CATALOG[provider];
+    await options.selectProvider(provider);
+    assert.equal(options.sync.provider, 'groq', provider);
+    assert.equal(options.byId('providerSelectorName').textContent, name, 'its settings are shown');
+    assert.equal(options.byId('figEngine').textContent, 'Groq');
+    assert.equal(options.byId('pendingEngineNote').textContent,
+      `Draft, not saved: ${name}. Foldnex keeps using Groq until you save a key for ${name}.`);
+
+    // Returning to this section shows the same draft, not the active engine's name over it.
+    await options.navigateHash('#rules');
+    await options.navigateHash('#engine');
+    assert.equal(options.byId('providerSelectorName').textContent, name);
+    assert.equal(options.sync.provider, 'groq');
+
+    options.byId(field).value = 'synthetic-new-key';
+    await options.byId(save).fire('click');
+    assert.equal(options.sync.provider, provider, 'saving the key switches');
+    assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+  }
+});
+
+test('leaving a keyless draft restores or switches the engine at once, and a saved key records the setup answer', async () => {
+  const options = await openOptions({
+    sync: { provider: 'groq', setupChoice: 'cloud' },
+    storedLocal: { groqApiKey: 'synthetic-groq-key', deepseekApiKey: 'synthetic-deepseek-key' }
+  });
+  await options.selectProvider('xai');
+  await options.selectProvider('groq');
+  assert.equal(options.sync.provider, 'groq');
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+  await options.selectProvider('xai');
+  await options.selectProvider('deepseek');
+  assert.equal(options.sync.provider, 'deepseek', 'an engine with a saved key still switches at once');
+  await options.selectProvider('xai');
+  await options.selectProvider('offline');
+  assert.equal(options.sync.provider, 'offline');
+
+  // An active engine whose key is missing is not offered as a draft of itself.
+  const keyless = await openOptions({ sync: { provider: 'groq' } });
+  await keyless.selectProvider('xai');
+  await keyless.selectProvider('groq');
+  assert.equal(keyless.sync.provider, 'groq');
+  assert.equal(keyless.byId('pendingEngineNote').classList.contains('hidden'), true);
+
+  const fresh = await openOptions({ sync: { provider: 'offline', setupChoice: 'offline' } });
+  await fresh.selectProvider('groq');
+  assert.equal(fresh.sync.setupChoice, 'offline');
+  fresh.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await fresh.byId('btnSaveCompatible').fire('click');
+  assert.equal(fresh.sync.provider, 'groq');
+  assert.equal(fresh.sync.setupChoice, 'cloud');
 });
 
 test('a failed later provenance read cannot expose credentials and is retryable', async () => {
@@ -1261,6 +1438,20 @@ test('a mixed import shows one persistent summary that a later toast does not re
   assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true);
 });
 
+test('an import says which names it shortened and which colours it replaced, and reads gray as grey', async () => {
+  const options = await openOptions({ realRules: savedRules(299) });
+  const long = 'Synthetic project name '.repeat(3).trim();
+  await importFile(options, JSON.stringify([
+    { pattern: 'site1.example/*', category: long, color: 'Gray' },
+    { pattern: 'site2.example/*', category: 'Plain' },
+    { pattern: 'new1.example/*', category: long, color: 'teal' },
+    { pattern: 'new2.example/*', category: long, color: 'teal' }
+  ]));
+  assert.match(noticeText(options), /Changed: 2 names shortened to 40 characters, 1 unknown colour set to blue\./, 'the refused rule is not counted');
+  assert.equal(options.byId('rulesNotice').dataset.type, 'warning');
+  assert.equal(options.local[RULES_KEY][1].color, 'grey');
+});
+
 test('an exactly full final import batch gives no truncation warning', async () => {
   const options = await openOptions({ realRules: savedRules(298) });
   await importFile(options, JSON.stringify([
@@ -1301,7 +1492,8 @@ test('manual add at capacity replaces an existing pattern but refuses a new one 
   options.byId('newRulePattern').value = 'https://brand-new.example/*';
   options.byId('newRuleCategory').value = 'Fresh';
   await options.byId('btnAddRule').fire('click');
-  assert.match(noticeText(options), /limit of 300 rules is full/);
+  assert.match(options.byId('addRuleStatus').textContent, /limit of 300 rules is full/);
+  assert.equal(options.byId('addRuleStatus').classList.contains('is-warning'), true);
   assert.equal(options.local[RULES_KEY].length, 300);
   assert.ok(!options.local[RULES_KEY].some(r => r.pattern === 'brand-new.example/*'));
 
@@ -1367,9 +1559,20 @@ test('an unsaved draft is labelled and the active engine stays identified', asyn
   assert.deepEqual(Object.keys(tags).sort(), ['Active', 'Draft']);
 });
 
+test('going back from the OpenAI link to the active cloud engine does not call that engine a draft', async () => {
+  const options = await openOptions({
+    sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' }, initialHash: '#openai'
+  });
+  assert.match(options.byId('pendingEngineNote').textContent, /Draft, not saved: OpenAI/);
+  await options.selectProvider('groq');
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
+  assert.equal(options.byId('providerSelectorName').textContent, ai.PROVIDER_CATALOG.groq.name);
+  assert.equal(options.sync.provider, 'groq');
+});
+
 test('a failed engine save restores the saved choice and explains it', async () => {
   let fail = false;
-  const options = await openOptions({ sync: { provider: 'offline' }, syncSetHook: () => { if (fail) throw new Error('quota'); } });
+  const options = await openOptions({ sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key' }, syncSetHook: () => { if (fail) throw new Error('quota'); } });
   fail = true;
   await options.selectProvider('groq');
   assert.equal(options.sync.provider, 'offline');
@@ -1387,6 +1590,10 @@ test('missing key and incompatible model are distinguishable from a usable confi
   const usable = await openOptions({ sync: { provider: 'openai', openaiModel: 'gpt-6' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
   assert.equal(usable.byId('figEngineStatus').textContent, 'Configured');
   assert.equal(word, 'Model unsupported');
+  incompatible.byId('compatibleModel').value = 'gpt-6';
+  await incompatible.byId('compatibleModel').fire('input');
+  await incompatible.byId('btnSaveCompatible').fire('click');
+  assert.equal(incompatible.byId('figEngineStatus').textContent, 'Configured', 'saving a supported model clears the warning');
 });
 
 // Issue #8: stable provider forms.
@@ -1421,7 +1628,7 @@ test('switching providers starts masked, with matching sections and no stale out
 
   // A failed read leaves defaults for the chosen provider, not the previous one.
   const failing = await openOptions({
-    sync: { provider: 'openai' },
+    sync: { provider: 'openai', xaiModel: 'saved-model' }, storedLocal: { xaiApiKey: 'synthetic-stored-key' },
     savedSettingsResponse: async (number, values) => { if (number === 3) throw new Error('read failed'); return values; }
   });
   await failing.selectProvider('xai');
@@ -1429,6 +1636,169 @@ test('switching providers starts masked, with matching sections and no stale out
   assert.equal(failing.byId('openaiPrioritySection').classList.contains('hidden'), true);
   assert.equal(failing.byId('compatibleApiKey').value, '');
   assert.equal(failing.byId('compatibleProviderTitle').textContent, `${PROVIDER_NAME_XAI} configuration`);
+  // The form was never filled, so Save cannot replace what is stored; Try again reads it.
+  assert.equal(failing.byId('btnSaveCompatible').disabled, true);
+  await failing.byId('btnSaveCompatible').fire('click');
+  assert.equal(failing.local.xaiApiKey, 'synthetic-stored-key');
+  assert.equal(failing.sync.xaiModel, 'saved-model');
+  assert.equal(failing.byId('btnRefreshCompatibleModels').textContent, 'Try again');
+  await failing.byId('btnRefreshCompatibleModels').fire('click');
+  assert.equal(failing.byId('compatibleApiKey').value, 'synthetic-stored-key');
+  assert.equal(failing.byId('compatibleModel').value, 'saved-model');
+  assert.equal(failing.byId('btnSaveCompatible').disabled, false);
+  assert.equal(failing.byId('btnRefreshCompatibleModels').textContent, 'Refresh models');
+});
+
+test('a failed first read keeps the Gemini form closed until Try again fills it', async () => {
+  const options = await openOptions({
+    sync: { provider: 'gemini_api', geminiModel: 'saved-gemini' }, storedLocal: { geminiApiKey: 'synthetic-gemini-key' }, bootFails: true,
+    savedSettingsResponse: async (number, values) => { if (number === 1) throw new Error('read failed'); return values; }
+  });
+  await options.selectProvider('gemini_api');
+  assert.equal(options.byId('btnSaveGemini').disabled, true);
+  await options.byId('btnSaveGemini').fire('click');
+  assert.equal(options.local.geminiApiKey, 'synthetic-gemini-key');
+  assert.equal(options.sync.geminiModel, 'saved-gemini');
+  await options.byId('btnRefreshGeminiModels').fire('click');
+  assert.equal(options.byId('geminiApiKey').value, 'synthetic-gemini-key');
+  assert.equal(options.byId('geminiModel').value, 'saved-gemini');
+  assert.equal(options.byId('btnSaveGemini').disabled, false);
+});
+
+test('a failed first read shows no engine as chosen, so Offline smart mode can still be chosen', async () => {
+  const options = await openOptions({
+    sync: { provider: 'openai' }, bootFails: true,
+    savedSettingsResponse: async (number, values) => { if (number === 1) throw new Error('read failed'); return values; }
+  });
+  // A browser fires change only for a radio that was not checked before the click.
+  const checked = options.root.querySelectorAll('input[name="providerSelect"]').filter(radio => radio.checked);
+  assert.deepEqual(checked.map(radio => radio.value), []);
+  assert.equal(options.byId('figEngine').textContent, 'Unavailable', 'the default engine is not presented as the saved one');
+  await options.selectProvider('offline');
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+});
+
+test('a preference Chrome refuses to save returns to the stored value and says so', async () => {
+  let fail = false;
+  const options = await openOptions({
+    sync: { provider: 'offline', groupingStrategy: 'task', modelUnloadAfter: '15m', openaiPriority: false },
+    syncSetHook: () => { if (fail) throw new Error('quota'); }
+  });
+  fail = true;
+  const strategies = options.root.querySelectorAll('input[name="groupingStrategy"]');
+  strategies.forEach(input => { input.checked = input.value === 'site'; });
+  await strategies.find(input => input.value === 'site').fire('change');
+  assert.deepEqual(strategies.filter(input => input.checked).map(input => input.value), ['task']);
+  assert.equal(options.byId('figStrategy').textContent, 'By task');
+  assert.equal(options.byId('toast').textContent, 'Chrome could not save this setting.');
+  for (const id of ['prefOneClickMode', 'prefAutoGroup', 'prefCollapseGroups', 'prefOpenaiPriority']) {
+    options.byId(id).checked = true;
+    await options.byId(id).fire('change');
+    assert.equal(options.byId(id).checked, false, id);
+  }
+  assert.equal(options.byId('figToolbar').textContent, 'Off');
+  assert.equal(options.byId('figAutoGroup').textContent, 'Off');
+  options.byId('prefModelUnloadAfter').value = 'never';
+  await options.byId('prefModelUnloadAfter').fire('change');
+  assert.equal(options.byId('prefModelUnloadAfter').value, '15m');
+});
+
+test('arrow keys mark an engine without activating it; Use this engine switches', async () => {
+  const asked = [];
+  const permissions = { request(query) { asked.push(query); return Promise.resolve(true); }, async contains() { return true; } };
+  const options = await openOptions({ sync: { provider: 'offline' }, storedLocal: { anthropicApiKey: 'synthetic-key', groqApiKey: 'synthetic-key' }, permissions });
+  const key = type => options.byId('providerList').listeners[type].forEach(listener => listener({ key: 'ArrowDown' }));
+  const hidden = () => options.byId('engineConfirm').classList.contains('hidden');
+  assert.equal(hidden(), true);
+  key('keydown');
+  await options.selectProvider('anthropic');
+  await options.selectProvider('groq');
+  key('keyup');
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(asked.length, 0, 'no permission prompt on the way');
+  assert.equal(options.catalogRequests.length, 0, 'no stored key is sent on the way');
+  assert.equal(hidden(), false);
+  assert.match(options.byId('engineConfirmText').textContent, /keeps using Offline smart mode.*continue with Groq/);
+  await options.byId('btnUseEngine').fire('click');
+  assert.equal(options.sync.provider, 'groq');
+  assert.equal(hidden(), true);
+  // Marking a row and coming back leaves nothing to confirm.
+  key('keydown');
+  await options.selectProvider('offline');
+  assert.equal(hidden(), false);
+  await options.selectProvider('groq');
+  key('keyup');
+  assert.equal(hidden(), true);
+});
+
+test('clicking the engine marked by arrow keys activates it once, though its checked radio fires no change', async () => {
+  const asked = [];
+  const saved = [];
+  const permissions = { request(query) { asked.push(query); return Promise.resolve(true); }, async contains() { return true; } };
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { anthropicApiKey: 'synthetic-key', groqApiKey: 'synthetic-key', xaiApiKey: 'synthetic-key' }, permissions,
+    syncSetHook: values => { if (Object.hasOwn(values, 'provider')) saved.push(values.provider); }
+  });
+  const hidden = () => options.byId('engineConfirm').classList.contains('hidden');
+  const emit = (type, event = {}) => options.byId('providerList').listeners[type].forEach(listener => listener(event));
+  // As in a browser: the radio is checked before its click event, and change follows only if it was unchecked.
+  const activate = async provider => {
+    const radios = options.root.querySelectorAll('input[name="providerSelect"]');
+    const radio = radios.find(item => item.value === provider);
+    const wasChecked = radio.checked;
+    radios.forEach(item => { item.checked = item === radio; });
+    await radio.fire('click');
+    if (!wasChecked) await radio.fire('change');
+  };
+  const arrowTo = async provider => {
+    emit('keydown', { key: 'ArrowDown' });
+    await activate(provider);
+    emit('keyup', { key: 'ArrowDown' });
+  };
+  const pointerClick = async provider => { emit('pointerdown'); await activate(provider); };
+
+  await arrowTo('anthropic');
+  assert.deepEqual(saved, [], 'the click a browser sends for an arrow key only marks the row');
+  assert.equal(asked.length, 0);
+  assert.equal(hidden(), false);
+
+  await pointerClick('anthropic');
+  assert.equal(options.sync.provider, 'anthropic');
+  assert.equal(options.byId('providerSelectorName').textContent, ai.PROVIDER_CATALOG.anthropic.name);
+  assert.equal(hidden(), true);
+  await pointerClick('anthropic');
+  assert.deepEqual(saved, ['anthropic'], 'clicking the active engine again does nothing');
+  assert.equal(asked.length, 1, 'one permission prompt');
+
+  // Clicking a different row than the marked one selects only that row, once.
+  await arrowTo('groq');
+  assert.equal(hidden(), false);
+  await pointerClick('xai');
+  assert.deepEqual(saved, ['anthropic', 'xai']);
+  assert.equal(options.sync.provider, 'xai');
+  assert.equal(hidden(), true);
+});
+
+test('Use this engine on a marked engine without a saved key opens its draft and keeps the working engine', async () => {
+  const options = await openOptions({ sync: { provider: 'groq', setupChoice: 'cloud' }, storedLocal: { groqApiKey: 'synthetic-key' } });
+  const emit = (type, event = {}) => options.byId('providerList').listeners[type].forEach(listener => listener(event));
+  emit('keydown', { key: 'ArrowDown' });
+  await options.selectProvider('xai');
+  emit('keyup', { key: 'ArrowDown' });
+  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true, 'marking starts no draft');
+  await options.byId('btnUseEngine').fire('click');
+  assert.equal(options.sync.provider, 'groq');
+  assert.equal(options.byId('engineConfirm').classList.contains('hidden'), true);
+  assert.match(options.byId('pendingEngineNote').textContent, /^Draft, not saved: xAI · Grok\. Foldnex keeps using Groq/);
+});
+
+test('choosing an engine moves focus and scrolls to its settings', async () => {
+  const options = await openOptions({ sync: { provider: 'offline' } });
+  options.scrollLog.length = 0;
+  await options.selectProvider('groq');
+  assert.deepEqual(options.scrollLog, ['into:panel-compatible-details']);
+  assert.ok(options.byId('panel-compatible-details').focused || options.byId('compatibleApiKey').focused);
 });
 
 test('refreshing the same catalogue keeps the list and selection; empty and failed answers keep a custom entry route', async () => {
@@ -1610,7 +1980,7 @@ test('the form refuses a host wildcard and explains it live', async () => {
   assert.match(options.byId('newRulePatternStatus').textContent, /Wildcards work in the path only/);
   await options.byId('btnAddRule').fire('click');
   assert.deepEqual(options.local[RULES_KEY], []);
-  assert.match(noticeText(options), /Rule not saved\. Wildcards work in the path only/);
+  assert.match(options.byId('addRuleStatus').textContent, /Rule not saved\. Wildcards work in the path only/);
   fill(options, 'example.com:8080/*');
   await options.byId('btnAddRule').fire('click');
   assert.deepEqual(options.local[RULES_KEY], []);
@@ -1619,7 +1989,8 @@ test('the form refuses a host wildcard and explains it live', async () => {
   assert.deepEqual(options.local[RULES_KEY], [], 'a trailing slash can never match');
   fill(options, 'example.com/docs/*');
   await options.byId('newRulePattern').fire('input');
-  assert.match(options.byId('newRulePatternStatus').textContent, /Foldnex can match this pattern/);
+  assert.equal(options.byId('newRulePatternStatus').textContent,
+    'Will be saved as “example.com/docs/*” when you choose Add rule. Foldnex can match this pattern.');
 });
 
 test('a duplicate needs an explicit replacement choice, and keeping the existing rule changes nothing', async () => {
@@ -1647,6 +2018,10 @@ test('Edit pre-fills the form, Save changes keeps other rules and the filter, Ca
   assert.equal(options.byId('newRulePattern').value, 'site1.example/*');
   assert.equal(options.byId('newRuleCategory').value, 'Group 1');
   assert.equal(options.byId('btnAddRule').textContent, 'Save changes');
+  assert.equal(options.byId('newRulePatternStatus').textContent, 'Foldnex can match this pattern.');
+  options.byId('newRulePattern').value = 'moved.example/*';
+  await options.byId('newRulePattern').fire('input');
+  assert.match(options.byId('newRulePatternStatus').textContent, /^Will be saved as “moved\.example\/\*” when you choose Save changes\./);
   assert.equal(options.byId('btnCancelRuleEdit').classList.contains('hidden'), false);
 
   await options.byId('btnCancelRuleEdit').fire('click');
@@ -2059,4 +2434,7 @@ test('layout: forms stack by their own width, Rules gets spare width and the toa
   assert.match(OPTIONS_CSS, /@media \(max-width: 480px\)[\s\S]*\.nav-item \.material-symbols-rounded \{ display: none/);
   // Repeated figures are a compact line, not four large cells.
   assert.doesNotMatch(OPTIONS_CSS, /repeat\(4, minmax/);
+  // The label carries the colon, so it stands before its value.
+  assert.match(OPTIONS_CSS, /\.fig dt::after \{ content: ":"/);
+  assert.doesNotMatch(OPTIONS_CSS, /\.fig \{[^}]*reverse/);
 });

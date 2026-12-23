@@ -88,7 +88,10 @@ export function describeOutcome(kind, result, { error = false, duplicatesClosed 
   return { text: '=', colour: COLOURS.neutral, expires: EXPIRY_MS.neutral, title: `${label}: nothing changed` };
 }
 
-export function createToolbar({ action, queryTabs, idleTitle = DEFAULT_IDLE_TITLE, timers = { set: setTimeout, clear: clearTimeout } }) {
+// Browsers refuse setTimeout and clearTimeout when they are called as methods of another object.
+const BROWSER_TIMERS = { set: (callback, ms) => setTimeout(callback, ms), clear: id => clearTimeout(id) };
+
+export function createToolbar({ action, queryTabs, idleTitle = DEFAULT_IDLE_TITLE, timers = BROWSER_TIMERS }) {
   const windows = new Map();
   const stateOf = windowId => {
     if (!windows.has(windowId)) windows.set(windowId, { gen: 0, transient: null, timer: null, pending: false, offered: false, chain: Promise.resolve() });

@@ -28,7 +28,7 @@ test('preserves every pinned and audible duplicate', async () => {
   tabs[0].pinned = initial[0].pinned = true;
   tabs[1].pinned = initial[1].pinned = true;
   tabs[2].audible = initial[2].audible = true;
-  assert.equal(await eliminateDuplicateTabs(initial, 7), 0);
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
   assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
 });
 
@@ -39,7 +39,7 @@ test('rechecks the survivor before each removal', async () => {
     await remove(id);
     tabs.find(tab => tab.id === 1).url = 'https://elsewhere.test/';
   };
-  assert.equal(await eliminateDuplicateTabs(initial, 7), 1);
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 0 });
   assert.deepEqual(tabs.map(tab => tab.id), [1, 3]);
 });
 
@@ -47,7 +47,7 @@ test('leaves candidates with a pending navigation or different privacy state', a
   const { tabs, initial } = fixture();
   tabs[1].pendingUrl = 'https://elsewhere.test/';
   tabs[2].incognito = true;
-  assert.equal(await eliminateDuplicateTabs(initial, 7), 0);
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
   assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
 });
 
@@ -64,7 +64,7 @@ test('preserves a duplicate when its survivor moves, disappears, or starts navig
       if (tabs.find(tab => tab.id === id)?.missing) throw new Error('tab missing');
       return get(id);
     };
-    assert.equal(await eliminateDuplicateTabs(initial, 7), 0);
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
     assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
   }
 });
@@ -73,7 +73,7 @@ test('preserves originally or currently protected copies and a newly active copy
   const { tabs, initial } = fixture();
   initial[1].audible = true;
   tabs[2].active = true;
-  assert.equal(await eliminateDuplicateTabs(initial, 7), 0);
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
   assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
 });
 
@@ -85,6 +85,115 @@ test('a pending-only copy cannot replace the last committed copy', async () => {
     delete tab.url;
   }
   tabs[2].url = initial[2].url = 'https://elsewhere.test/';
-  assert.equal(await eliminateDuplicateTabs(initial, 7), 0);
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
   assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+});
+
+test('views named by a bare fragment, and copies with different titles, all stay open', async () => {
+  const at = (tabs, values) => values.forEach((value, i) => Object.assign(tabs[i], value));
+  for (const values of [
+    ['#inbox', '#drafts', '#sent'].map(hash => ({ url: `https://mail.example.test/u/0/${hash}` })),
+    ['Chat | Study group', 'Calendar', 'Sign in'].map(title => ({ title }))
+  ]) {
+    const { tabs, initial } = fixture();
+    at(tabs, values);
+    at(initial, values);
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
+    assert.equal(tabs.length, 3);
+  }
+});
+
+test('an unread count in front of the title does not hide a copy, but a title that changed meanwhile keeps it', async () => {
+  const { tabs, initial } = fixture();
+  ['Notes', '(3) Notes', '(12) Notes'].forEach((title, i) => { tabs[i].title = initial[i].title = title; });
+  tabs[2].title = 'Edited notes';
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 0 });
+  assert.deepEqual(tabs.map(tab => tab.id), [1, 3]);
+});
+
+test('a loaded copy outlives an unloaded one, then the last used, then the leftmost', async () => {
+  const survivor = async values => {
+    const { tabs, initial } = fixture();
+    values.forEach((value, i) => { for (const list of [tabs, initial]) Object.assign(list[i], { active: false }, value); });
+    await eliminateDuplicateTabs(initial, 7);
+    return tabs.map(tab => tab.id);
+  };
+  assert.deepEqual(await survivor([{ discarded: true, lastAccessed: 9 }, { status: 'unloaded' }, { status: 'complete', lastAccessed: 1 }]), [3]);
+  assert.deepEqual(await survivor([{ lastAccessed: 1 }, { lastAccessed: 5 }, { lastAccessed: 3 }]), [2]);
+  assert.deepEqual(await survivor([{}, {}, {}]), [1]);
+  assert.deepEqual(await survivor([{ discarded: true, pinned: true }, { lastAccessed: 5 }, {}]), [1], 'a pinned copy still comes first');
+});
+
+test('a copy that becomes the better one before the close stays open', async () => {
+  const { tabs, initial } = fixture();
+  for (const list of [tabs, initial]) list[0].active = false;
+  // Chrome unloads the chosen survivor after the window was read.
+  tabs[0].discarded = true;
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
+  assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+});
+
+test('a close that hangs, answers without closing or is refused is not counted, and ends that page only', { timeout: 10000 }, async () => {
+  for (const answer of [() => new Promise(() => {}), async () => {}, async () => { throw new Error('Tabs cannot be edited right now'); }]) {
+    const other = [
+      { id: 4, windowId: 7, index: 3, url: 'https://example.test/other', incognito: false },
+      { id: 5, windowId: 7, index: 4, url: 'https://example.test/other', incognito: false }
+    ];
+    const { tabs, initial } = fixture(other);
+    const remove = chrome.tabs.remove;
+    const asked = [];
+    chrome.tabs.remove = id => {
+      asked.push(id);
+      return id === 2 ? answer() : remove(id);
+    };
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 1 });
+    assert.deepEqual(asked, [2, 5], 'the third copy of the refused page is left alone');
+    assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3, 4]);
+  }
+});
+
+/** The fixture with copy 1 inactive, and tabs.group as in Chrome: a tab that joins a group moves beside it. */
+function groupedFixture(values, onGroup = () => {}) {
+  const { tabs, initial } = fixture();
+  values.forEach((value, i) => { for (const list of [tabs, initial]) Object.assign(list[i], { active: false, groupId: -1 }, value); });
+  const joins = [];
+  chrome.tabs.group = async ({ groupId, tabIds }) => {
+    joins.push([groupId, tabIds]);
+    onGroup(tabs);
+    for (const id of tabIds) Object.assign(tabs.find(tab => tab.id === id), { groupId, index: 9 });
+    return groupId;
+  };
+  return { tabs, initial, joins };
+}
+
+test('an ungrouped survivor joins the group of the copy that closes', async () => {
+  const { tabs, initial, joins } = groupedFixture([{}, { groupId: 5 }, { groupId: 6 }]);
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 2, refused: 0 });
+  assert.deepEqual(joins, [[5, [1]]], 'once in a group it stays there');
+  assert.deepEqual(tabs.map(tab => [tab.id, tab.groupId]), [[1, 5]]);
+});
+
+test('a survivor that is grouped or pinned joins nothing, nor does one whose copy is in another or a private window', async () => {
+  for (const [values, closed] of [
+    [[{ groupId: 4 }, { groupId: 5 }, { groupId: 5 }], 2],
+    [[{ pinned: true }, { groupId: 5 }, { groupId: 5 }], 2],
+    [[{}, { groupId: 5, windowId: 8 }, { groupId: 6, incognito: true }], 0]
+  ]) {
+    const { initial, joins } = groupedFixture(values);
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed, refused: 0 });
+    assert.deepEqual(joins, []);
+  }
+});
+
+test('a copy that changes while the survivor joins its group stays open, and so does one whose group refuses the survivor', async () => {
+  for (const change of [
+    tabs => { tabs[1].active = true; },
+    tabs => { tabs[1].url = 'https://elsewhere.test/'; },
+    tabs => { tabs[0].pendingUrl = 'https://elsewhere.test/'; },
+    () => { throw new Error('Tabs cannot be edited right now (user may be dragging a tab).'); }
+  ]) {
+    const { tabs, initial } = groupedFixture([{}, { groupId: 5 }, { url: 'https://example.test/third' }], change);
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
+    assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+  }
 });

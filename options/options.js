@@ -45,6 +45,9 @@ const providerSelectorName = document.getElementById('providerSelectorName');
 const providerSelectorDescription = document.getElementById('providerSelectorDescription');
 const providerSelectorMode = document.getElementById('providerSelectorMode');
 const providerList = document.getElementById('providerList');
+const engineConfirm = document.getElementById('engineConfirm');
+const engineConfirmText = document.getElementById('engineConfirmText');
+const btnUseEngine = document.getElementById('btnUseEngine');
 const panelGeminiDetails = document.getElementById('panel-gemini-details');
 const panelCompatibleDetails = document.getElementById('panel-compatible-details');
 const panelOfflineDetails = document.getElementById('panel-offline-details');
@@ -150,11 +153,12 @@ function usesKeyPanel(provider) {
 const HOST_ACCESS_DENIED = `Chrome did not allow access to ${ANTHROPIC_HOST}, so cleanups run locally and nothing is sent. Save or Test connection asks again.`;
 let selectedCompatibleProvider = 'openai';
 let selectedProvider = DEFAULT_PROVIDER;
-// Engine whose settings are shown; differs from the saved one only while Cloud setup waits for a key.
+// Engine whose settings are shown; differs from the saved one only while a cloud engine waits for a key.
 let panelProvider = DEFAULT_PROVIDER;
 let savedProvider = DEFAULT_PROVIDER;
 let pendingCloudProvider = null;
-let pendingDirectOpenai = false;
+// The draft began with a choice in the list, not with Cloud setup: another choice ends it.
+let pendingDirectChoice = false;
 let savedOllamaBaseUrl = '';
 const catalogRevisions = { gemini: 0, compatible: 0 };
 // The connection revision of the Test connection run in flight (null when none).
@@ -167,6 +171,11 @@ let canStartOpenaiDraft = false;
 let openaiDraftRequested = false;
 let openaiPriorityDraft = null;
 let compatibleSaving = false;
+// A form can be saved only once it was filled from storage: an empty field
+// after a failed read must never replace a stored key.
+let compatibleLoaded = false;
+let geminiLoaded = false;
+const SETTINGS_UNREAD = 'Saved settings could not be read, so this form stays closed and nothing is overwritten. Try again.';
 let savingPriority = null;
 const MODEL_UNLOAD_VALUES = ['immediately', '2m', '5m', '15m', '60m', 'never'];
 const OLLAMA_BASE_URL_KEY = providerSettingKey('ollama', 'baseUrl');
@@ -188,7 +197,7 @@ function showToast(msg, type = 'success') {
 }
 
 /**
- * A result that must stay readable (rule imports, refused additions). Unlike a
+ * A result that must stay readable (rule imports). Unlike a
  * toast it is not replaced by a later toast; it stays until dismissed or the
  * next rules action.
  */
@@ -224,8 +233,28 @@ function describeRuleBatch(result, label) {
   }
   let msg = `${label}: ${done.length ? done.join(', ') : 'nothing changed'}.`;
   if (refused.length) msg += ` Not imported: ${refused.join(', ')}.`;
+  const altered = [];
+  if (result.shortened) altered.push(`${plural(result.shortened, 'name')} shortened to ${MAX_CATEGORY} characters`);
+  if (result.recoloured) altered.push(`${plural(result.recoloured, 'unknown colour')} set to blue`);
+  if (altered.length) msg += ` Changed: ${altered.join(', ')}.`;
   msg += ` ${plural(result.total, 'rule')} saved.`;
   return msg;
+}
+
+/** Count the imported names and colours that normaliseRule changed; refused entries do not count. */
+function countAlteredRules(entries) {
+  const seen = new Set();
+  let shortened = 0;
+  let recoloured = 0;
+  for (const entry of entries) {
+    const { rule } = LearningCache.normaliseRule(entry);
+    if (!rule || seen.has(rule.pattern)) continue;
+    seen.add(rule.pattern);
+    if (!ruleByKey.has(rule.pattern)) continue;
+    if (entry.category.trim().length > MAX_CATEGORY) shortened++;
+    if (entry.color && String(entry.color).toLowerCase() !== rule.color) recoloured++;
+  }
+  return { shortened, recoloured };
 }
 
 /**
@@ -499,15 +528,17 @@ function focusProviderDetails(provider) {
     if (usesKeyPanel(provider)) {
       target = PROVIDER_CATALOG[provider].keyOptional ? compatibleModel : compatibleApiKey;
     }
+    // A field that is still loading cannot take focus; its panel can.
+    if (target.disabled) target = panel;
     target.focus({ preventScroll: true });
-    panel.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'nearest' });
+    panel.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'start' });
   });
 }
 
 /**
  * The register stays open: mark the chosen engine in the band and the detail
  * head, open the Legacy disclosure when it holds that engine, and optionally
- * move focus to its settings (deep links from the popup).
+ * move focus to its settings (an engine choice, deep links from the popup).
  */
 function showSelectedEngine(provider, { focusDetails = false } = {}) {
   syncProviderSelector(provider);
@@ -600,6 +631,13 @@ function catalogContextCurrent(context) {
 function setOutcome(element, text, warning = false) {
   element.textContent = text;
   element.classList.toggle('is-warning', Boolean(warning) && Boolean(text));
+}
+
+/** Test and Save results describe the settings they ran with, so an edit removes them. */
+function clearOutcomes(provider) {
+  const gemini = provider === 'gemini_api';
+  setOutcome(gemini ? geminiTestStatus : compatibleTestStatus, '');
+  setOutcome(gemini ? geminiSaveStatus : compatibleSaveStatus, '');
 }
 
 /** Long model IDs wrap in full beneath the picker and are the tooltip of both controls. */
@@ -696,6 +734,7 @@ async function persistAnthropicProfile(model) {
 async function refreshModelCatalog(provider) {
   const config = PROVIDER_CATALOG[provider];
   if (!config || !CLOUD_PROVIDER_MODES.includes(config.mode) || !catalogProviderCurrent(provider)) return false;
+  if (!(provider === 'gemini_api' ? geminiLoaded : compatibleLoaded)) return false;
 
   const ui = modelUi(provider);
   const slot = catalogSlot(provider);
@@ -755,7 +794,7 @@ function renderReasoningControl(provider, model, select, help) {
   const effort = planReasoningEffort(provider, model);
   const responsesOnly = provider === 'openai' && isOpenAIResponsesOnlyModel(model);
   if (provider !== 'gemini_api') {
-    btnSaveCompatible.disabled = responsesOnly || compatibleSaving;
+    btnSaveCompatible.disabled = responsesOnly || compatibleSaving || !compatibleLoaded;
     // A test in flight keeps its button disabled whatever the effort control does.
     btnTestCompatible.disabled = responsesOnly || compatibleTestRevision === connectionRevisions.compatible;
   }
@@ -775,11 +814,13 @@ function renderReasoningControl(provider, model, select, help) {
 }
 
 geminiModel.addEventListener('input', () => {
+  clearOutcomes('gemini_api');
   geminiModelOptions.value = '';
   syncModelReadout('gemini_api');
   renderReasoningControl('gemini_api', geminiModel.value.trim(), geminiReasoningEffort, geminiReasoningHelp);
 });
 compatibleModel.addEventListener('input', () => {
+  clearOutcomes(selectedCompatibleProvider);
   compatibleModelOptions.value = '';
   syncModelReadout('compatible');
   renderReasoningControl(selectedCompatibleProvider, compatibleModel.value.trim(), compatibleReasoningEffort, compatibleReasoningHelp);
@@ -790,6 +831,7 @@ for (const provider of ['gemini_api', 'compatible']) {
   ui.options.addEventListener('change', () => {
     const id = provider === 'compatible' ? selectedCompatibleProvider : provider;
     const custom = !ui.options.value;
+    clearOutcomes(id);
     ui.custom.classList.toggle('hidden', !custom);
     if (custom) ui.input.focus();
     else ui.input.value = ui.options.value;
@@ -806,14 +848,34 @@ for (const [input, selected] of [
   [compatibleBaseUrl, () => selectedCompatibleProvider]
 ]) {
   // Retire old requests immediately, but fetch only when an edit is committed.
-  input.addEventListener('input', () => invalidateModelCatalog(selected()));
+  input.addEventListener('input', () => {
+    clearOutcomes(selected());
+    invalidateModelCatalog(selected());
+  });
   input.addEventListener('change', () => refreshModelCatalog(selected()));
 }
+
+/** A form whose saved values could not be read: the button beside the message reads them again. */
+function showSettingsUnread(provider) {
+  const ui = modelUi(provider);
+  ui.button.disabled = false;
+  ui.button.textContent = 'Try again';
+  ui.status.classList.add('is-warning');
+  ui.status.textContent = SETTINGS_UNREAD;
+}
+
+/** Gemini's form is filled by loadSettings, so it opens and closes with that read. */
+function renderGeminiAvailability() {
+  for (const field of [geminiApiKey, geminiModel, geminiModelOptions, btnSaveGemini, btnTestGemini]) field.disabled = !geminiLoaded;
+  if (!geminiLoaded) showSettingsUnread('gemini_api');
+}
+
 async function loadCompatibleProvider(provider) {
   const config = PROVIDER_CATALOG[provider];
   if (!config || !usesKeyPanel(provider)) return;
   selectedCompatibleProvider = provider;
   const revision = ++compatibleLoadRevision;
+  compatibleLoaded = false;
   invalidateModelCatalog(provider);
   // Nothing of the previous engine may stay on screen while this one loads:
   // its sections, labels, key visibility, outcomes and stored effort go first.
@@ -845,10 +907,7 @@ async function loadCompatibleProvider(provider) {
     syncData = await loadSavedSettings();
   } catch {
     if (revision !== compatibleLoadRevision || !catalogProviderCurrent(provider)) return;
-    loadingFields.forEach(field => { field.disabled = false; });
-    renderReasoningControl(provider, compatibleModel.value, compatibleReasoningEffort, compatibleReasoningHelp);
-    btnRefreshCompatibleModels.disabled = false;
-    compatibleModelsStatus.textContent = 'Saved provider settings could not be loaded. Enter your connection settings.';
+    showSettingsUnread(provider);
     return;
   }
 
@@ -860,6 +919,7 @@ async function loadCompatibleProvider(provider) {
   compatibleApiKey.value = syncData[providerSettingKey(provider, 'apiKey')] || '';
   compatibleModel.value = syncData[providerSettingKey(provider, 'model')] || config.defaultModel || '';
   loadingFields.forEach(field => { field.disabled = false; });
+  compatibleLoaded = true;
   compatibleReasoningEffort.dataset.saved = syncData[providerSettingKey(provider, 'reasoningEffort')] || 'low';
   renderReasoningControl(provider, compatibleModel.value, compatibleReasoningEffort, compatibleReasoningHelp);
   compatibleBaseUrl.value = providerEndpoint(provider, syncData[providerSettingKey(provider, 'baseUrl')]);
@@ -890,7 +950,11 @@ function updateProviderPanels(provider) {
   panelOfflineDetails.classList.toggle('hidden', provider !== 'offline');
   renderOnDeviceSettings();
   if (usesKeyPanel(provider)) loadCompatibleProvider(provider);
-  if (provider === 'gemini_api') refreshModelCatalog(provider);
+  if (provider === 'gemini_api') {
+    if (geminiLoaded) refreshModelCatalog(provider);
+    else renderGeminiAvailability();
+  }
+  renderEngineConfirm(provider);
 }
 
 function isCloudProvider(provider) {
@@ -933,77 +997,137 @@ function setupChoiceForSelection(provider) {
   return 'offline';
 }
 
-/** Finish Cloud setup: the engine becomes active once a key for it is saved. */
+/** Finish a draft: the engine becomes active once a key for it is saved. */
 async function activatePendingProvider(provider) {
-  await saveEngineChoice({ provider });
+  await saveEngineChoice({ provider, setupChoice: setupChoiceForSelection(provider) });
   savedProvider = provider;
   pendingCloudProvider = null;
-  pendingDirectOpenai = false;
+  pendingDirectChoice = false;
   renderPendingNote();
   renderOnDeviceSettings();
 }
 
+/**
+ * Whether choosing this engine must wait for a key: a cloud engine that is not
+ * active and has none saved. Saved keys that cannot be read count as none, so
+ * the working engine stays.
+ */
+async function needsKeyFirst(provider) {
+  if (!isCloudProvider(provider) || provider === savedProvider) return false;
+  const keyNames = [apiKeyStorageKey(provider), ...(provider === 'openai' ? ['openaiOAuthToken'] : [])];
+  try {
+    const stored = await chrome.storage.local.get(keyNames);
+    return !keyNames.some(name => stored[name]);
+  } catch {
+    return true;
+  }
+}
+
 renderProviderList();
+
+/** Make an engine the chosen one: save it (or start a draft that waits for its key) and open its settings. */
+async function selectEngine(provider) {
+  if (provider === 'openai' && canStartOpenaiDraft) openaiDraftRequested = true;
+  // Choosing Anthropic asks for its host now, on this gesture (D48).
+  const access = requestProviderHostAccess(provider);
+  access.then(granted => {
+    // A draft is not the engine cleanups use, so only an active one is said to run locally.
+    if (!granted) showToast(savedProvider === provider ? HOST_ACCESS_DENIED : `Chrome did not allow access to ${ANTHROPIC_HOST}. Save or Test connection asks again.`, 'error');
+    else if (providerHostPermission(provider)) refreshModelCatalog(provider);
+  });
+  if (pendingDirectChoice && provider !== pendingCloudProvider) {
+    pendingCloudProvider = null;
+    pendingDirectChoice = false;
+  }
+  const startsDraft = !pendingCloudProvider && ((provider === 'openai' && canStartOpenaiDraft) || await needsKeyFirst(provider));
+  // Another engine was chosen or marked while the saved key was read.
+  if (!Array.from(getProviderRadios()).some(radio => radio.checked && radio.value === provider)) return;
+  if (startsDraft) {
+    pendingCloudProvider = provider;
+    pendingDirectChoice = true;
+  }
+  if (pendingCloudProvider && isCloudProvider(provider) && provider !== savedProvider) {
+    // This engine is still waiting for a key: show it without switching to it.
+    // The engine already in use is no draft; choosing it ends the setup below.
+    pendingCloudProvider = provider;
+    updateProviderPanels(provider);
+    renderPendingNote();
+    showSelectedEngine(provider, { focusDetails: true });
+    return;
+  }
+  pendingCloudProvider = null;
+  pendingDirectChoice = false;
+  const previousProvider = savedProvider;
+  savedProvider = provider;
+  renderPendingNote();
+  updateProviderPanels(provider);
+  let saveError = null;
+  let savePromise;
+  try {
+    savePromise = saveEngineChoice({ provider, setupChoice: setupChoiceForSelection(provider) }).catch(error => {
+      saveError = error;
+    });
+  } catch (error) {
+    saveError = error;
+    savePromise = Promise.resolve();
+  }
+  showSelectedEngine(provider, { focusDetails: true });
+  await savePromise;
+  if (!saveError) {
+    showToast(`${PROVIDER_CATALOG[provider].name} selected.`);
+  } else {
+    // Nothing was saved: show the engine that is still active, not the unsaved choice.
+    if (savedProvider === provider) {
+      savedProvider = previousProvider;
+      const previousRadio = document.querySelector(`input[name="providerSelect"][value="${previousProvider}"]`);
+      getProviderRadios().forEach(radio => { radio.checked = radio === previousRadio; });
+      updateProviderPanels(previousProvider);
+      showSelectedEngine(previousProvider);
+      renderPendingNote();
+    }
+    showToast(`Chrome could not save the selection, so ${PROVIDER_CATALOG[resolveProvider(previousProvider)].name} remains active.`, 'error');
+  }
+}
+
+// Arrow keys check every radio on the way, so they only mark a row; the engine
+// changes with Use this engine. A pointer choice changes it at once.
+let choosingByArrow = false;
+providerList.addEventListener('keydown', event => { choosingByArrow = String(event.key).startsWith('Arrow'); });
+providerList.addEventListener('keyup', () => { choosingByArrow = false; });
+providerList.addEventListener('pointerdown', () => { choosingByArrow = false; });
+
+// The row marked by arrow keys that still waits for a choice (null when none).
+let markedEngine = null;
+
+/** Offer Use this engine while the marked row is not the engine whose settings are shown. */
+function renderEngineConfirm(provider) {
+  const waiting = provider !== panelProvider;
+  markedEngine = waiting ? provider : null;
+  engineConfirm.classList.toggle('hidden', !waiting);
+  if (!waiting) {
+    engineConfirmText.textContent = '';
+    return;
+  }
+  const active = resolveProvider(savedProvider);
+  const next = provider === active ? 'show its settings' : `continue with ${PROVIDER_CATALOG[provider].name}`;
+  engineConfirmText.textContent = `Foldnex keeps using ${PROVIDER_CATALOG[active].name}. Choose Use this engine to ${next}.`;
+}
 
 getProviderRadios().forEach(radio => {
   radio.addEventListener('change', async (e) => {
     if (!e.target.checked) return;
-    const provider = e.target.value;
-    if (provider === 'openai' && canStartOpenaiDraft) openaiDraftRequested = true;
-    // Choosing Anthropic asks for its host now, on this gesture (D48).
-    const access = requestProviderHostAccess(provider);
-    access.then(granted => {
-      if (!granted) showToast(HOST_ACCESS_DENIED, 'error');
-      else if (providerHostPermission(provider)) refreshModelCatalog(provider);
-    });
-    if (pendingDirectOpenai && provider !== 'openai') {
-      pendingCloudProvider = null;
-      pendingDirectOpenai = false;
-    }
-    if (!pendingCloudProvider && provider === 'openai' && canStartOpenaiDraft) {
-      pendingCloudProvider = 'openai';
-      pendingDirectOpenai = true;
-    }
-    if (pendingCloudProvider && isCloudProvider(provider)) {
-      // Cloud setup is still waiting for a key: show this engine without switching to it.
-      pendingCloudProvider = provider;
-      updateProviderPanels(provider);
-      renderPendingNote();
-      showSelectedEngine(provider);
-      return;
-    }
-    pendingCloudProvider = null;
-    const previousProvider = savedProvider;
-    savedProvider = provider;
-    renderPendingNote();
-    updateProviderPanels(provider);
-    let saveError = null;
-    let savePromise;
-    try {
-      savePromise = saveEngineChoice({ provider, setupChoice: setupChoiceForSelection(provider) }).catch(error => {
-        saveError = error;
-      });
-    } catch (error) {
-      saveError = error;
-      savePromise = Promise.resolve();
-    }
-    showSelectedEngine(provider);
-    await savePromise;
-    if (!saveError) {
-      showToast(`${PROVIDER_CATALOG[provider].name} selected.`);
-    } else {
-      // Nothing was saved: show the engine that is still active, not the unsaved choice.
-      if (savedProvider === provider) {
-        savedProvider = previousProvider;
-        const previousRadio = document.querySelector(`input[name="providerSelect"][value="${previousProvider}"]`);
-        getProviderRadios().forEach(radio => { radio.checked = radio === previousRadio; });
-        updateProviderPanels(previousProvider);
-        showSelectedEngine(previousProvider);
-        renderPendingNote();
-      }
-      showToast(`Chrome could not save the selection, so ${PROVIDER_CATALOG[resolveProvider(previousProvider)].name} remains active.`, 'error');
-    }
+    if (choosingByArrow) renderEngineConfirm(e.target.value);
+    else await selectEngine(e.target.value);
   });
+  // A marked row's radio is already checked, so clicking it fires no change event.
+  // Any other row is left to change, which follows its click.
+  radio.addEventListener('click', async (e) => {
+    if (!choosingByArrow && e.target.value === markedEngine) await selectEngine(e.target.value);
+  });
+});
+btnUseEngine.addEventListener('click', async () => {
+  const marked = Array.from(getProviderRadios()).find(radio => radio.checked);
+  if (marked) await selectEngine(marked.value);
 });
 
 /**
@@ -1024,6 +1148,8 @@ async function loadSettings() {
   if (geminiKey) geminiApiKey.value = geminiKey;
   geminiModel.value = syncData.geminiModel || PROVIDER_CATALOG.gemini_api.defaultModel;
   geminiReasoningEffort.dataset.saved = syncData.geminiReasoningEffort || 'low';
+  geminiLoaded = true;
+  renderGeminiAvailability();
   renderReasoningControl('gemini_api', geminiModel.value, geminiReasoningEffort, geminiReasoningHelp);
 
   updateProviderPanels(currentProvider);
@@ -1217,11 +1343,20 @@ setupPasswordToggle(btnToggleGeminiKey, geminiApiKey);
 setupPasswordToggle(btnToggleCompatibleKey, compatibleApiKey);
 
 btnRefreshGeminiModels.addEventListener('click', () => {
-  refreshModelCatalog('gemini_api');
+  if (geminiLoaded) {
+    refreshModelCatalog('gemini_api');
+    return;
+  }
+  btnRefreshGeminiModels.disabled = true;
+  loadSettings().catch(error => {
+    console.warn('[Foldnex] Settings could not be loaded.', error);
+    if (!geminiLoaded) renderGeminiAvailability();
+  });
 });
 
 btnRefreshCompatibleModels.addEventListener('click', () => {
-  refreshModelCatalog(selectedCompatibleProvider);
+  if (compatibleLoaded) refreshModelCatalog(selectedCompatibleProvider);
+  else loadCompatibleProvider(selectedCompatibleProvider);
 });
 
 /**
@@ -1262,7 +1397,7 @@ async function runConnectionTest(settings) {
  */
 let geminiSaving = false;
 btnSaveGemini.addEventListener('click', async () => {
-  if (geminiSaving) return;
+  if (geminiSaving || !geminiLoaded) return;
   const key = geminiApiKey.value.trim();
   const model = geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel;
   // The stored effort is kept as it was: no request uses it (see renderReasoningControl).
@@ -1285,6 +1420,11 @@ btnSaveGemini.addEventListener('click', async () => {
     } else {
       showToast('Gemini settings saved successfully!');
       setOutcome(geminiSaveStatus, 'Saved.');
+    }
+    // An edit made while saving is not part of what was stored.
+    if (geminiApiKey.value.trim() !== key
+      || (geminiModel.value.trim() || PROVIDER_CATALOG.gemini_api.defaultModel) !== model) {
+      setOutcome(geminiSaveStatus, 'Settings changed. Save again.');
     }
   } catch {
     setOutcome(geminiSaveStatus, 'Could not save. Try again.', true);
@@ -1326,7 +1466,7 @@ btnTestGemini.addEventListener('click', async () => {
     });
     if (!isCurrent()) return;
     showToast('Gemini grouping test passed.', 'success');
-    setOutcome(geminiTestStatus, 'Test passed: the model grouped two synthetic tabs.');
+    setOutcome(geminiTestStatus, `Test passed: ${selectedModel} grouped two synthetic tabs.`);
     await refreshModelCatalog('gemini_api');
   } catch (e) {
     if (isCurrent()) {
@@ -1337,13 +1477,14 @@ btnTestGemini.addEventListener('click', async () => {
     if (revision === connectionRevisions.gemini && catalogProviderCurrent('gemini_api')) {
       btnTestGemini.textContent = 'Test connection';
       btnTestGemini.disabled = false;
+      if (!isCurrent()) setOutcome(geminiTestStatus, 'Settings changed. Test again.');
     }
   }
 });
 
 /** Save the selected compatible provider without syncing its secret. */
 btnSaveCompatible.addEventListener('click', async () => {
-  if (compatibleSaving) return;
+  if (compatibleSaving || !compatibleLoaded) return;
   const provider = selectedCompatibleProvider;
   const config = PROVIDER_CATALOG[provider];
   const apiKeyName = providerSettingKey(provider, 'apiKey');
@@ -1435,21 +1576,31 @@ btnSaveCompatible.addEventListener('click', async () => {
     showToast(granted ? `${config.name} settings saved.` : HOST_ACCESS_DENIED, granted ? 'success' : 'error');
     saveOutcome = granted ? ['Saved.', false] : [`Saved, but ${HOST_ACCESS_DENIED}`, true];
   }
+  // An edit made while saving is not part of what was stored.
+  if (selectedCompatibleProvider === provider && compatibleLoaded
+    && (compatibleApiKey.value.trim() !== secrets[apiKeyName]
+      || (compatibleModel.value.trim() || config.defaultModel) !== model
+      || (provider === 'openai' && openaiOAuthToken.value.trim() !== secrets.openaiOAuthToken))) {
+    saveOutcome = ['Settings changed. Save again.', false];
+  }
   if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, ...saveOutcome);
-  await refreshModelCatalog(provider);
   } catch (error) {
     if (selectedCompatibleProvider === provider) setOutcome(compatibleSaveStatus, 'Could not save. Try again.', true);
     throw error;
   } finally {
     compatibleSaving = false;
     savingPriority = null;
-    if (selectedCompatibleProvider === provider) {
-      if (saveOutcome && !compatibleSaveStatus.textContent) setOutcome(compatibleSaveStatus, ...saveOutcome);
-      btnSaveCompatible.textContent = 'Save provider';
+    btnSaveCompatible.textContent = 'Save provider';
+    if (selectedCompatibleProvider === provider && saveOutcome && !compatibleSaveStatus.textContent) {
+      setOutcome(compatibleSaveStatus, ...saveOutcome);
+    }
+    // Another engine may be shown by now. While its fields still load, its own load enables them.
+    if (compatibleLoaded) {
       prefOpenaiPriority.disabled = false;
-      renderReasoningControl(provider, compatibleModel.value, compatibleReasoningEffort, compatibleReasoningHelp);
+      renderReasoningControl(selectedCompatibleProvider, compatibleModel.value, compatibleReasoningEffort, compatibleReasoningHelp);
     }
   }
+  await refreshModelCatalog(provider);
 });
 
 /** Test the actual grouping request with two synthetic tabs. */
@@ -1502,7 +1653,7 @@ btnTestCompatible.addEventListener('click', async () => {
     });
     if (!isCurrent()) return;
     showToast(`${config.name} grouping test passed.`, 'success');
-    setOutcome(compatibleTestStatus, 'Test passed: the model grouped two synthetic tabs.');
+    setOutcome(compatibleTestStatus, `Test passed: ${selectedModel} grouped two synthetic tabs.`);
     await refreshModelCatalog(provider);
   } catch (e) {
     if (isCurrent()) {
@@ -1515,6 +1666,7 @@ btnTestCompatible.addEventListener('click', async () => {
       btnTestCompatible.textContent = 'Test connection';
       btnTestCompatible.disabled = provider === 'openai'
         && isOpenAIResponsesOnlyModel(compatibleModel.value.trim() || config.defaultModel);
+      if (!isCurrent()) setOutcome(compatibleTestStatus, 'Settings changed. Test again.');
     }
   }
 });
@@ -1730,6 +1882,7 @@ const ruleReplace = document.getElementById('ruleReplace');
 const ruleReplaceText = document.getElementById('ruleReplaceText');
 const newRulePatternStatus = document.getElementById('newRulePatternStatus');
 const newRuleCategoryStatus = document.getElementById('newRuleCategoryStatus');
+const addRuleStatus = document.getElementById('addRuleStatus');
 const MAX_CATEGORY = LearningCache.MAX_RULE_CATEGORY_LENGTH ?? 40;
 /** The stored pattern being edited, or null when the form adds a rule. */
 let editingPattern = null;
@@ -1749,8 +1902,10 @@ function renderRuleFormHints() {
     if (!checked.rule) newRulePatternStatus.textContent = checked.error;
     else {
       const assessed = LearningCache.assessPattern(checked.rule.pattern);
-      newRulePatternStatus.textContent = assessed.ok
-        ? `Saved as “${checked.rule.pattern}”. Foldnex can match this pattern.` : assessed.message;
+      // Nothing is stored yet, so the text names the button that saves it.
+      const preview = checked.rule.pattern === editingPattern?.toLowerCase() ? ''
+        : `Will be saved as “${checked.rule.pattern}” when you choose ${editingPattern === null ? 'Add rule' : 'Save changes'}. `;
+      newRulePatternStatus.textContent = assessed.ok ? `${preview}Foldnex can match this pattern.` : assessed.message;
     }
   }
   const name = newRuleCategory.value.trim();
@@ -1768,12 +1923,14 @@ function resetRuleForm() {
   btnAddRule.textContent = 'Add rule';
   btnCancelRuleEdit.classList.add('hidden');
   hideReplacePrompt();
+  if (addRuleStatus) setOutcome(addRuleStatus, '');
   renderRuleFormHints();
 }
 
 function startRuleEdit(rule) {
   clearRulesNotice();
   hideReplacePrompt();
+  if (addRuleStatus) setOutcome(addRuleStatus, '');
   editingPattern = rule.pattern;
   newRulePattern.value = rule.pattern;
   newRuleCategory.value = rule.category;
@@ -1795,7 +1952,6 @@ async function saveRuleForm(confirmedReplace = false) {
 
   clearRulesNotice();
   hideReplacePrompt();
-  const addRuleStatus = document.getElementById('addRuleStatus');
   if (addRuleStatus) setOutcome(addRuleStatus, '');
   const checked = LearningCache.normaliseRule({ pattern: rawPattern, category: rawCategory, color });
   if (!checked.rule) {
@@ -1806,7 +1962,7 @@ async function saveRuleForm(confirmedReplace = false) {
   const { pattern } = checked.rule;
   const assessed = LearningCache.assessPattern(pattern);
   if (!assessed.ok) {
-    showRulesNotice(`Rule not saved. ${assessed.message}`, 'error');
+    if (addRuleStatus) setOutcome(addRuleStatus, `Rule not saved. ${assessed.message}`, true);
     return;
   }
 
@@ -1827,7 +1983,7 @@ async function saveRuleForm(confirmedReplace = false) {
     return;
   }
   if (result.unprocessed) {
-    showRulesNotice(`Rule not saved: the limit of ${LearningCache.MAX_RULES} rules is full. Remove a rule first, or edit an existing pattern.`, 'error');
+    if (addRuleStatus) setOutcome(addRuleStatus, `Rule not saved: the limit of ${LearningCache.MAX_RULES} rules is full. Remove a rule first, or edit an existing pattern.`, true);
     await loadLearnedRules();
     return;
   }
@@ -1913,7 +2069,9 @@ if (btnImportRules && importFileInput) {
         return;
       }
 
-      const result = await LearningCache.applyRules(parsed);
+      // Chrome's name for the colour is "grey"; other programs also write "gray".
+      const entries = parsed.map(entry => String(entry?.color).toLowerCase() === 'gray' ? { ...entry, color: 'grey' } : entry);
+      const result = await LearningCache.applyRules(entries);
       if (result.stale) {
         showRulesNotice('Import stopped: rules were cleared while importing. Nothing was saved.', 'error');
         await loadLearnedRules();
@@ -1921,12 +2079,32 @@ if (btnImportRules && importFileInput) {
       }
       if (result.added || result.updated) await ExactResultCache.clear();
       await loadLearnedRules();
-      const mixed = result.invalid || result.repeated || result.unprocessed;
-      showRulesNotice(describeRuleBatch(result, 'Import finished'), mixed ? 'warning' : 'success');
+      Object.assign(result, countAlteredRules(entries));
+      const refused = result.invalid || result.repeated || result.unprocessed;
+      const altered = result.shortened || result.recoloured;
+      showRulesNotice(describeRuleBatch(result, refused ? 'Import incomplete' : altered ? 'Import finished with changes' : 'Import finished'),
+        refused || altered ? 'warning' : 'success');
     } catch (err) {
-      showRulesNotice(`Import error: ${err.message}. Saved rules may be unchanged; check the list.`, 'error');
+      showRulesNotice(`Import failed: ${err.message}. Saved rules may be unchanged; check the list.`, 'error');
     }
   });
+}
+
+/**
+ * Store one preference. When Chrome refuses, `show` puts the stored value back
+ * in the control, so an unsaved choice never looks saved. Resolves to whether it was saved.
+ */
+async function savePreference(key, value, show) {
+  try {
+    await chrome.storage.sync.set({ [key]: value });
+    return true;
+  } catch {
+    const stored = await chrome.storage.sync.get(key).catch(() => null);
+    if (stored) show(stored[key]);
+    renderFigures();
+    showToast('Chrome could not save this setting.', 'error');
+    return false;
+  }
 }
 
 // Behavior Toggles
@@ -1934,7 +2112,10 @@ groupingStrategyInputs.forEach(input => {
   input.addEventListener('change', async (e) => {
     if (!e.target.checked) return;
     renderFigures();
-    await chrome.storage.sync.set({ groupingStrategy: e.target.value });
+    if (!await savePreference('groupingStrategy', e.target.value, stored => {
+      const strategy = stored === 'site' ? 'site' : 'task';
+      groupingStrategyInputs.forEach(item => { item.checked = item.value === strategy; });
+    })) return;
     showToast(e.target.value === 'site'
       ? 'Site-category grouping selected.'
       : 'Task-aware grouping selected.');
@@ -1943,7 +2124,7 @@ groupingStrategyInputs.forEach(input => {
 
 prefOneClickMode.addEventListener('change', async (e) => {
   renderFigures();
-  await chrome.storage.sync.set({ oneClickIconMode: e.target.checked });
+  if (!await savePreference('oneClickIconMode', e.target.checked, stored => { prefOneClickMode.checked = Boolean(stored); })) return;
   const toolbar = describeToolbar({ enabled: e.target.checked, setupAnswered });
   showToast(!e.target.checked ? 'Popup menu mode enabled.'
     : setupAnswered ? 'Run from toolbar is on.' : `Run from toolbar saved, ${toolbar.word.toLowerCase()}: the icon opens the popup until setup is answered.`);
@@ -1954,18 +2135,19 @@ prefOpenaiPriority.addEventListener('change', async (e) => {
     e.target.checked = savingPriority;
     return;
   }
+  clearOutcomes('openai');
   if (openaiPriorityDraft && selectedCompatibleProvider === 'openai') {
     openaiPriorityDraft.checked = e.target.checked;
     openaiPriorityDraft.touched = true;
     return;
   }
-  await chrome.storage.sync.set({ openaiPriority: e.target.checked });
+  if (!await savePreference('openaiPriority', e.target.checked, stored => { prefOpenaiPriority.checked = stored !== false; })) return;
   showToast(e.target.checked ? 'Priority processing on.' : 'Priority processing off.');
 });
 
 prefAutoGroup.addEventListener('change', async (e) => {
   renderFigures();
-  await chrome.storage.sync.set({ autoGroupNewTabs: e.target.checked });
+  if (!await savePreference('autoGroupNewTabs', e.target.checked, stored => { prefAutoGroup.checked = Boolean(stored); })) return;
   const autoGroup = describeAutoGroup({ enabled: e.target.checked, strategy: Array.from(groupingStrategyInputs).find(input => input.checked)?.value });
   showToast(!e.target.checked ? 'Auto-grouping off.'
     : autoGroup.word === 'Inactive' ? 'Auto-group saved, but inactive while By site category is selected.' : 'New tabs will join matching groups.');
@@ -1973,12 +2155,14 @@ prefAutoGroup.addEventListener('change', async (e) => {
 
 prefModelUnloadAfter.addEventListener('change', async (e) => {
   const value = MODEL_UNLOAD_VALUES.includes(e.target.value) ? e.target.value : '5m';
-  await chrome.storage.sync.set({ modelUnloadAfter: value });
+  if (!await savePreference('modelUnloadAfter', value, stored => {
+    prefModelUnloadAfter.value = MODEL_UNLOAD_VALUES.includes(stored) ? stored : '5m';
+  })) return;
   showToast('Unload setting saved.');
 });
 
 prefCollapseGroups.addEventListener('change', async (e) => {
-  await chrome.storage.sync.set({ collapseGroupsOnCreation: e.target.checked });
+  if (!await savePreference('collapseGroupsOnCreation', e.target.checked, stored => { prefCollapseGroups.checked = Boolean(stored); })) return;
   showToast('Preference saved.');
 });
 
@@ -1988,17 +2172,21 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   if (areaName === 'sync') {
     if (changes.provider) {
       const newProv = resolveProvider(changes.provider.newValue);
+      // This page's own save coming back leaves a draft that was opened meanwhile.
+      const keepsDraft = newProv === savedProvider && pendingCloudProvider && pendingCloudProvider !== newProv;
       savedProvider = newProv;
       if (newProv === 'openai' && openaiPriorityDraft && !openaiPriorityDraft.touched) {
         prefOpenaiPriority.checked = openaiPriorityDraft.syncedPriority ?? true;
         openaiPriorityDraft = null;
         canStartOpenaiDraft = false;
       }
-      pendingCloudProvider = null;
-      pendingDirectOpenai = false;
+      if (!keepsDraft) {
+        pendingCloudProvider = null;
+        pendingDirectChoice = false;
+      }
       renderPendingNote();
-      const matchingRadio = document.querySelector(`input[name="providerSelect"][value="${newProv}"]`);
-      if (matchingRadio && !matchingRadio.checked) {
+      const matchingRadio = !keepsDraft && document.querySelector(`input[name="providerSelect"][value="${newProv}"]`);
+      if (matchingRadio && (!matchingRadio.checked || panelProvider !== newProv)) {
         matchingRadio.checked = true;
         updateProviderPanels(newProv);
         showSelectedEngine(newProv);
@@ -2052,7 +2240,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     const credentialKeys = [...Object.keys(PROVIDER_CATALOG).map(apiKeyStorageKey), 'openaiOAuthToken'];
     if (credentialKeys.some(key => changes[key])) refreshEngineStatuses();
   }
-  if (areaName === 'sync' && (changes.provider || changes[OLLAMA_BASE_URL_KEY])) refreshEngineStatuses();
+  if (areaName === 'sync' && (changes.provider || changes.openaiModel || changes[OLLAMA_BASE_URL_KEY])) refreshEngineStatuses();
   });
 }
 
@@ -2081,14 +2269,17 @@ async function openEngineSection() {
   activateSettingsTab(document.getElementById('nav-providers'), { resetScroll: false });
   const { provider, setupChoice } = await chrome.storage.sync.get(['provider', 'setupChoice']);
   const current = resolveProvider(provider);
-  if (pendingCloudProvider === 'openai' || (openaiRequested && current !== 'openai') || (setupChoice === 'cloud' && !isCloudProvider(current))) {
-    pendingCloudProvider = 'openai';
-    if (canStartOpenaiDraft) openaiDraftRequested = true;
+  // A draft already on the page stays the one shown, unless the link asks for OpenAI.
+  const draft = openaiRequested && current !== 'openai' ? 'openai'
+    : pendingCloudProvider || (setupChoice === 'cloud' && !isCloudProvider(current) ? 'openai' : null);
+  if (draft) {
+    pendingCloudProvider = draft;
+    if (draft === 'openai' && canStartOpenaiDraft) openaiDraftRequested = true;
     const radios = getProviderRadios();
-    radios.forEach(radio => { radio.checked = radio.value === 'openai'; });
-    updateProviderPanels('openai');
+    radios.forEach(radio => { radio.checked = radio.value === draft; });
+    updateProviderPanels(draft);
     renderPendingNote();
-    showSelectedEngine('openai', { focusDetails: true });
+    showSelectedEngine(draft, { focusDetails: true });
   } else {
     showSelectedEngine(current, { focusDetails: true });
   }
@@ -2137,9 +2328,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     await loadSettings();
   } catch (error) {
     console.warn('[Foldnex] Settings could not be loaded; keeping the engine chooser available.', error);
-    const firstRadio = getProviderRadios()[0];
-    if (firstRadio) firstRadio.checked = true;
-    showSelectedEngine(firstRadio?.value || DEFAULT_PROVIDER);
+    // No engine is marked as chosen here: the saved one may be unknown, and a
+    // radio that is already checked fires no change, so its row could not be chosen.
     return;
   }
   await openEngineSection().catch(error => console.warn('[Foldnex] Could not open the engine section.', error));

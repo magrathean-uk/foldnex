@@ -16,6 +16,8 @@ import { REVIEW_GROUP_NAME } from './planner.js';
 
 export const NEW_TABS_KEY = 'foldnex_new_tabs_v1';
 const NO_GROUP = -1;
+/** How long after a refused or overtaken attach the tab gets its one more try. */
+const RETRY_MS = 1000;
 
 export { isLoopbackUrl };
 
@@ -226,7 +228,8 @@ export function createNewTabTracker({ area = () => globalThis.chrome?.storage?.s
  */
 export function createBackgroundClassifier({
   tracker = createNewTabTracker(),
-  attach = attachNewTab
+  attach = attachNewTab,
+  retryMs = RETRY_MS
 } = {}) {
   const lastPageKey = new Map();
   let holds = 0;
@@ -237,6 +240,10 @@ export function createBackgroundClassifier({
   // Auto-group attaches in flight, by tab: part of the pause and idle
   // lifecycle, so a cleanup, Ungroup or Apply waits for or cancels them.
   const attaches = new Map();
+  // Tabs whose event was skipped, or whose attach was cancelled, overtaken or
+  // refused: each gets one more try, as no further event may come.
+  const missed = new Set();
+  let retryTimer = null;
 
   const paused = () => holds > 0;
 
@@ -252,11 +259,69 @@ export function createBackgroundClassifier({
 
   function resume() {
     holds = Math.max(0, holds - 1);
+    if (holds === 0) retryMissed().catch(() => {});
+  }
+
+  function retrySoon() {
+    retryTimer ??= setTimeout(() => {
+      retryTimer = null;
+      retryMissed().catch(() => {});
+    }, retryMs);
+  }
+
+  /** Try each missed tab once more, if it is still a loaded, titled, ungrouped candidate. */
+  async function retryMissed() {
+    const version = configuration;
+    await admissionsReady;
+    if (paused() || version !== configuration) return;
+    const ids = [...missed];
+    missed.clear();
+    for (const tabId of ids) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      // Read last: an Ungroup during the wait above takes its tabs out.
+      const candidate = (await tracker.candidateIds()).includes(tabId);
+      if (version !== configuration) return;
+      if (paused() || attaches.has(tabId)) {
+        // The end of the pause or of the running attach brings the retry.
+        missed.add(tabId);
+        continue;
+      }
+      if (candidate && tab?.status === 'complete' && String(tab.title || '').trim()
+        && (tab.groupId ?? NO_GROUP) === NO_GROUP) startAttach(tabId, { again: true });
+    }
+  }
+
+  /** Attach a tab, registered until it settles. */
+  function startAttach(tabId, { again = false } = {}) {
+    const controller = new AbortController();
+    const admitted = pauses;
+    const work = { controller, done: null };
+    work.done = (async () => {
+      let lost = false;
+      try {
+        const result = await attach(tabId, { signal: controller.signal });
+        if (result?.placed) await tracker.markGrouped([tabId]);
+        lost = result?.reason === 'moved' || result?.reason === 'cancelled';
+      } catch (error) {
+        // The tab may close or move while it is placed.
+        console.warn('[Foldnex] Auto-group could not place a tab:', error?.message);
+        lost = true;
+      } finally {
+        if (attaches.get(tabId) === work) attaches.delete(tabId);
+      }
+      // A second try is not repeated, unless a pause cut it short: that pause
+      // may have ended before the try settled.
+      if (lost && (!again || admitted !== pauses)) missed.add(tabId);
+      if (missed.has(tabId) && !paused()) retrySoon();
+    })();
+    attaches.set(tabId, work);
+    return work.done;
   }
 
   /** Configuration changes invalidate work immediately without changing holds. */
   function invalidate() {
     configuration++;
+    missed.clear();
     admissionsReady = admissionsReady.then(() => tracker.retireAdmissions());
     // Prevent an unhandled rejection; tab events still await the original
     // barrier and fail closed if admission retirement cannot complete.
@@ -314,30 +379,24 @@ export function createBackgroundClassifier({
       if (version !== configuration) return;
       // Auto-group: a new tab with its title joins an existing group on this
       // device, on every engine and with no request. Not during a cleanup,
-      // which places every tab itself.
+      // which may leave the tab out: it is tried once the last pause ends.
       const titled = String(tab?.title || changeInfo.title || '').trim();
-      if (autoGroup && !paused() && titled && tab?.status === 'complete' && (changeInfo.status === 'complete' || changeInfo.title)
+      if (autoGroup && titled && tab?.status === 'complete' && (changeInfo.status === 'complete' || changeInfo.title)
         && (tab?.groupId ?? NO_GROUP) === NO_GROUP && (await tracker.candidateIds()).includes(tabId)) {
-        if (version !== configuration || paused() || admitted !== pauses || attaches.has(tabId)) return;
-        const controller = new AbortController();
-        const work = { controller, done: null };
-        work.done = (async () => {
-          try {
-            const result = await attach(tabId, { signal: controller.signal });
-            if (result?.placed) await tracker.markGrouped([tabId]);
-          } catch (error) {
-            // The tab may close or move while it is placed.
-            console.warn('[Foldnex] Auto-group could not place a tab:', error?.message);
-          } finally {
-            if (attaches.get(tabId) === work) attaches.delete(tabId);
-          }
-        })();
-        attaches.set(tabId, work);
-        await work.done;
+        if (version !== configuration) return;
+        if (paused() || admitted !== pauses || attaches.has(tabId)) {
+          missed.add(tabId);
+          // The end of the pause or of the running attach brings the retry; a
+          // pause that has already ended does not.
+          if (!paused() && !attaches.has(tabId)) retrySoon();
+          return;
+        }
+        await startAttach(tabId);
       }
     },
     async noteTabRemoved(tabId) {
       lastPageKey.delete(tabId);
+      missed.delete(tabId);
       await tracker.forget(tabId);
     },
     /** After Ungroup all: the window's tabs stop being candidates until they open a new page. */

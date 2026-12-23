@@ -45,7 +45,11 @@ const MODEL_TOKEN_JACCARD = 0.25;
 
 const CODE_HOSTS = new Set(['github.com', 'gitlab.com', 'bitbucket.org']);
 const GOVERNMENT_HOST = /(^|\.)(gov|gouv|gob|govt)(\.|$)/;
-const BARE_DOMAIN = /\.(com|org|net|io|ai|dev|co|app)\b/i;
+// A whole name that is an address. Source-file endings that are no country's
+// are left out, so 'Node.js' and 'Deno.ts' stay names.
+const BARE_DOMAIN = /^(?:https?:\/\/.*|(?:[\p{L}\p{N}-]+\.)+(?:com|org|net|io|ai|dev|co|app|(?!cs|go|js|kt|rb|ts)[a-z]{2})(?:[:/?#]\S*)?)$/iu;
+// Everything before the first and after the last letter, mark or digit.
+const OUTER_PUNCTUATION = /^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu;
 const CJK_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 const CHROME_COLORS = new Set(['grey', 'blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']);
 const SHORT_BY_NAME = new Map(LABEL_CATEGORIES.map(category => [category.name, category.short]));
@@ -421,20 +425,20 @@ export function groupTokenHashes(group, tokensById) {
 
 /**
  * Clean a model or memory name, or return null when it must not be used:
- * NFKC, only letters, digits, space and & ' · -, 2-30 characters, at most 4
- * words, not generic, not vague or decorative, not a bare domain, not Review
- * Later, no contradiction with a member's country domain, and not already
- * taken in the window.
+ * NFKC, only letters, digits, space and & ' ’ · - . , : / + # ( ) ! ? %,
+ * 2-30 characters, at most 4 words, not generic, not vague or decorative, not
+ * a bare domain, not Review Later, no contradiction with a member's country
+ * domain, and not already taken in the window.
  */
 function isVagueName(words) {
-  const keys = words.map(word => lower(word).replace(/^[&'·-]+|[&'·-]+$/g, '')).filter(Boolean);
+  const keys = words.map(word => lower(word).replace(OUTER_PUNCTUATION, '')).filter(Boolean);
   if (keys.some(key => DECORATIVE_NAME_WORDS.has(key))) return true;
   return keys.every(key => VAGUE_NAME_WORDS.has(key));
 }
 
 // A raw name longer than this is rejected before any normalising.
 export const RAW_GROUP_NAME_LIMIT = 200;
-const NAME_EDGE = /[\s&'·-]/;
+const NAME_EDGE = /[\s&'’·,:/-]/;
 
 /** Trim spaces and joiners from both ends in one pass each (no regex backtracking). */
 function trimNameEdges(text) {
@@ -448,10 +452,8 @@ function trimNameEdges(text) {
 export function validateGroupName(raw, group = null, tabsById = null, takenNames = []) {
   if (typeof raw !== 'string' || raw.length > RAW_GROUP_NAME_LIMIT) return null;
   const normalized = raw.normalize('NFKC').replace(/\s+/g, ' ').trim();
-  // Checked before stripping, which would remove the dot.
-  if (BARE_DOMAIN.test(normalized)) return null;
   const name = trimNameEdges(normalized
-    .replace(/[^\p{L}\p{M}\p{N} &'·-]+/gu, '')
+    .replace(/[^\p{L}\p{M}\p{N} &'’·.,:/+#()!?%-]+/gu, '')
     // Marks are kept for scripts that need them, but not orphaned ones such as
     // an emoji's variation selector left behind after the emoji is stripped.
     .replace(/(^|[^\p{L}\p{M}\p{N}])\p{M}+/gu, '$1')
@@ -460,11 +462,14 @@ export function validateGroupName(raw, group = null, tabsById = null, takenNames
   if (length < 2 || length > GROUP_NAME_LIMIT) return null;
   const words = name.split(' ').filter(word => /[\p{L}\p{N}]/u.test(word));
   if (words.length === 0 || words.length > 4) return null;
-  if (!isUsableDeterministicName(name)) return null;
+  // Punctuation around a name must not carry a refused one through ('Other!').
+  const core = name.replace(OUTER_PUNCTUATION, '');
+  if (BARE_DOMAIN.test(core)) return null;
+  if (!isUsableDeterministicName(core)) return null;
   if (isVagueName(words)) return null;
 
   const namedCategory = LABEL_CATEGORIES.find(category =>
-    lower(category.name) === lower(name) || lower(category.short) === lower(name));
+    lower(category.name) === lower(core) || lower(category.short) === lower(core));
   if (namedCategory && group?.kind !== 'task') {
     const categories = categoriesOf(group);
     if (categories.some(key => key !== namedCategory.key)) return null;
@@ -825,9 +830,25 @@ function ownValue(object, key) {
   return object && typeof object === 'object' && Object.hasOwn(object, key) ? object[key] : undefined;
 }
 
+/** The title word most tabs share, as a name, when at least two and half of them hold it. */
+function sharedWordName(tabs) {
+  const entries = tabs.map(tokenizeTab);
+  const counts = new Map();
+  for (const { tokens } of entries) for (const token of tokens) counts.set(token, (counts.get(token) || 0) + 1);
+  const shared = [...counts]
+    .filter(([, count]) => count >= 2 && count * 2 >= tabs.length)
+    .sort((a, b) => b[1] - a[1] || compareStrings(a[0], b[0]));
+  for (const [token] of shared) {
+    const name = validateGroupName(surfaceName(token, entries));
+    if (name) return name;
+  }
+  return null;
+}
+
 /**
- * The deterministic local name and colour of a plan folder: the category most
- * of its tabs read as by address and title, else its dominant site.
+ * The deterministic local name and colour of a plan folder: the category, else
+ * the site, of at least half of its tabs, else a shared title word. Only a
+ * category of more than half is dominant, which can refuse a model name.
  */
 function localFolderIdentity(tabs, tabsById) {
   const counts = new Map();
@@ -836,10 +857,15 @@ function localFolderIdentity(tabs, tabsById) {
     if (key) counts.set(key, (counts.get(key) || 0) + 1);
   }
   const top = topCategory(counts);
-  const category = top ? CATEGORY_BY_KEY.get(top) : null;
-  if (category) return { name: category.name, color: category.color, dominant: top };
+  const covered = counts.get(top) || 0;
+  if (top && covered * 2 >= tabs.length) {
+    const category = CATEGORY_BY_KEY.get(top);
+    return { name: category.name, color: category.color, dominant: covered * 2 > tabs.length ? top : null };
+  }
   const site = dominantSiteName({ tabIds: tabs.map(tab => tab.id) }, tabsById);
-  return { name: site && isUsableDeterministicName(clampName(site)) ? clampName(site) : PLAN_FALLBACK_NAME, color: null, dominant: null };
+  const onSite = site ? tabs.filter(tab => describeSite(tabUrl(tab)).siteName === site).length : 0;
+  const siteName = onSite * 2 >= tabs.length && isUsableDeterministicName(clampName(site)) ? clampName(site) : null;
+  return { name: siteName || sharedWordName(tabs) || PLAN_FALLBACK_NAME, color: null, dominant: null };
 }
 
 /**

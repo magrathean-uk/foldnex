@@ -18,7 +18,7 @@ This Privacy Policy explains how MAGRATHEAN UK LTD ("Magrathean", "we", "us", or
 
 ## 1. Short Version & Core Principle
 
-Foldnex removes duplicate tabs using conservative page identities and organises the tabs of the current Chrome window into coloured tab groups. Ordinary document anchors are ignored when comparing HTTP(S) URLs; query values and route-like fragments are preserved so different application pages remain distinct.
+Foldnex removes duplicate tabs by comparing tab addresses and titles on your device, and organises the tabs of the current Chrome window into coloured tab groups. The whole HTTP(S) address is compared, including query values and the part after `#`, so different application pages remain distinct; in titles, a leading unread count is ignored.
 
 - **Zero extension telemetry:** The extension contains no analytics SDKs, tracking pixels, or cross-site identifiers.
 - **No page body reading:** Foldnex never inspects web page content, DOM trees, keystrokes, form submissions, or cookies. It does not inject content scripts into web pages.
@@ -72,7 +72,7 @@ Foldnex processes the following categories locally within Google Chrome:
 
 ### 3.4 Session Storage (`chrome.storage.session`)
 Chrome clears this storage when the browser restarts and when the extension is disabled, reloaded or updated.
-- Each window's latest plan: tab and group IDs, group names, colours, grouping keys, update times, hashes of the window's tab set and settings and, for a plan made by a model, short hashes of its tabs, so a few new tabs can be added on your device without a new request.
+- Each window's latest plan: tab and group IDs, group names, colours, grouping keys, the rule or Socials group each tab belonged to, update times, hashes of the window's tab set and settings and, for a plan made by a model, short hashes of its tabs, so a few new tabs can be added on your device without a new request.
 - A plan offer: when a model's answer arrives after the cleanup has finished, its groups (tab IDs, names, colours, grouping keys), the hash of the tab set it was made for and the tab-group membership at that time. An offer that no longer matches the window is not applied, but can stay stored until it is next checked, replaced, applied or cleared, or the window closes.
 - The tab-set hashes cover full addresses, including query and fragment, and titles; the addresses themselves are not stored there.
 - For Auto-group: the IDs of new tabs while Auto-group is on, the address hash of each tab taken out of a group (recorded whether or not Auto-group is on), and a start-up marker so restored tabs are not treated as new.

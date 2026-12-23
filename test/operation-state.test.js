@@ -63,8 +63,9 @@ test('a provider is named only once a request was dispatched; reuse and local wo
   const sent = (await tracker.snapshot(31)).active;
   assert.equal(sent.dispatched, true);
   assert.equal(sent.provider, 'openai');
-  op.finish({ success: true, groupsCreated: 2, source: 'cloud-plan', provider: 'openai' });
+  op.finish({ success: true, groupsCreated: 2, source: 'cloud-plan', provider: 'openai', duplicateTabsRefused: 1 });
   assert.equal((await tracker.snapshot(31)).recent.provider, 'openai');
+  assert.equal((await tracker.snapshot(31)).recent.summary.duplicateTabsRefused, 1);
 
   const reused = tracker.begin('cleanup', 31);
   reused.phase({ phase: 'placing', reuse: 'exact-cache' });
@@ -160,11 +161,43 @@ test('a restarted worker reports interrupted work as interrupted and never resum
   assert.equal(seen.recent.outcome, 'interrupted');
   assert.equal(seen.recent.kind, 'cleanup');
   assert.equal(seen.lateReply, false);
+  await settle();
+  const noted = JSON.parse(JSON.stringify(session.store));
   assert.ok(second.tracker.begin('cleanup', 71), 'the restarted worker is free; the lost run is not restarted');
   await settle();
 
+  // Without that second run, which would be a newer interrupted one.
+  Object.assign(session.store, noted);
   const third = makeTracker(session, { clock: { t: first.clock.t + RECENT_OUTCOME_MS + 60_000 } });
   assert.equal((await third.tracker.snapshot(71, { incognito: false })).recent, null, 'the interrupted note expires');
+});
+
+test('an interrupted run replaces the window\'s earlier outcome, but not a later run of the new worker', async () => {
+  const session = sessionArea();
+  const first = makeTracker(session);
+  const earlier = first.tracker.begin('cleanup', 72);
+  earlier.phase({ phase: 'duplicates', incognito: false });
+  earlier.finish({ success: true, groupsCreated: 7 });
+  first.clock.t += 180_000;
+  first.tracker.begin('cleanup', 72).phase({ phase: 'placing', incognito: false });
+  await settle();
+  const left = JSON.parse(JSON.stringify(session.store));
+  assert.equal(left[OPERATION_STATE_KEY].recent[0].summary.groupsCreated, 7, 'both records were stored');
+
+  const second = makeTracker(session, { clock: { t: first.clock.t + 5000 } });
+  const seen = (await second.tracker.snapshot(72, { incognito: false })).recent;
+  assert.equal(seen.outcome, 'interrupted');
+  assert.equal(seen.startedAt, first.clock.t);
+
+  // The next worker finishes a run of its own before it has read what was left.
+  Object.assign(session.store, left);
+  const third = makeTracker(session, { clock: { t: first.clock.t + 6000 } });
+  const own = third.tracker.begin('ungroup', 72);
+  own.phase({ phase: 'ungrouping', incognito: false });
+  own.finish({ success: true, ungroupedCount: 3 });
+  const later = (await third.tracker.snapshot(72, { incognito: false })).recent;
+  assert.equal(later.kind, 'ungroup');
+  assert.equal(later.outcome, 'complete');
 });
 
 test('closing a window forgets its outcome, and nothing stored holds content', async () => {

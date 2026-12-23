@@ -111,10 +111,11 @@ async function setUnlessReset(epoch, values, area = chrome.storage.local) {
 
 /**
  * Clean & sanitize URL to retain semantic paths while stripping noise, tokens & auth credentials.
+ * The path is cut to maxPath characters for prompts; rule matching passes Infinity.
  * @param {string} rawUrl
  * @returns {string}
  */
-export function sanitizeUrl(rawUrl) {
+export function sanitizeUrl(rawUrl, { maxPath = 80 } = {}) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   try {
     const parsed = new URL(rawUrl);
@@ -139,8 +140,8 @@ export function sanitizeUrl(rawUrl) {
 
     let host = parsed.hostname.replace(/^www\./, '').toLowerCase();
     let pathname = parsed.pathname.replace(/\/+$/, ''); // strip trailing slashes
-    if (pathname.length > 80) {
-      pathname = pathname.slice(0, 80) + '…';
+    if (pathname.length > maxPath) {
+      pathname = pathname.slice(0, maxPath) + '…';
     }
 
     const queryStr = cleanParams.toString();
@@ -266,6 +267,16 @@ async function digestText(value) {
 
 export async function fingerprintTab(tab) {
   return digestText(`${normalizeCompleteTitle(tab?.title)}\n${exactCacheUrlInput(tab?.url || tab?.pendingUrl || '')}`);
+}
+
+/**
+ * [address digest, title digest] of a tab, kept apart so that a tab on another
+ * page can be told from a title that changes by itself. The address is the
+ * full one without its fragment, which stays on the same document.
+ */
+export async function pageDigests(tab) {
+  const address = String(tab?.url || tab?.pendingUrl || '').replace(/#.*$/, '');
+  return Promise.all([digestText(address), digestText(normalizeCompleteTitle(tab?.title))]);
 }
 
 async function fingerprintTabs(tabs) {
@@ -415,35 +426,45 @@ export class LearningCache {
       if (!domainMap.has(host)) {
         domainMap.set(host, []);
       }
-      const prefix = foldRuleCase(pattern.replace(/\/\*$/, ''));
+      const page = pattern.replace(/\/\*$/, '');
+      const wildcardPage = page.includes('*');
       domainMap.get(host).push({
         ...rule,
-        prefix,
-        _regex: safeGlobToRegExp(pattern)
+        prefix: foldRuleCase(page),
+        // "path" and "path/*" mean the same, so both rank as "path/*".
+        _rank: wildcardPage ? pattern.length : page.length + 2,
+        _regex: safeGlobToRegExp(pattern),
+        // "a/*/b/*" covers the page "a/x/b" itself as well as the pages below it.
+        _pageRegex: wildcardPage && page !== pattern ? safeGlobToRegExp(page) : null
       });
     }
     return domainMap;
   }
 
   /**
-   * Find matching rule for a tab using domain-indexed matching
+   * Find matching rule for a tab using domain-indexed matching. A rule matches
+   * the address with its kept query values or without any query, so a rule for a
+   * site or path holds whatever the query. The longer pattern wins, then the
+   * rule saved last. A view-source: tab is matched by the page it shows.
    */
   static matchUrl(url, domainIndex) {
     if (!url || !domainIndex) return null;
-    const sanitized = foldRuleCase(sanitizeUrl(url));
+    const pageUrl = String(url).replace(/^view-source:/i, '');
+    const sanitized = foldRuleCase(sanitizeUrl(pageUrl, { maxPath: Infinity }));
+    const addresses = [sanitized, sanitized.split('?', 1)[0]];
 
     try {
-      const host = new URL(url).hostname.replace(/^www\./, '').toLowerCase();
+      const host = new URL(pageUrl).hostname.replace(/^www\./, '').toLowerCase();
       const candidates = domainIndex.get(host);
       if (!candidates || candidates.length === 0) return null;
 
-      // Check longest prefix match first (most specific rule wins)
-      candidates.sort((a, b) => b.prefix.length - a.prefix.length);
-      for (const rule of candidates) {
-        if (sanitized === rule.prefix || sanitized.startsWith(rule.prefix + '/')) {
-          return rule;
-        }
-        if (rule._regex && rule._regex.test(sanitized)) {
+      const savedAt = rule => Number(rule.updatedAt ?? rule.createdAt) || 0;
+      const ranked = candidates
+        .map((rule, position) => ({ rule, position }))
+        .sort((a, b) => b.rule._rank - a.rule._rank || savedAt(b.rule) - savedAt(a.rule) || b.position - a.position);
+      for (const { rule } of ranked) {
+        if (addresses.some(address => address === rule.prefix || address.startsWith(rule.prefix + '/')
+          || rule._regex?.test(address) || rule._pageRegex?.test(address))) {
           return rule;
         }
       }
@@ -539,7 +560,9 @@ export class LearningCache {
             if (existing.category.toLowerCase() === group.name.toLowerCase()) {
               existing.confidence = Math.min(1.0, (existing.confidence || 0.8) + 0.1);
               existing.matchCount = (existing.matchCount || 0) + count;
-              existing.updatedAt = Date.now();
+              // matchUrl breaks ties by the rule saved last; an observation is
+              // not a save, so it leaves the date of the user's own rule alone.
+              if (!existing.userOverride) existing.updatedAt = Date.now();
             }
           } else if (count >= 1) {
             // Learn new pattern
@@ -1274,9 +1297,22 @@ function copyWindowPlanGroups(groups) {
 function copyPlanBase(base) {
   if (!base || typeof base.scope !== 'string' || !Array.isArray(base.tabs) || !Array.isArray(base.groups)) return null;
   const tabs = base.tabs
-    .filter(pair => Array.isArray(pair) && Number.isInteger(pair[0]) && typeof pair[1] === 'string' && /^[0-9a-z-]{1,64}$/.test(pair[1]))
+    .filter(pair => Array.isArray(pair) && Number.isInteger(pair[0]) && isDigest(pair[1]))
     .map(([tabId, digest]) => [tabId, digest]);
   return { scope: base.scope, tabs, groups: copyWindowPlanGroups(base.groups) };
+}
+
+function isDigest(value) {
+  return typeof value === 'string' && /^[0-9a-z-]{1,64}$/.test(value);
+}
+
+/**
+ * The tabs Foldnex itself put in the tab group they are in, as [tabId,
+ * groupId, address digest, title digest] of the page each was placed for.
+ */
+function copyPlacements(placements) {
+  return toList(placements).filter(entry => Array.isArray(entry) && entry.length === 4
+    && Number.isInteger(entry[0]) && Number.isInteger(entry[1]) && isDigest(entry[2]) && isDigest(entry[3]));
 }
 
 /**
@@ -1314,7 +1350,9 @@ export class WindowPlanStore {
    * upkeep counts new tabs against, with its engine scope (copyPlanBase); it
    * is kept apart from `applied`, so a later local result does not end it.
    * null clears either; leaving one out (the Auto-group refresh) keeps the
-   * one already stored for this epoch.
+   * one already stored for this epoch. `plan.reviewGroupId` is the tab group
+   * that is Review Later on the strip and `plan.placements` the tabs Foldnex
+   * placed (copyPlacements); both describe the strip as this plan left it.
    */
   static async put(windowId, plan, options) {
     const area = sessionArea();
@@ -1337,6 +1375,9 @@ export class WindowPlanStore {
     }
     const base = copyPlanBase(plan.base);
     if (base) record.base = base;
+    if (Number.isInteger(plan.reviewGroupId)) record.reviewGroupId = plan.reviewGroupId;
+    const placements = copyPlacements(plan.placements);
+    if (placements.length > 0) record.placements = placements;
     const key = this.keyFor(id);
     await serializeWrite(async () => {
       if (await readResetEpoch() !== origin) return;
@@ -1367,14 +1408,15 @@ function pendingNavigation(tab) {
 
 /**
  * Identity of a window's tab set: each tab ID with a local digest of its full
- * URL (fragment included), a pending navigation to another URL and its
- * title. Tab order does not matter. Only the digest is ever stored; no URL or
- * title is kept in clear.
+ * URL (fragment included) and a pending navigation to another URL. A late plan
+ * is bound to this, so a title that changes by itself (an unread count) does
+ * not discard it. With `titles`, each tab's title counts too. Tab order does
+ * not matter. Only the digest is ever stored; no URL or title is kept in clear.
  */
-export async function tabSetSignature(tabs) {
+export async function tabSetSignature(tabs, { titles = false } = {}) {
   const list = tabs || [];
   const digests = await Promise.all(list.map(tab =>
-    digestText(`${normalizeCompleteTitle(tab?.title)}\n${String(tab?.url || tab?.pendingUrl || '')}${pendingNavigation(tab)}`)));
+    digestText(`${titles ? normalizeCompleteTitle(tab?.title) : ''}\n${String(tab?.url || tab?.pendingUrl || '')}${pendingNavigation(tab)}`)));
   return digestText(list.map((tab, index) => `${tab?.id}:${digests[index]}`).sort().join('|'));
 }
 

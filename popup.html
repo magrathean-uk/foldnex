@@ -44,7 +44,7 @@
         <kbd id="tabShortcut" class="shortcut hidden"></kbd>
         <svg class="ico btn-arrow" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       </button>
-      <p id="actionNote" class="action-note">Only exact page matches close; a plain #section link is the same page. Ungrouping does not reopen closed tabs.</p>
+      <p id="actionNote" class="action-note">Only tabs with the same address and title close. Foldnex cannot see what you typed into a page. Ungrouping does not reopen closed tabs.</p>
     </div>
 
     <!-- A model plan that arrived after its cleanup; applied only on Apply. -->
@@ -59,6 +59,7 @@
         <button id="btnRetryOffer" class="link-btn plan-offer-btn hidden" type="button">Check again</button>
       </span>
     </div>
+    <ul id="planOfferGroups" class="register-list hidden" aria-label="Groups in the late grouping"></ul>
 
     <section class="engine" aria-label="How tabs are sorted">
       <button id="btnEngineRow" class="row engine-row" type="button" aria-expanded="false" aria-controls="enginePanel">
@@ -108,7 +109,7 @@
     <div class="row toggle-row">
       <span class="row-k">
         <b id="oneClickTitle">Run from toolbar</b>
-        <span id="oneClickDesc">Skip this popup on click, once setup is answered</span>
+        <span id="oneClickDesc">One click on the icon cleans up this window at once: it closes duplicates and groups the rest.</span>
       </span>
       <label class="switch">
         <input type="checkbox" id="toggleOneClickMode" aria-labelledby="oneClickTitle" aria-describedby="oneClickDesc">
@@ -125,7 +126,7 @@
       <div class="sechead">
         <h2 id="setupTitle" class="setup-title">Optional: choose an engine</h2>
       </div>
-      <p class="setup-intro">Offline cleanup works now. Choose another engine now or later in Settings.</p>
+      <p class="setup-intro">Offline cleanup works now. Choose another engine now or later in Settings. Run from toolbar starts once you choose one here; until then the icon opens this popup.</p>
       <div class="setup-choices">
         <button type="button" class="setup-choice" data-choice="offline" aria-labelledby="setupOfflineName" aria-describedby="setupOfflineCopy">
           <span class="setup-choice-head">
@@ -154,7 +155,7 @@
       </div>
     </section>
 
-    <!-- The window's groups: a summary first, then the register on request. -->
+    <!-- The window's groups, from the moment the popup opens: a summary first, then the register on request. -->
     <section id="groupRegister" class="register hidden" aria-label="Groups in this window">
       <button id="btnGroupRegister" class="row register-toggle" type="button" aria-expanded="false" aria-controls="groupList">
         <span class="row-k">

@@ -38,12 +38,15 @@ class FakeElement {
       .map(([name, value]) => [name.slice(5), value]));
     this.children = [];
     this.listeners = {};
-    this.textContent = '';
+    this.text = '';
     this.value = attributes.value || '';
     this.checked = 'checked' in attributes;
     this.disabled = false;
     this.title = '';
   }
+  // The element's own text; setting it removes the children, as in a browser.
+  get textContent() { return this.text; }
+  set textContent(value) { this.text = String(value); this.children = []; }
   get className() { return [...this.classList.names].join(' '); }
   set className(value) { this.classList = new FakeClassList(String(value).split(/\s+/).filter(Boolean)); }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
@@ -76,7 +79,7 @@ function parsePopup(html) {
   for (const [, closing, tag, rawAttributes, text] of body.matchAll(/<(\/?)([a-zA-Z0-9]+)([^>]*)>|([^<]+)/g)) {
     const parent = stack[stack.length - 1];
     if (text !== undefined) {
-      if (text.trim()) parent.textContent += text.trim();
+      if (text.trim()) parent.text += text.trim();
       continue;
     }
     if (closing) {
@@ -116,7 +119,7 @@ function makeArea(store, areaName, listeners, reads = null, failRuns = false) {
 let popupInstance = 0;
 
 /** Load a fresh popup instance over the given storage; every touch of Chrome's Prompt API is counted. */
-async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null, failRuns = false, commands = [] } = {}) {
+async function openPopup({ sync = {}, local = {}, groupingResult = null, activeWindowId = 1, incognito = false, reply = null, permissions = undefined, windowTabs = null, groups = null, scan = null, failRuns = false, commands = [], session = null } = {}) {
   const root = parsePopup(POPUP_HTML);
   const documentListeners = {};
   globalThis.document = {
@@ -139,6 +142,7 @@ async function openPopup({ sync = {}, local = {}, groupingResult = null, activeW
     storage: {
       sync: makeArea(sync, 'sync', listeners),
       local: makeArea(local, 'local', listeners, reads, failRuns),
+      ...(session ? { session: makeArea(session, 'session', listeners, reads) } : {}),
       onChanged: { addListener: listener => listeners.push(listener) }
     },
     tabs: {
@@ -867,8 +871,8 @@ test('the facts line counts only duplicates a cleanup would close, and a private
   ];
   const popup = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' }, windowTabs, incognito: true });
   // As the cleanup decides: the pinned and the playing copies are kept, an active copy is never closed,
-  // and an ordinary anchor is the same page. Tabs 2 and 4 would close.
-  assert.equal(popup.byId('statDuplicates').textContent, '2 duplicates');
+  // and #section is another page. Only tab 4 would close.
+  assert.equal(popup.byId('statDuplicates').textContent, '1 duplicate');
   assert.equal(popup.byId('windowKicker').textContent, 'Private window');
   assert.equal(popup.byId('engineBadge').textContent, 'Local');
   assert.equal(popup.byId('engineNote').classList.contains('hidden'), false);
@@ -894,7 +898,7 @@ test('the big count is labelled as groupable tabs and leaves out pinned and brow
   assert.deepEqual(one.byId('tabCountLabel').children.map(child => child.textContent), ['1', ' groupable tab']);
 });
 
-test('a cleanup lists the window\'s groups in tab order with Chrome colours, and Ungroup clears the list', async () => {
+test('opening the popup and a cleanup list the window\'s groups in tab order with Chrome colours, and Ungroup clears the list', async () => {
   const windowTabs = [
     { id: 1, index: 0, windowId: 1, url: 'https://a.example/', groupId: 9 },
     { id: 2, index: 1, windowId: 1, url: 'https://b.example/', groupId: 4 },
@@ -912,7 +916,13 @@ test('a cleanup lists the window\'s groups in tab order with Chrome colours, and
     groupingResult: { source: 'offline', groupsCreated: 2, windowId: 1 },
     reply: message => (message.type === 'UNGROUP_ALL' ? { success: true, result: { ungroupedCount: 3 } } : undefined)
   });
-  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), true);
+  // Before anything is clicked: how many groups Ungroup would remove, and which.
+  assert.equal(popup.byId('groupRegister').classList.contains('hidden'), false);
+  assert.equal(popup.byId('groupSummary').textContent, '2 groups now · 3 tabs');
+  assert.equal(popup.byId('groupCreated').classList.contains('hidden'), true, 'nothing was just created');
+  assert.deepEqual(popup.byId('groupList').children.map(row => row.children[1].textContent), ['Docs and specs', 'Research']);
+  assert.ok(!popup.sent.some(message => message.type === 'TRIGGER_GROUPING' || message.type === 'UNGROUP_ALL'));
+
   await popup.byId('btnGroupTabs').click();
   await sleep(10);
   const rows = popup.byId('groupList').children;
@@ -924,6 +934,44 @@ test('a cleanup lists the window\'s groups in tab order with Chrome colours, and
 
   await popup.byId('btnUngroup').click();
   assert.equal(popup.byId('groupRegister').classList.contains('hidden'), true);
+});
+
+test('a window without groups shows no list, and the list survives a failed cleanup and an earlier ungroup', async () => {
+  const windowTabs = [
+    { id: 1, index: 0, windowId: 1, url: 'https://a.example/', groupId: 4 },
+    { id: 2, index: 1, windowId: 1, url: 'https://b.example/', groupId: 4 }
+  ];
+  const groups = [{ id: 4, windowId: 1, title: 'Research', color: 'blue' }];
+  const none = await openPopup({ windowTabs: windowTabs.map(tab => ({ ...tab, groupId: -1 })), groups: [] });
+  assert.equal(none.byId('groupRegister').classList.contains('hidden'), true);
+
+  const failed = await openPopup({
+    windowTabs,
+    groups,
+    reply: message => (message.type === 'TRIGGER_GROUPING' ? { success: false, error: 'Synthetic failure' } : undefined)
+  });
+  await failed.byId('btnGroupTabs').click();
+  await sleep(10);
+  assert.equal(failed.byId('statusMessage').textContent, 'Synthetic failure');
+  assert.equal(failed.byId('groupRegister').classList.contains('hidden'), false);
+
+  // Groups made after an ungroup are listed even while that ungroup is the recent outcome.
+  const regrouped = await openPopup({
+    windowTabs,
+    groups,
+    reply: withState({ recent: { operationId: 'op-ungroup', kind: 'ungroup', incognito: false, outcome: 'complete', startedAt: 1, finishedAt: 2, dispatched: false, summary: { ungroupedCount: 5 } } })
+  });
+  assert.equal(regrouped.byId('groupRegister').classList.contains('hidden'), false);
+  assert.equal(regrouped.byId('groupSummary').textContent, '1 group now · 2 tabs');
+});
+
+test('Run from toolbar says one click closes duplicates and groups at once, and the setup card names what it waits for', async () => {
+  const popup = await openPopup();
+  assert.equal(popup.byId('toggleOneClickMode').getAttribute('aria-describedby'), 'oneClickDesc');
+  assert.equal(popup.byId('oneClickDesc').textContent,
+    'One click on the icon cleans up this window at once: it closes duplicates and groups the rest.');
+  const intro = popup.byId('setupCard').querySelector('.setup-intro').textContent;
+  assert.match(intro, /Run from toolbar starts once you choose one here; until then the icon opens this popup/);
 });
 
 test('an engine problem shows as one washed note with its fix; a ready engine shows none until the row opens', async () => {
@@ -1016,9 +1064,9 @@ test('a delayed scan waits, then offers Retry; a failed scan says so and Retry r
   }
 });
 
-test('estimates cover protected copies, duplicate-only cleanup, too few tabs and ordinary anchors', async () => {
+test('estimates cover protected copies, duplicate-only cleanup, too few tabs and anchors', async () => {
   const line = async windowTabs => (await openPopup({ windowTabs })).byId('decisionWindow').textContent;
-  // Protected copies stay; an ordinary anchor is the same page; a route-like fragment is not.
+  // Protected copies stay; an address with another fragment is another page.
   const protectedWindow = [
     syntheticTab(1, 'https://example.test/a', { active: true }),
     syntheticTab(2, 'https://example.test/a#section'),
@@ -1030,20 +1078,45 @@ test('estimates cover protected copies, duplicate-only cleanup, too few tabs and
     syntheticTab(8, 'https://example.test/c')
   ];
   const text = await line(protectedWindow);
-  assert.match(text, /will close 2 duplicate tabs, then group 5\./);
+  assert.match(text, /will close 1 duplicate tab, then group 6\./);
   assert.match(text, /1 extra protected copy stays open \(pinned, playing or active\)/);
   // Duplicate-only: closing leaves one groupable tab.
   assert.match(await line([syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a')]),
     /will close 1 duplicate tab, leaving 1 groupable tab, so nothing is grouped/);
   // Duplicates that leave none (pinned original), and zero or one tab.
-  assert.match(await line([syntheticTab(1, 'https://example.test/a', { pinned: true }), syntheticTab(2, 'https://example.test/a#top')]),
+  assert.match(await line([syntheticTab(1, 'https://example.test/a', { pinned: true }), syntheticTab(2, 'https://example.test/a')]),
     /will close 1 duplicate tab, leaving no groupable tab/);
   assert.match(await line([]), /nothing to close or group/);
   assert.match(await line([syntheticTab(1, 'https://example.test/a')]), /1 groupable tab is too few to group/);
   assert.match(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b')]), /no duplicates to close; will group 2 tabs/);
   assert.match(await line([syntheticTab(1, 'chrome://settings/'), syntheticTab(2, 'chrome://settings/')]), /nothing to close or group/);
   const popup = await openPopup({ windowTabs: protectedWindow });
-  assert.match(popup.byId('actionNote').textContent, /exact page matches.*#section link is the same page/);
+  assert.match(popup.byId('actionNote').textContent, /same address and title close/);
+});
+
+test('the decision line says how many existing groups a cleanup would replace', async () => {
+  const line = async (windowTabs, options = {}) => (await openPopup({ windowTabs, ...options })).byId('decisionWindow').textContent;
+  const cloud = { sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } };
+  const windowTabs = [
+    syntheticTab(1, 'https://example.test/a', { active: true, groupId: 7 }),
+    syntheticTab(2, 'https://example.test/b', { groupId: 7 }),
+    syntheticTab(3, 'https://example.test/c', { groupId: 8 }),
+    syntheticTab(4, 'https://example.test/d', { groupId: -1 }),
+    // Left where they are: a browser page's group, and a group holding only a copy that closes.
+    syntheticTab(5, 'chrome://settings/', { groupId: 9 }),
+    syntheticTab(6, 'https://example.test/a', { groupId: 10 })
+  ];
+  assert.match(await line(windowTabs), /then sort the other 4 tabs again \(1 not in a group\) and replace 2 groups, including any you made\./);
+  assert.match(await line(windowTabs.slice(0, 2)), /already grouped, 2 tabs in 1 group\. A cleanup sorts them again and replaces 1 group, even if you made it\./);
+
+  // A plan engine may keep the groups instead; By site category and a private window never do.
+  assert.match(await line(windowTabs, cloud), /then may sort the other 4 tabs again.* and replace 2 groups/);
+  assert.match(await line(windowTabs, { ...cloud, sync: { ...cloud.sync, groupingStrategy: 'site' } }), /then sort the other 4 tabs again.* and replace 2 groups/);
+  assert.match(await line(windowTabs, { ...cloud, incognito: true }), /^Private window.*then sort the other 4 tabs again.* and replace 2 groups/);
+
+  // Nothing is said when no group exists or nothing would be grouped.
+  assert.doesNotMatch(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b', { groupId: -1 })]), /replace/);
+  assert.doesNotMatch(await line([syntheticTab(1, 'https://example.test/a', { groupId: 7 })]), /replace/);
 });
 
 test('confirmed closures are reported apart from the estimate', async () => {
@@ -1293,6 +1366,11 @@ test('a result finished while the popup was closed is restored briefly, with acc
   assert.match(allText(reused.root), /Synthetic group/);
   assert.equal(sentTypes(reused).includes('TRIGGER_GROUPING'), false, 'restoring a result runs nothing');
 
+  const refused = await open({ recent: recent('complete', { groupsCreated: 2, source: 'local', duplicateTabsClosed: 1, duplicateTabsRefused: 1 }) });
+  assert.match(refused.byId('statusMessage').textContent, /Removed 1 duplicate tab \(1 tab did not close when asked and stays open\)\./);
+  const onlyRefused = await open({ recent: recent('unchanged', { groupsCreated: 0, duplicateTabsClosed: 0, duplicateTabsRefused: 2 }) });
+  assert.match(onlyRefused.byId('statusMessage').textContent, /^Removed no duplicate tabs \(2 tabs did not close when asked and stay open\)\.$/);
+
   const cloud = await open({ recent: recent('complete', { groupsCreated: 3, source: 'cloud-plan' }, { dispatched: true, provider: 'openai' }) });
   assert.match(cloud.byId('statusMessage').textContent, /Created 3 groups from OpenAI's plan/);
 
@@ -1338,7 +1416,8 @@ test('the late grouping strip states the proposed count and age with the singula
   });
   assert.equal(popup.byId('planOffer').classList.contains('hidden'), false, 'a reopened popup finds the waiting offer');
   assert.equal(popup.byId('planOfferDetail').textContent,
-    '1 group is proposed, found 2 minutes ago. Your current grouping stays in place until you apply it.');
+    '1 group is proposed, found 2 minutes ago. Your current grouping stays in place until you apply it. Keep current drops the late one.');
+  assert.equal(popup.byId('planOfferGroups').classList.contains('hidden'), true, 'no stored groups could be read');
   assert.ok(!popup.sent.some(message => message.type === 'TRIGGER_GROUPING'), 'finding the offer starts no cleanup');
   assert.equal(popup.byId('btnKeepPlan').classList.contains('hidden'), false);
 
@@ -1346,6 +1425,49 @@ test('the late grouping strip states the proposed count and age with the singula
   popup.deliver({ type: 'PLAN_OFFER_READY', windowId: 61 });
   await sleep(10);
   assert.match(popup.byId('planOfferDetail').textContent, /^3 groups are proposed, found just now\./);
+});
+
+test('the late grouping lists its groups with colours and tab counts, only for the offer that was verified', async () => {
+  const createdAt = Date.now();
+  const key = 'foldnex_plan_offer_v1:64';
+  const record = {
+    v: 1, g: 0, windowId: 64, createdAt, signature: 'synthetic', scope: '', locked: '', membership: [],
+    groups: [
+      { name: 'Trip planning', color: 'green', tabIds: [1, 2, 3] },
+      { name: 'Review Later', color: 'grey', tabIds: [4] }
+    ]
+  };
+  const open = (session, options = {}) => openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 64,
+    session,
+    reply: message => {
+      if (message.type === 'GET_PLAN_OFFER') return { ok: true, offer: { windowId: 64, groups: 2, createdAt } };
+      if (message.type === 'DISMISS_PLAN_OFFER') return { success: true };
+      return undefined;
+    },
+    ...options
+  });
+
+  const popup = await open({ [key]: record });
+  const list = popup.byId('planOfferGroups');
+  assert.equal(list.classList.contains('hidden'), false);
+  assert.deepEqual(list.children.map(row => [
+    row.children[0].className, row.children[1].textContent, `${row.children[2].textContent} ${row.children[2].children[0].textContent}`
+  ]), [['gmark g-green', 'Trip planning', '3 tabs'], ['gmark g-grey', 'Review Later', '1 tab']]);
+  await popup.byId('btnKeepPlan').click();
+  assert.equal(list.classList.contains('hidden'), true, 'the list goes with the offer');
+  assert.equal(list.children.length, 0);
+
+  // A record that is not the verified offer is not shown as if it were.
+  const replaced = await open({ [key]: { ...record, createdAt: createdAt + 1 } });
+  assert.equal(replaced.byId('planOffer').classList.contains('hidden'), false);
+  assert.equal(replaced.byId('planOfferGroups').classList.contains('hidden'), true);
+
+  // A private window's popup reads no stored offer at all.
+  const hidden = await open({ [key]: record }, { incognito: true });
+  assert.equal(hidden.byId('planOfferGroups').classList.contains('hidden'), true);
+  assert.equal(hidden.reads.some(read => read.areaName === 'session'), false);
 });
 
 test('Keep current grouping drops the offer without applying it, and a refused drop leaves it waiting', async () => {
@@ -1466,7 +1588,8 @@ test('core actions come before setup, the group register and engine explanations
 test('popup CSS keeps the first view compact, wraps long text and scrolls long registers in their own box', () => {
   assert.match(POPUP_CSS, /\.tab-count \{[^}]*line-height: 40px/);
   assert.match(POPUP_CSS, /\.tab-count-number \{[^}]*font-size: 34px/);
-  assert.match(POPUP_CSS, /body \{[^}]*width: min\(var\(--popup-width\), 100vw\)/);
+  assert.match(POPUP_CSS, /body \{ width: var\(--popup-width\);/, 'Chrome sizes the popup from this width');
+  assert.doesNotMatch(POPUP_CSS, /body \{[^}]*\dvw/, 'a viewport unit follows the popup and collapses it');
   assert.match(POPUP_CSS, /\.register-list \{[^}]*max-height: 176px[^}]*overflow-y: auto/);
   assert.match(POPUP_CSS, /\.register-name \{[^}]*overflow-wrap: anywhere/);
   assert.match(POPUP_CSS, /\.register-count \{[^}]*tabular-nums[^}]*nowrap/);
@@ -1501,13 +1624,13 @@ test('a duplicate-heavy window keeps exact counts and protected survivors withou
   const started = performance.now();
   const popup = await openPopup({ windowTabs: copies });
   const text = popup.byId('decisionWindow').textContent;
-  // 1002 same-page tabs: one pinned survivor, the active and audible copies stay (2 kept), 999 close; 'other' closes 1.
-  assert.match(text, /will close 1000 duplicate tabs/);
+  // 1002 same-page tabs: one pinned survivor, the active and audible copies stay (2 kept), 999 close; other#section is another page.
+  assert.match(text, /will close 999 duplicate tabs/);
   assert.match(text, /2 extra protected copies stay open/);
   assert.ok(performance.now() - started < 5000);
   // Source check: buckets are appended to, never rebuilt with spread.
-  const source = await readFile(new URL('../popup.js', import.meta.url), 'utf8');
-  const bucketCode = source.slice(source.indexOf('function closableDuplicates'), source.indexOf('const tabsPhrase'));
+  const source = await readFile(new URL('../src/grouper.js', import.meta.url), 'utf8');
+  const bucketCode = source.slice(source.indexOf('export function findDuplicateTabs'), source.indexOf('function modelForSettings'));
   assert.match(bucketCode, /copies\.push\(tab\)/);
   assert.doesNotMatch(bucketCode, /\[\.\.\.copies,/);
 });

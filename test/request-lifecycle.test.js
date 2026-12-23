@@ -164,3 +164,31 @@ test('a successful plan response arriving after the click cutoff still reaches t
     assert.equal(ledger.byProvider.openai.calls, 1);
   } finally { held.resolve(); globalThis.fetch = original; }
 });
+
+test('a cut-off or declined answer of Gemini and of a compatible engine fails with its own code', async () => {
+  installStorage();
+  const original = globalThis.fetch;
+  const cut = '{"folders":[{"name":"Mixed","ids":[0';
+  const gemini = { provider: 'gemini_api', geminiApiKey: 'synthetic-test-key' };
+  const ollama = { provider: 'ollama' };
+  const cases = [
+    [gemini, { candidates: [{ content: { parts: [{ text: cut }] }, finishReason: 'MAX_TOKENS' }] }, 'max_tokens'],
+    [gemini, { candidates: [{ finishReason: 'SAFETY' }] }, 'refusal'],
+    [gemini, { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } }, 'refusal'],
+    [settings, { choices: [{ message: { content: cut }, finish_reason: 'length' }] }, 'max_tokens'],
+    [settings, { choices: [{ message: { content: null, refusal: 'Synthetic refusal text' }, finish_reason: 'stop' }] }, 'refusal'],
+    [settings, { choices: [{ message: { content: '' }, finish_reason: 'content_filter' }] }, 'refusal'],
+    [ollama, { choices: [{ message: { content: cut }, finish_reason: 'length' }] }, 'max_tokens']
+  ];
+  try {
+    for (const [engine, body, code] of cases) {
+      globalThis.fetch = async () => ({ ok: true, async json() { return structuredClone(body); } });
+      await assert.rejects(planWindowWithCloud(tabs(), 2, engine), error => {
+        assert.equal(error.code, code, `${engine.provider}: ${JSON.stringify(body)}`);
+        assert.doesNotMatch(error.message, /Synthetic refusal text/, 'no provider wording');
+        return true;
+      });
+    }
+    assert.equal((await readProviderUsageSummary()).calls, cases.length, 'each answered request is still counted');
+  } finally { globalThis.fetch = original; }
+});

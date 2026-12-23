@@ -19,8 +19,7 @@ Use [DESIGN.md](../../docs/architecture/design.md), `tokens.css` and the current
 
 - Preserve current controls and provider behaviour.
 - Keep the popup compact and make duplicate removal visible in result copy.
-- Use the current design in light and dark: graphite page, titled groups on plain surfaces, one blue for the primary action, focus and selection, Chrome tab-group colours only for rule badges, and system typography.
-- Radii come from the 10px family: 10px controls, 14px outer groups, 6px chips. Do not use full-pill controls.
+- Take colours, corners, spacing and type from the design document and `tokens.css`, in light and dark. Chrome tab-group colours appear only on rule badges.
 - Avoid generic AI gradients, glow, emoji decoration, promotional provider cards, and stacked dashboard cards.
 - Keep keyboard focus visible, respect reduced motion, and keep local-versus-cloud status understandable.
 
