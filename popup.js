@@ -22,7 +22,7 @@ import {
   resolveProviderEndpoint
 } from './src/ai-engine.js';
 import { isLocalOllama } from './src/background-classifier.js';
-import { getDuplicateTabKey, getGroupableTabs } from './src/grouper.js';
+import { getDuplicateTabKey, getGroupableTabs, usesPlanRequest } from './src/grouper.js';
 import { hasOpenaiProfile, loadSettings, saveEngineChoice } from './src/settings.js';
 
 // DOM elements
@@ -372,19 +372,22 @@ async function refreshTabCount() {
 
 /**
  * What a cleanup would do to these tabs: groupable tabs, the duplicates it
- * would close, the matching copies it keeps for protection, and the tabs
- * left to group once the closable copies are gone. An estimate only: the
- * cleanup checks every copy again immediately before closing it.
+ * would close, the matching copies it keeps for protection, the tabs left to
+ * group once the closable copies are gone, and the groups those tabs are in
+ * now. An estimate only: the cleanup checks every copy again immediately
+ * before closing it.
  */
 function summariseWindow(tabs) {
   const groupable = getGroupableTabs(tabs);
   const { closing, kept } = closableDuplicates(tabs);
   const closingIds = new Set(closing.map(tab => tab.id));
+  const remaining = groupable.filter(tab => !closingIds.has(tab.id));
   return {
     groupable: groupable.length,
     closing: closing.length,
     kept,
-    groupableAfter: groupable.filter(tab => !closingIds.has(tab.id)).length
+    groupableAfter: remaining.length,
+    existingGroups: new Set(remaining.map(tab => tab.groupId).filter(id => Number.isInteger(id) && id >= 0)).size
   };
 }
 
@@ -425,7 +428,18 @@ function closableDuplicates(tabs) {
 
 const tabsPhrase = n => plural(n, 'tab', 'tabs');
 
-/** The window line: what a click would close and group. */
+/**
+ * The groups a cleanup would take apart. Foldnex cannot tell its own groups
+ * from ones made by hand, so it says so. An engine that asks for a plan may
+ * instead keep the groups (upkeep, or a late grouping still waiting).
+ */
+function replacedGroupsNote({ existingGroups, groupableAfter }) {
+  if (existingGroups === 0 || groupableAfter < 2) return '';
+  const verb = !popupIncognito && usesPlanRequest(loadedSettings || {}) ? 'May replace' : 'Replaces';
+  return ` ${verb} ${plural(existingGroups, 'existing group', 'existing groups')}, ${existingGroups === 1 ? 'even if you made it' : 'including any you made'}.`;
+}
+
+/** The window line: what a click would close and group, and the groups it would replace. */
 function windowLine(facts) {
   const scope = popupIncognito ? 'Private window' : 'This window';
   const { closing, kept, groupableAfter } = facts;
@@ -445,7 +459,7 @@ function windowLine(facts) {
   const protectedNote = kept > 0
     ? ` ${kept} extra protected ${kept === 1 ? 'copy stays' : 'copies stay'} open (pinned, playing or active).`
     : '';
-  return `${scope}: ${doing}${protectedNote}`;
+  return `${scope}: ${doing}${replacedGroupsNote(facts)}${protectedNote}`;
 }
 
 /**

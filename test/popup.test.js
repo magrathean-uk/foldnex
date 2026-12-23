@@ -1046,6 +1046,31 @@ test('estimates cover protected copies, duplicate-only cleanup, too few tabs and
   assert.match(popup.byId('actionNote').textContent, /exact page matches.*#section link is the same page/);
 });
 
+test('the decision line says how many existing groups a cleanup would replace', async () => {
+  const line = async (windowTabs, options = {}) => (await openPopup({ windowTabs, ...options })).byId('decisionWindow').textContent;
+  const cloud = { sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } };
+  const windowTabs = [
+    syntheticTab(1, 'https://example.test/a', { active: true, groupId: 7 }),
+    syntheticTab(2, 'https://example.test/b', { groupId: 7 }),
+    syntheticTab(3, 'https://example.test/c', { groupId: 8 }),
+    syntheticTab(4, 'https://example.test/d', { groupId: -1 }),
+    // Left where they are: a browser page's group, and a group holding only a copy that closes.
+    syntheticTab(5, 'chrome://settings/', { groupId: 9 }),
+    syntheticTab(6, 'https://example.test/a', { groupId: 10 })
+  ];
+  assert.match(await line(windowTabs), /then group 4\. Replaces 2 existing groups, including any you made\./);
+  assert.match(await line(windowTabs.slice(0, 2)), /will group 2 tabs\. Replaces 1 existing group, even if you made it\./);
+
+  // A plan engine may keep the groups instead; By site category and a private window never do.
+  assert.match(await line(windowTabs, cloud), /May replace 2 existing groups/);
+  assert.match(await line(windowTabs, { ...cloud, sync: { ...cloud.sync, groupingStrategy: 'site' } }), /Replaces 2 existing groups/);
+  assert.match(await line(windowTabs, { ...cloud, incognito: true }), /^Private window.*Replaces 2 existing groups/);
+
+  // Nothing is said when no group exists or nothing would be grouped.
+  assert.doesNotMatch(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b', { groupId: -1 })]), /existing group/);
+  assert.doesNotMatch(await line([syntheticTab(1, 'https://example.test/a', { groupId: 7 })]), /existing group/);
+});
+
 test('confirmed closures are reported apart from the estimate', async () => {
   const windowTabs = [
     syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a'),
