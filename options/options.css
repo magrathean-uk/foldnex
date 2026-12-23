@@ -128,8 +128,6 @@ h1, h2, h3, p { margin: 0; }
   display: flex;
   min-width: 0;
   align-items: baseline;
-  flex-direction: row-reverse;
-  justify-content: flex-end;
   gap: var(--space-2);
 }
 .fig dt { color: var(--text-2); font-size: var(--fs-caption); line-height: var(--lh-caption); }
@@ -188,13 +186,20 @@ h1, h2, h3, p { margin: 0; }
 }
 .note b { color: var(--text); font-weight: var(--weight-semibold); }
 .note.wash-warn { background: var(--tint-warning); color: var(--text); }
+.note[data-type="warning"] { background: var(--tint-warning); color: var(--text); }
+.note[data-type="error"] { background: var(--tint-danger); color: var(--text); }
 .pending-engine-note { border-top: 0; border-bottom: 1px solid var(--rule); }
+
+/* A chosen engine scrolls to its settings; its name, and the draft note when shown, stay in view above them. */
+.engine-detail > .provider-settings-box { scroll-margin-top: calc(2 * var(--lh-body) + 2 * var(--space-3)); }
+.pending-engine-note:not(.hidden) + .engine-detail > .provider-settings-box { scroll-margin-top: calc(4 * var(--lh-body) + 4 * var(--space-3)); }
 
 /* ---------- Change engine disclosure ---------- */
 details.engine-change > summary {
   display: flex;
   min-height: var(--target);
   align-items: center;
+  gap: var(--space-3);
   padding: var(--space-2) var(--opt-pad);
   color: var(--accent);
   cursor: pointer;
@@ -237,6 +242,10 @@ details.engine-change > summary:focus-visible { outline: var(--focus-width) soli
   cursor: pointer;
 }
 .provider-radio:checked { box-shadow: inset 0 0 0 5px var(--accent); }
+/* The confirm bar stays in view while the arrow keys move through the list, clear of the marked row. */
+.engine-confirm { position: sticky; bottom: 0; background: var(--worksheet); }
+.engine-confirm > .form-help { min-width: 0; flex: 1 1 14rem; }
+.provider-radio { scroll-margin-bottom: calc(2 * var(--target) + var(--space-4)); }
 .provider-radio:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
 .provider-row-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; }
 .provider-row-copy strong { font-weight: var(--weight-semibold); }
@@ -257,6 +266,7 @@ details.provider-group > summary {
   text-transform: uppercase;
 }
 details.provider-group > summary::-webkit-details-marker { display: none; }
+details.engine-change > summary::before,
 details.provider-group > summary::before {
   content: "";
   width: 6px;
@@ -268,6 +278,7 @@ details.provider-group > summary::before {
   transform: rotate(-45deg);
   transition: transform var(--duration-ack) var(--ease-out);
 }
+details.engine-change[open] > summary::before,
 details.provider-group[open] > summary::before { transform: rotate(45deg); }
 details.provider-group > summary:hover { background: var(--tint-hover); color: var(--text); }
 details.provider-group > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
@@ -560,10 +571,6 @@ kbd {
   }
   .rail-foot a, .version-label { min-height: var(--target); }
 
-  .figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .fig:nth-child(3) { border-left: 0; }
-  .fig:nth-child(n + 3) { border-top: 1px solid var(--edge); }
-
   .color-field { flex: 1 1 100%; }
   .toolbar-actions { width: 100%; justify-content: flex-start; }
   .search-input { width: 100%; flex: 1 1 100%; }
@@ -601,7 +608,7 @@ kbd {
   .band-title { overflow-wrap: anywhere; }
   .provider-row, .row-l { min-width: 0; }
   .provider-row-copy, .row-l .k, .setting-name, .setting-description { overflow-wrap: anywhere; }
-  .strategy-choice { flex-direction: column; }
+  .strategy-choice { grid-template-columns: 1fr; }
   .strategy-choice label + label span { border-top: 1px solid var(--control-border); border-left: 0; }
   .facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .facts dd { text-align: left; }
@@ -610,7 +617,7 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  details.provider-group > summary::before { transition: none; }
+  details.engine-change > summary::before, details.provider-group > summary::before { transition: none; }
 }
 
 @media (forced-colors: active) {

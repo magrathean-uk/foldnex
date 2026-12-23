@@ -236,13 +236,14 @@
             </section>
             <details id="engineChange" class="ssec engine-change">
               <summary class="change-summary">Change engine</summary>
-            <section class="engine-group" aria-labelledby="engineGroupTitle">
-              <div class="sechead">
-                <h2 id="engineGroupTitle" class="sectitle">Engine</h2>
-                <span id="engineCount" class="sechead-aside"></span>
-              </div>
+            <section class="engine-group">
               <div id="providerPicker" class="provider-picker">
-                <div id="providerList" class="provider-list" role="group" aria-labelledby="engineGroupTitle"></div>
+                <div id="providerList" class="provider-list" role="group" aria-label="Engine"></div>
+                <!-- Shown while the arrow keys have marked a row that is not in use. -->
+                <div id="engineConfirm" class="act engine-confirm hidden">
+                  <button id="btnUseEngine" class="btn line" type="button">Use this engine</button>
+                  <span id="engineConfirmText" class="form-help" role="status" aria-live="polite"></span>
+                </div>
               </div>
             </section>
 
