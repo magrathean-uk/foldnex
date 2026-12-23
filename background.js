@@ -4,7 +4,9 @@
  */
 
 import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer, scrubRunRecordNames, ungroupAllTabs } from './src/grouper.js';
-import { LearningCache, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore } from './src/cache-engine.js';
+import {
+  fingerprintTab, LearningCache, normalizeUserGroupName, PlanMemory, PlanOfferStore, readResetEpoch, WindowPlanStore
+} from './src/cache-engine.js';
 import { PROVIDER_CATALOG, providerSettingKey } from './src/ai-engine.js';
 import { createOperationTracker } from './src/operation-state.js';
 import { createToolbar, DEFAULT_IDLE_TITLE } from './src/toolbar.js';
@@ -283,8 +285,35 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
   }
 });
 
+// The last colour seen on each group, beside its title baseline. Regular
+// windows only: the listener below returns before this for a private group.
+const groupColorKey = groupId => `foldnex_group_color_baseline_${groupId}`;
+
+/** Record a group's colour; returns whether it differs from the last one known (true when none is). */
+async function noteGroupColor(group) {
+  const key = groupColorKey(group.id);
+  const known = (await chrome.storage.session.get(key))[key];
+  if (known === group.color) return false;
+  await chrome.storage.session.set({ [key]: group.color });
+  return true;
+}
+
+/** The remembered rename that gave these tabs this name (at least half of the smaller side shared), or null. */
+async function rememberedRename(tabs, title) {
+  const name = normalizeUserGroupName(title);
+  const records = (await PlanMemory.read()).names.filter(record => record.s === 'user' && record.n === name);
+  if (records.length === 0) return null;
+  const fingerprints = new Set(await Promise.all(tabs.map(fingerprintTab)));
+  return records.find(record => {
+    const shared = record.f.filter(fingerprint => fingerprints.has(fingerprint)).length;
+    return shared > 0 && shared * 2 >= Math.min(record.f.length, fingerprints.size);
+  }) || null;
+}
+
 /**
- * Adaptive Learning: Detect User Renaming Tab Groups
+ * Adaptive Learning: Detect User Renaming Tab Groups, or recolouring a group
+ * they named. A new colour on a name Foldnex chose teaches nothing: learning
+ * it would turn that name into the user's.
  * Differentiates Foldnex programmatic updates from human user corrections,
  * batches storage writes, and strictly respects Incognito privacy.
  */
@@ -301,9 +330,9 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
   }
   if (group.incognito || tabsInGroup.length === 0 || tabsInGroup.some(tab => tab.incognito)) return;
 
-  if (await consumeProgrammaticGroupUpdate(group)) {
-    return;
-  }
+  const programmatic = await consumeProgrammaticGroupUpdate(group);
+  const recolored = await noteGroupColor(group);
+  if (programmatic) return;
 
   const previousTitle = await getGroupTitleBaseline(group.id);
   if (previousTitle === undefined) {
@@ -312,11 +341,16 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
     await setGroupTitleBaseline(group.id, group.title);
     return;
   }
-  if (previousTitle === group.title) return;
-  await setGroupTitleBaseline(group.id, group.title);
+  const renamed = previousTitle !== group.title;
+  if (!renamed && !recolored) return;
+  if (renamed) await setGroupTitleBaseline(group.id, group.title);
 
   try {
     const validTabs = tabsInGroup.filter(tab => tab.url && !tab.incognito);
+    if (!renamed) {
+      const known = await rememberedRename(validTabs, group.title);
+      if (!known || known.c === group.color) return;
+    }
     if (validTabs.length > 0) {
       await LearningCache.learnGroupRename(validTabs, group.title, group.color, { epoch });
       // Also remember it by tab fingerprints, so the name follows the group
@@ -334,6 +368,9 @@ chrome.tabGroups.onUpdated.addListener(async (group) => {
 chrome.tabGroups.onRemoved.addListener((group) => {
   removeGroupState(group.id).catch(err => {
     console.warn('[Foldnex] Failed to clear removed group state:', err);
+  });
+  chrome.storage.session.remove(groupColorKey(group.id)).catch(err => {
+    console.warn('[Foldnex] Failed to clear a removed group colour:', err);
   });
 });
 

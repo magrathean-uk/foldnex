@@ -894,7 +894,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
       const color = from[1] !== to[1] && shown.color === from[1] ? to[1] : shown.color;
       if (title !== shown.title || color !== shown.color) {
         try {
-          await markProgrammaticGroupUpdate(liveId, title, { incognito });
+          await markProgrammaticGroupUpdate(liveId, title, { incognito, color });
           await edit(() => chrome.tabGroups.update(liveId, { title, color }));
         } catch (error) {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);
@@ -928,7 +928,8 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, {
         unplaced.push(...joining);
       }
     } else if ((index === reviewIndex || isLockedPlanGroup(group) || released(ids)) && occupied(ids) + created < MAX_GROUPS) {
-      const result = await placeGroups([{ ...group, tabIds: ids }], windowId, { incognito, collapse, edit, keep: inPlace });
+      // Always a new group: the live one these tabs are in belongs to another plan group.
+      const result = await placeGroups([{ ...group, tabIds: ids }], windowId, { incognito, collapse, liveGroups: [], edit, keep: inPlace });
       created += result.created;
       if (result.created > 0) {
         // A tab that left while Chrome refused the change is not in the new group.
@@ -1400,6 +1401,7 @@ export async function applyPlanOffer(windowId, settings = null) {
 
   // Immediately before the strip changes: the same window, then the same
   // epoch, read after the last policy read.
+  const liveGroups = await readLiveGroups(offer.windowId);
   const liveTabs = await readWindowTabs(offer.windowId);
   const live = liveTabs ? getGroupableTabs(liveTabs) : null;
   if (!await offerStillValid(offer, live, effectiveSettings) || await readResetEpoch() !== epoch) return changed();
@@ -1407,7 +1409,8 @@ export async function applyPlanOffer(windowId, settings = null) {
   const { created, failed, attempted, skipped, titleFailed, outcome, placedGroups, tabGroups, reviewGroupId } = await placeGroups(groups, offer.windowId, {
     incognito: false,
     collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
-    liveTabs
+    liveTabs,
+    liveGroups
   });
   if (failed > 0 || titleFailed > 0) {
     // The strip is unchanged only if nothing was created; then the offer stays.
@@ -2116,19 +2119,72 @@ export function changeOutcome({ attempted = 0, confirmed = 0, failed = 0, issues
   return confirmed > 0 ? 'partial' : 'failed';
 }
 
+/** The window's tab groups as Chrome lists them, or none when they cannot be read. */
+async function readLiveGroups(windowId) {
+  try {
+    return await chrome.tabGroups.query({ windowId }) || [];
+  } catch {
+    return [];
+  }
+}
+
 /**
- * applyGroupsToWindow's work. A group is attempted when it still has a live,
- * unpinned tab. It is failed when Chrome refused it and its retry, or when its
- * title and colour were refused (it exists, untitled: `titleFailed`). Groups
- * whose tabs all vanished or were pinned meanwhile are skipped. After any
- * trouble the window is read again, so `created`, `confirmedTabs` and `placed`
- * describe the strip as Chrome holds it, not what was requested.
- * `liveTabs` is a snapshot the caller has just verified; otherwise the window is read here.
+ * The live group each planned group keeps: the one that already holds more
+ * than half of its live tabs, and not more tabs that no planned group takes:
+ * those would go under the new name. The largest overlap chooses first and a
+ * live group serves one planned group. Returns Map<planned group, live group>.
+ */
+function matchLiveGroups(groups, liveTabMap, liveGroups) {
+  const liveById = new Map(liveGroups.map(group => [group.id, group]));
+  const planned = new Set(groups.flatMap(group => group.tabIds || []));
+  const strays = new Map();
+  for (const tab of liveTabMap.values()) {
+    if (!planned.has(tab.id)) strays.set(tab.groupId, (strays.get(tab.groupId) || 0) + 1);
+  }
+  const pairs = [];
+  groups.forEach((group, index) => {
+    const ids = (group.tabIds || []).filter(id => liveTabMap.has(id));
+    const held = new Map();
+    for (const id of ids) {
+      const { groupId } = liveTabMap.get(id);
+      if (liveById.has(groupId)) held.set(groupId, (held.get(groupId) || 0) + 1);
+    }
+    for (const [liveId, overlap] of held) {
+      if (overlap * 2 > ids.length && overlap > (strays.get(liveId) || 0)) pairs.push({ group, index, liveId, overlap });
+    }
+  });
+  pairs.sort((a, b) => b.overlap - a.overlap || a.index - b.index);
+  const kept = new Map();
+  const used = new Set();
+  for (const { group, liveId } of pairs) {
+    if (used.has(liveId)) continue;
+    kept.set(group, liveById.get(liveId));
+    used.add(liveId);
+  }
+  return kept;
+}
+
+/**
+ * applyGroupsToWindow's work. A planned group whose tabs are mostly in one
+ * live group keeps that group, and its collapsed state, and only the missing
+ * tabs join it; any other is created. `created` counts both.
+ * A group is attempted when it still has a live, unpinned tab. It is failed
+ * when Chrome refused it and its retry, or when its title and colour were
+ * refused (it exists, untitled: `titleFailed`). Groups whose tabs all vanished
+ * or were pinned meanwhile are skipped. After any trouble the window is read
+ * again, so `created`, `confirmedTabs` and `placed` describe the strip as
+ * Chrome holds it, not what was requested.
+ * `liveTabs` is a snapshot the caller has just verified, with the `liveGroups`
+ * it read before it; otherwise the window is read here. No `liveGroups` at all
+ * ([]) makes every group a new one.
  * `edit` is the operation's createStripEditor(); `keep` is a further check a
  * tab must pass whenever it is read again before a retry.
  */
-async function placeGroups(finalGroups, windowId, { incognito = false, collapse = false, liveTabs = null, edit = createStripEditor(), keep = () => true } = {}) {
+async function placeGroups(finalGroups, windowId, {
+  incognito = false, collapse = false, liveTabs = null, liveGroups = null, edit = createStripEditor(), keep = () => true
+} = {}) {
   // Tab strip ordering & anti-thrashing
+  const currentLiveGroups = liveGroups || await readLiveGroups(windowId);
   // Re-verify current live tabs to prevent "No tab with id" errors during async gap
   const currentLiveTabs = liveTabs || await chrome.tabs.query({ windowId: windowId });
   const liveTabMap = new Map(currentLiveTabs.filter(t => !t.pinned).map(t => [t.id, t]));
@@ -2147,6 +2203,7 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
   });
 
   // Step 4: Apply groups to Chrome Tab Strip
+  const keptGroups = matchLiveGroups(finalGroups, liveTabMap, currentLiveGroups);
   let attempted = 0;
   let groupsFailed = 0;
   let skipped = 0;
@@ -2178,32 +2235,44 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
     }
     lastAssignedColor = assignedColor;
 
+    let kept = keptGroups.get(grp) || null;
     const title = async groupId => {
+      // Chrome sends no event for an update that changes nothing, and the
+      // expected-update record would then hide the user's next change.
+      if (kept && kept.title === grp.name && kept.color === assignedColor) return;
       // Register in shared session state before the title event reaches the
       // background worker's rename listener.
-      await markProgrammaticGroupUpdate(groupId, grp.name, { incognito: incognito });
+      await markProgrammaticGroupUpdate(groupId, grp.name, { incognito: incognito, color: assignedColor });
       await edit(() => chrome.tabGroups.update(groupId, {
         title: grp.name,
         color: assignedColor,
-        collapsed: collapse
+        ...(kept ? {} : { collapsed: collapse })
       }));
     };
 
     attempted++;
     let groupId = null;
     let ids = validTabIds;
-    // The new group's ID, or null when a recheck finds no tab left to group.
+    // The group's ID, or null when a recheck finds no tab left to group.
     const place = async recheck => {
       if (recheck) {
         const survivingIds = [];
         for (const id of validTabIds) {
           const t = await chrome.tabs.get(id).catch(goneUnlessDragged);
-          if (t && t.windowId === windowId && !t.pinned && keep(t)) survivingIds.push(id);
+          if (t && t.windowId === windowId && !t.pinned && keep(t)) {
+            survivingIds.push(id);
+            liveTabMap.set(id, t);
+          }
         }
         ids = survivingIds;
         if (ids.length === 0) return null;
+        // A live group none of them is in any more may be gone: create one instead.
+        if (kept && !ids.some(id => liveTabMap.get(id).groupId === kept.id)) kept = null;
       }
-      return chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
+      if (!kept) return chrome.tabs.group({ tabIds: ids, createProperties: { windowId: windowId } });
+      const joining = ids.filter(id => liveTabMap.get(id).groupId !== kept.id);
+      if (joining.length > 0) await chrome.tabs.group({ groupId: kept.id, tabIds: joining });
+      return kept.id;
     };
     try {
       groupId = await edit(place);

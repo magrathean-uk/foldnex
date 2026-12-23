@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { groupCeiling } from '../src/ai-engine.js';
+import { assessGroupingQuality, groupCeiling } from '../src/ai-engine.js';
 import {
   categoryFromSite,
   categoryFromTitle,
@@ -104,6 +104,36 @@ test('planner, naming: merged names, regional fallback, uniqueness and validatio
   assert.equal(validateGroupName('Küche'), 'Küche');
   assert.equal(validateGroupName('  Japan   Trip ✈️ '), 'Japan Trip');
   assert.equal(validateGroupName('Ｋüche'), 'Küche', 'NFKC folds full-width letters');
+});
+
+test('planner, validateGroupName: a country name falls only when most tabs belong to one other country', () => {
+  const nameWith = (name, ...hosts) => {
+    const tabs = new Map(hosts.map((host, id) => [id, { id, url: `https://${host}/page` }]));
+    return validateGroupName(name, { tabIds: [...tabs.keys()] }, tabs);
+  };
+  assert.equal(nameWith('Spain Trip', 'www.renfe.es', 'www.museodelprado.es', 'www.gov.uk'), 'Spain Trip');
+  assert.equal(nameWith('Spain Trip', 'www.renfe.es', 'www.gov.uk', 'www.nhs.uk', 'www.bbc.co.uk'), 'Spain Trip', 'one Spanish page is enough');
+  assert.equal(nameWith('Spain Trip', 'www.booking.com', 'www.airbnb.com', 'www.gov.uk'), 'Spain Trip');
+  assert.equal(nameWith('Spain Trip', 'www.gov.uk', 'www.nhs.uk', 'www.booking.com', 'www.airbnb.com'), 'Spain Trip', 'half is not most');
+  assert.equal(nameWith('Spain Trip', 'www.sncf.fr', 'www.louvre.fr', 'www.booking.com'), null);
+  assert.equal(nameWith('Ireland Trip', 'www.gov.uk', 'www.nhs.uk'), null);
+  assert.equal(nameWith('Northern Ireland', 'www.gov.uk', 'www.nidirect.gov.uk'), 'Northern Ireland');
+  // A region name still allows no member from outside it.
+  assert.equal(nameWith('Southern Europe', 'www.governo.it', 'www.ulisboa.pt', 'www.gov.pl'), null);
+});
+
+test('quality checks judge automatic names, never a name the person chose', () => {
+  const tabs = Array.from({ length: 9 }, (_, id) => ({ id, url: `https://www.site-${id}.pl/` }));
+  const chosen = [
+    { name: 'Work', kind: 'rule', locked: true, tabIds: [0, 1, 2] },
+    { name: 'Research', nameSource: 'memory-user', tabIds: [3, 4, 5] },
+    { name: 'Southern Europe', nameSource: 'user', tabIds: [6, 7, 8] }
+  ];
+  assert.deepEqual(assessGroupingQuality(chosen, tabs).codes, []);
+  const automatic = chosen.map(({ name, tabIds }) => ({ name, tabIds, nameSource: 'model' }));
+  assert.deepEqual(assessGroupingQuality(automatic, tabs).codes.sort(), ['generic', 'regional']);
+  const eleven = Array.from({ length: 11 }, (_, id) => ({ name: `Rule ${id}`, locked: true, tabIds: [id] }));
+  assert.deepEqual(assessGroupingQuality(eleven, 40).codes, ['too_many'], 'the group count covers every group');
 });
 
 test('planner, validateGroupName: vague and decorative model names keep the category name', () => {
