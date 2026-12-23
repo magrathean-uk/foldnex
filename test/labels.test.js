@@ -1,6 +1,6 @@
 // Provider request shapes that only the per-tab label tests used to cover,
-// now sent through the plan request (planWindowWithCloud) or the shared JSON
-// request (requestProviderJson). The label requests themselves are gone.
+// now sent through the plan request (planWindowWithCloud). The label requests
+// themselves are gone.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -9,8 +9,8 @@ import {
   ollamaKeepAlive,
   planGeminiSchema,
   planJsonSchema,
+  planRequestBudget,
   planWindowWithCloud,
-  requestProviderJson,
   supportsOpenAIStructuredOutputs
 } from '../src/ai-engine.js';
 
@@ -74,7 +74,7 @@ test('a Gemini plan request uses the folder responseSchema and the key header, a
             { thought: true, text: 'thinking' },
             { text: JSON.stringify(FOLDERS) }
           ] } }],
-          usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10, totalTokenCount: 60, thoughtsTokenCount: 5 }
+          usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10, thoughtsTokenCount: 5, totalTokenCount: 65 }
         };
       }
     };
@@ -92,7 +92,9 @@ test('a Gemini plan request uses the folder responseSchema and the key header, a
     assert.equal(config.responseMimeType, 'application/json');
     assert.deepEqual(config.responseSchema, planGeminiSchema());
     assert.deepEqual(result.json, FOLDERS, 'thought parts are not part of the answer');
-    assert.equal(result.meta.usage.reasoningTokens, 5);
+    const { promptTokens, completionTokens, totalTokens, reasoningTokens } = result.meta.usage;
+    assert.deepEqual({ promptTokens, completionTokens, totalTokens, reasoningTokens },
+      { promptTokens: 50, completionTokens: 15, totalTokens: 65, reasoningTokens: 5 }, 'thinking is part of the output, as for the other engines');
   } finally {
     globalThis.fetch = original;
   }
@@ -149,51 +151,62 @@ test('OpenAI gets a strict schema only for Structured Outputs models on its own 
   }
 });
 
-test('a strict OpenAI request rejected for its response_format is retried once in JSON mode', async () => {
+test('a plan rejected for its response_format is reported as such and not sent again', async () => {
   const settings = { provider: 'openai', openaiApiKey: 'test-only', openaiModel: 'gpt-4o-2024-08-06' };
-  const ask = () => requestProviderJson(settings, { system: 'S', user: 'U', schemaName: 'tab_folders', jsonSchema: planJsonSchema(), recordUsage: false });
-  let fetchMock = installFetchMock(request => (request.body.response_format.type === 'json_schema'
-    ? httpError(400, "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.", 'response_format')
-    : chatResponse(FOLDERS)));
-  try {
-    const result = await ask();
-    assert.deepEqual(fetchMock.requests.map(request => request.body.response_format.type), ['json_schema', 'json_object']);
-    assert.deepEqual(result.json, FOLDERS);
-  } finally {
-    fetchMock.restore();
+  // A private window's plan: what one case rejects is not remembered for the next.
+  const ask = (extra = {}) => planWindowWithCloud(makeTabs(2), 2, { ...settings, ...extra }, { recordUsage: false });
+  const cases = [
+    [httpError(400, "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.", 'response_format'), {}, true],
+    // A 400 that names only json_schema in its message is recognised too.
+    [httpError(400, 'json_schema is not supported for this snapshot'), {}, true],
+    // Any other rejection, one of a JSON-mode request or a server error says nothing about the schema.
+    [httpError(400, 'max_completion_tokens is too large', 'max_completion_tokens'), {}, false],
+    [httpError(400, 'response_format is not supported', 'response_format'), { openaiModel: 'gpt-4-turbo' }, false],
+    [httpError(500, 'response_format backend unavailable', 'response_format'), {}, false]
+  ];
+  for (const [response, extra, schemaRejected] of cases) {
+    const fetchMock = installFetchMock(() => response);
+    try {
+      await assert.rejects(ask(extra), error => {
+        assert.equal(error.status, response.status);
+        assert.equal(Boolean(error.schemaRejected), schemaRejected, error.message);
+        return true;
+      });
+      assert.equal(fetchMock.requests.length, 1, 'one request, whatever the answer');
+    } finally {
+      fetchMock.restore();
+    }
   }
+});
 
-  // A 400 that names only json_schema in its message is recognised too.
-  fetchMock = installFetchMock(request => (request.body.response_format.type === 'json_schema'
-    ? httpError(400, 'json_schema is not supported for this snapshot')
-    : chatResponse(FOLDERS)));
-  try {
-    assert.deepEqual((await ask()).json, FOLDERS);
-    assert.equal(fetchMock.requests.length, 2);
-  } finally {
-    fetchMock.restore();
-  }
-
-  // Any other rejection, or a JSON-mode request, is not retried.
-  fetchMock = installFetchMock(() => httpError(400, 'max_completion_tokens is too large', 'max_completion_tokens'));
-  try {
-    await assert.rejects(ask(), /HTTP 400: max_completion_tokens/);
-    assert.equal(fetchMock.requests.length, 1);
-    await assert.rejects(
-      requestProviderJson({ ...settings, openaiModel: 'gpt-4-turbo' }, { system: 'S', user: 'U', jsonSchema: planJsonSchema(), recordUsage: false }),
-      /HTTP 400/
-    );
-    assert.equal(fetchMock.requests.length, 2);
-  } finally {
-    fetchMock.restore();
-  }
-
-  fetchMock = installFetchMock(() => httpError(500, 'response_format backend unavailable', 'response_format'));
-  try {
-    await assert.rejects(ask(), /HTTP 500/);
-    assert.equal(fetchMock.requests.length, 1, 'only an HTTP 400 earns the JSON-mode retry');
-  } finally {
-    fetchMock.restore();
+test('a model that may think without being asked gets room for it; one known not to does not', async () => {
+  const bare = planRequestBudget(2, 'none');
+  const roomy = planRequestBudget(2, 'low');
+  assert.ok(roomy > bare);
+  const cases = [
+    [{ provider: 'gemini_api', geminiApiKey: 'test-only', geminiModel: 'gemini-flash-latest' }, roomy],
+    [{ provider: 'gemini_api', geminiApiKey: 'test-only', geminiModel: 'gemini-2.0-flash' }, bare],
+    [{ provider: 'xai', xaiApiKey: 'test-only', xaiModel: 'grok-4' }, roomy],
+    [{ provider: 'openrouter', openrouterApiKey: 'test-only', openrouterModel: 'x-ai/grok-4' }, roomy],
+    [{ provider: 'openrouter', openrouterApiKey: 'test-only', openrouterModel: 'meta-llama/llama-3.3-70b-instruct' }, bare],
+    [{ provider: 'openai', openaiApiKey: 'test-only', openaiModel: 'gpt-4-turbo' }, bare],
+    [{ provider: 'ollama', ollamaModel: 'synthetic-local-model' }, roomy],
+    [{ provider: 'ollama' }, bare]
+  ];
+  for (const [settings, budget] of cases) {
+    const name = `${settings.provider} ${Object.values(settings).at(-1)}`;
+    const fetchMock = installFetchMock(request => (request.body.contents
+      ? { ok: true, async json() { return { candidates: [{ content: { parts: [{ text: JSON.stringify(FOLDERS) }] } }] }; } }
+      : chatResponse(FOLDERS)));
+    try {
+      await planWindowWithCloud(makeTabs(2), 2, settings, { recordUsage: false });
+      const { body } = fetchMock.requests[0];
+      assert.equal(body.generationConfig?.maxOutputTokens ?? body.max_completion_tokens ?? body.max_tokens, budget, name);
+      // The room comes without a foreign field.
+      assert.equal(body.generationConfig?.thinkingConfig ?? body.reasoning ?? body.reasoning_effort, undefined, name);
+    } finally {
+      fetchMock.restore();
+    }
   }
 });
 
@@ -213,10 +226,10 @@ test('Ollama on this device gets keep_alive from the unload setting; other serve
       assert.equal(lastBody().keep_alive, expected, setting);
     }
 
-    // Unset, it is '5m'; a JSON request carries the same setting.
+    // Unset, it is '5m'; another loopback address follows the same setting.
     await plan({ provider: 'ollama' });
     assert.equal(lastBody().keep_alive, '5m');
-    await requestProviderJson({ provider: 'ollama', ollamaBaseUrl: 'http://127.0.0.1:11434/v1', modelUnloadAfter: 'never' }, { system: 'S', user: 'U', recordUsage: false });
+    await plan({ provider: 'ollama', ollamaBaseUrl: 'http://127.0.0.1:11434/v1', modelUnloadAfter: 'never' });
     assert.equal(lastBody().keep_alive, -1);
 
     // A server elsewhere and cloud providers keep their own policy.

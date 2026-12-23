@@ -861,9 +861,35 @@ function consolidateGeminiSchema() {
 
 const MAX_HINT_PATH = 80;
 
+// A word as people write it: lower case, capitalised, all capitals, a number,
+// or a name such as GitHub. Random mixed-case text almost never has this shape.
+const READABLE_WORD = /^(?:[A-Z]?[a-z]+(?:[A-Z][a-z]{2,})*|[A-Z]+|\d+)$/;
+
 /**
- * Host plus the first few path segments, with long IDs replaced by ':id' and
- * no query, fragment or credentials. Prompts send this instead of the URL.
+ * Whether a path segment holds an identifier: a share-link token or a session
+ * number opens the page for anyone who has it. Judged on the decoded text, so
+ * an accented letter written as %C3%A9 does not read as letters with digits.
+ */
+function holdsIdentifier(segment) {
+  const text = segment.replace(/(?:%[0-9a-f]{2})+/gi, run => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+  if (/^(?:\d{6,}|[a-f0-9]{16,}|[a-z0-9_-]{28,})$/i.test(text)) return true;
+  const parts = text.split(/[^a-z0-9]+/i).filter(Boolean);
+  if (parts.some(part => part.length >= 8 && /[a-z]/i.test(part) && /\d/.test(part))) return true;
+  // Identifiers without a digit, or cut into short parts by - and _.
+  return text.length >= 20 && /[a-z]/.test(text) && /[A-Z]/.test(text)
+    && !parts.every(part => READABLE_WORD.test(part));
+}
+
+/**
+ * Host plus the first few path segments, with identifiers replaced by ':id' and
+ * no query, fragment, path parameters or credentials. Prompts send this instead
+ * of the URL.
  */
 export function compactUrlHint(rawUrl, { maxSegments = 3 } = {}) {
   // Route-like fragments are useful for local semantic cache identity, but may
@@ -888,9 +914,9 @@ export function compactUrlHint(rawUrl, { maxSegments = 3 } = {}) {
     host = segments.shift() || '';
   }
   const semanticSegments = segments.slice(0, Math.max(0, maxSegments)).map(segment => {
-    const clean = segment.replace(/[\u0000-\u001F\u007F-\u009F]+/g, '');
-    if (/^(?:\d{6,}|[a-f0-9]{16,}|[a-z0-9_-]{28,})$/i.test(clean)) return ':id';
-    return clean.slice(0, 48);
+    // Whatever follows a semicolon is a parameter, such as ;jsessionid=.
+    const clean = segment.split(/;|%3b/i, 1)[0].replace(/[\u0000-\u001F\u007F-\u009F]+/g, '');
+    return holdsIdentifier(clean) ? ':id' : clean.slice(0, 48);
   }).filter(Boolean);
   // Then the path part is clipped as in 2.0: never more than 80 characters,
   // the ellipsis included.
@@ -1115,19 +1141,6 @@ async function getSafeApiError(response) {
   return (await readApiError(response)).detail;
 }
 
-const PROVIDER_REQUEST_TIMEOUT_MS = Object.freeze({
-  low: 30000,
-  medium: 45000,
-  high: 60000,
-  xhigh: 120000,
-  max: 120000,
-  default: 30000
-});
-
-function providerRequestTimeoutMs(reasoningEffort) {
-  return PROVIDER_REQUEST_TIMEOUT_MS[reasoningEffort] || PROVIDER_REQUEST_TIMEOUT_MS.default;
-}
-
 function abortReason(signal) {
   const reason = signal?.reason;
   if (reason instanceof Error) return reason;
@@ -1168,17 +1181,13 @@ function anySignal(signals) {
   return controller.signal;
 }
 
-async function fetchProviderRequest(url, options, consumeResponse, reasoningEffort = null, signal = null, usageContext = null, onDispatch = null, beforeSend = null) {
+async function fetchProviderRequest(url, options, consumeResponse, { signal = null, usageContext = null, onDispatch = null, beforeSend = null } = {}) {
   if (signal?.aborted) throw abortReason(signal);
   const usageEpoch = usageContext ? await beginProviderUsage().catch(() => null) : null;
   if (signal?.aborted) throw abortReason(signal);
   // The last check before the request goes out, after any asynchronous preparation.
   await beforeSend?.();
   if (signal?.aborted) throw abortReason(signal);
-  const timeoutMs = providerRequestTimeoutMs(reasoningEffort);
-  const timeoutController = new AbortController();
-  const timeoutId = setTimeout(() => timeoutController.abort(), timeoutMs);
-  const combined = anySignal([timeoutController.signal, signal]);
   let sent = false;
   let usage = null;
   let serviceTier = null;
@@ -1187,19 +1196,15 @@ async function fetchProviderRequest(url, options, consumeResponse, reasoningEffo
     // response body stalls after the headers arrived.
     onDispatch?.();
     sent = true;
-    const response = await untilAborted(fetch(url, { ...options, signal: combined, redirect: 'error' }), combined);
-    const data = await untilAborted(consumeResponse(response), combined);
+    const response = await untilAborted(fetch(url, { ...options, signal, redirect: 'error' }), signal);
+    const data = await untilAborted(consumeResponse(response), signal);
     usage = normalizeUsage(data?.usageMetadata || data?.usage);
     serviceTier = data?.service_tier;
     return data;
   } catch (error) {
     if (signal?.aborted) throw abortReason(signal);
-    if (timeoutController.signal.aborted) {
-      throw new Error(`Provider request timed out after ${timeoutMs / 1000}s`);
-    }
     throw error;
   } finally {
-    clearTimeout(timeoutId);
     if (sent && usageContext) {
       // Diagnostics must not turn a successful provider response into a failure.
       await recordProviderUsage(usageContext.provider, usage, usageEpoch, serviceTier).catch(() => {});
@@ -1216,9 +1221,11 @@ function normalizeUsage(usage) {
     ?? usage.thoughtsTokenCount
     ?? usage.completion_tokens_details?.reasoning_tokens
     ?? usage.completion_tokens_details?.reasoning_token_count;
+  // Gemini counts thinking apart from the answer; the other engines' output includes it.
+  const geminiOutput = (Number(usage.candidatesTokenCount) || 0) + (Number(usage.thoughtsTokenCount) || 0);
   return {
     promptTokens: Number(usage.prompt_tokens ?? usage.promptTokenCount ?? 0),
-    completionTokens: Number(usage.completion_tokens ?? usage.candidatesTokenCount ?? 0),
+    completionTokens: Number(usage.completion_tokens ?? geminiOutput),
     totalTokens: Number(usage.total_tokens ?? usage.totalTokenCount ?? 0),
     cachedTokens: Number(usage.prompt_tokens_details?.cached_tokens ?? usage.cachedContentTokenCount ?? 0),
     cacheWriteTokens: Number(usage.prompt_tokens_details?.cache_write_tokens ?? usage.input_tokens_details?.cache_write_tokens ?? 0),
@@ -1230,22 +1237,31 @@ function normalizeUsage(usage) {
  * Messages API usage. input_tokens leaves out cache reads and writes, so the
  * prompt total adds them back, as the other providers' prompt counts do.
  * Thinking tokens are part of output_tokens; their count is reported when the
- * API gives one.
+ * API gives one. With a server-side fallback the top-level counts cover only the
+ * attempt that answered; `iterations` lists every attempt, so those are added up.
  */
 function normalizeAnthropicUsage(usage) {
   const count = value => (Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : 0);
-  const cacheRead = count(usage.cache_read_input_tokens);
-  const cacheWrite = count(usage.cache_creation_input_tokens);
-  const promptTokens = count(usage.input_tokens) + cacheRead + cacheWrite;
-  const completionTokens = count(usage.output_tokens);
-  const thinking = usage.output_tokens_details?.thinking_tokens;
+  const listed = (Array.isArray(usage.iterations) ? usage.iterations : [])
+    .filter(attempt => attempt && typeof attempt === 'object' && Object.hasOwn(attempt, 'input_tokens'));
+  const attempts = listed.length ? listed : [usage];
+  const sum = key => attempts.reduce((total, attempt) => total + count(attempt[key]), 0);
+  const cacheRead = sum('cache_read_input_tokens');
+  const cacheWrite = sum('cache_creation_input_tokens');
+  const promptTokens = sum('input_tokens') + cacheRead + cacheWrite;
+  const completionTokens = sum('output_tokens');
+  const thinkingOf = source => {
+    const value = source.output_tokens_details?.thinking_tokens;
+    return value !== null && Number.isFinite(Number(value)) ? Number(value) : null;
+  };
+  const reported = attempts.map(thinkingOf).filter(value => value !== null);
   return {
     promptTokens,
     completionTokens,
     totalTokens: promptTokens + completionTokens,
     cachedTokens: cacheRead,
     cacheWriteTokens: cacheWrite,
-    reasoningTokens: Number.isFinite(Number(thinking)) && thinking !== null ? Number(thinking) : null
+    reasoningTokens: reported.length ? reported.reduce((total, value) => total + value, 0) : thinkingOf(usage)
   };
 }
 
@@ -1347,8 +1363,7 @@ function resolveProviderRequest(settings = {}) {
       provider,
       config,
       apiKey: settings.geminiApiKey || '',
-      model: settings.geminiModel || config.defaultModel,
-      savedEffort: settings.geminiReasoningEffort
+      model: settings.geminiModel || config.defaultModel
     };
   }
   if (provider === 'anthropic') {
@@ -1358,8 +1373,7 @@ function resolveProviderRequest(settings = {}) {
       apiKey: settings.anthropicApiKey || '',
       model: settings.anthropicModel || config.defaultModel,
       // Fixed: a saved or synced anthropicBaseUrl is never read (D40, D47).
-      baseUrl: resolveProviderEndpoint(provider),
-      savedEffort: settings.anthropicReasoningEffort
+      baseUrl: resolveProviderEndpoint(provider)
     };
   }
   if (config?.mode === 'compatible') {
@@ -1371,7 +1385,6 @@ function resolveProviderRequest(settings = {}) {
         || (provider === 'openai' ? settings.openaiOAuthToken || '' : ''),
       model: settings[providerSettingKey(provider, 'model')] || config.defaultModel,
       baseUrl,
-      savedEffort: settings[providerSettingKey(provider, 'reasoningEffort')],
       // Priority is on unless turned off: without it a cleanup often outlasts its budget.
       priority: provider === 'openai' && settings.openaiPriority !== false,
       // Ollama on this device follows the model memory setting. A server
@@ -1382,18 +1395,6 @@ function resolveProviderRequest(settings = {}) {
     };
   }
   throw new Error(`Unknown AI provider: ${provider}`);
-}
-
-/**
- * The budget includes hidden reasoning tokens as well as the JSON answer. A
- * too-small cap makes Groq reject truncated JSON with failed_generation, so it
- * grows with effort while keeping a hard ceiling that keeps calls cheap.
- */
-function scaleOutputBudget(baseBudget, reasoningEffort) {
-  if (['xhigh', 'max'].includes(reasoningEffort)) return 8192;
-  const multiplier = reasoningEffort === 'high' ? 2 : reasoningEffort === 'medium' ? 1.5 : 1;
-  const cap = reasoningEffort === 'high' ? 3072 : reasoningEffort === 'medium' ? 2304 : 1536;
-  return Math.min(cap, Math.round(baseBudget * multiplier));
 }
 
 /** Plan answers list every tab id once, so the budget grows with the window. */
@@ -1418,10 +1419,26 @@ export function planReasoningEffort(provider, model) {
   return getEffectiveReasoningEffort(provider, model, null);
 }
 
+// Families that answer without thinking. They keep the bare budget, because an
+// older model can refuse a limit above its own and some accounts reserve the
+// whole limit in advance.
+const NON_REASONING_MODELS = /^(?!.*(?:reason|think|nemotron))(?:gpt-(?:3\.5|4)|chatgpt-4|gemini-(?:1\.|2\.0)|llama-?[1-4]|gemma-?[1-3]|mixtral|qwen-?2)/;
+
+/**
+ * Whether Foldnex does not know if a model thinks. Such a model is sent no
+ * thinking field, so it may think by default inside the output budget.
+ */
+export function planModelUnknown(provider, model) {
+  if (provider === 'anthropic') return !anthropicProfileKnown(model);
+  if (planReasoningEffort(provider, model)) return false;
+  const leafId = normalizedModelId(model).replace(/^ft:/, '').split('/').at(-1) || '';
+  return !NON_REASONING_MODELS.test(leafId);
+}
+
 /**
  * Total output tokens for a plan: the visible answer, reasoning headroom unless
- * none, one ceiling. `unknownModel` is a model with no known thinking profile:
- * it is sent no thinking field, so it may think by default and gets the room.
+ * none, one ceiling. An `unknownModel` (planModelUnknown) may think by default
+ * and gets the room too.
  */
 export function planRequestBudget(tabCount, reasoningEffort, unknownModel = false) {
   const thinks = unknownModel || (Boolean(reasoningEffort) && reasoningEffort !== 'none');
@@ -1444,26 +1461,18 @@ function rejectsGeminiSchema(error) {
   return error?.status === 400 && /response_?schema/i.test(`${error.param || ''} ${error.message || ''}`);
 }
 
-async function requestGeminiJson(request, { system, user, geminiSchema, outputBudget, minOutputBudget = 0, exactOutputBudget = null, signal, recordUsage, onDispatch, schemaRetry = true, jsonMode = false }) {
-  const { apiKey, model, savedEffort } = request;
+async function requestGeminiJson(request, { system, user, geminiSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+  const { apiKey, model } = request;
   if (!apiKey) throw new Error('Gemini API key is not configured');
 
   const endpoint = `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`;
-  const reasoningEffort = getEffectiveReasoningEffort('gemini_api', model, savedEffort);
+  const reasoningEffort = getEffectiveReasoningEffort('gemini_api', model, effort);
   const generationConfig = getGeminiGenerationConfig(model, {
     responseMimeType: 'application/json',
     ...(geminiSchema && !jsonMode ? { responseSchema: geminiSchema } : {}),
-    maxOutputTokens: Number.isFinite(exactOutputBudget) ? exactOutputBudget
-      : Math.max(scaleOutputBudget(outputBudget, reasoningEffort), minOutputBudget),
+    maxOutputTokens: outputBudget,
     temperature: 0
-  }, savedEffort);
-  // Gemini 2.5's explicit thinking budget shares the total output limit.
-  // Reserve the requested reasoning budget as well as room for the JSON. An
-  // exact budget already holds its reasoning headroom.
-  const thinkingBudget = generationConfig.thinkingConfig?.thinkingBudget;
-  if (!Number.isFinite(exactOutputBudget) && Number.isFinite(thinkingBudget) && thinkingBudget > 0) {
-    generationConfig.maxOutputTokens += thinkingBudget;
-  }
+  }, effort);
   const payload = {
     system_instruction: { parts: [{ text: system }] },
     contents: [{ role: 'user', parts: [{ text: user }] }],
@@ -1483,12 +1492,11 @@ async function requestGeminiJson(request, { system, user, geminiSchema, outputBu
       const error = new Error(`Gemini API HTTP ${response.status}: ${detail}`);
       error.status = response.status;
       error.param = param;
-      // A caller that sends one request only (the plan) learns the schema was rejected.
-      if (!schemaRetry && generationConfig.responseSchema && rejectsGeminiSchema(error)) error.schemaRejected = true;
+      if (generationConfig.responseSchema && rejectsGeminiSchema(error)) error.schemaRejected = true;
       throw error;
     }
     return response.json();
-  }, reasoningEffort, signal, recordUsage ? { provider: 'gemini_api' } : null, onDispatch);
+  }, { signal, usageContext: recordUsage ? { provider: 'gemini_api' } : null, onDispatch });
 
   // A blocked prompt has no candidate; a blocked or cut-off answer says so in its finish reason.
   const finishReason = data?.candidates?.[0]?.finishReason;
@@ -1511,8 +1519,8 @@ function rejectsResponseFormat(error) {
   return error?.status === 400 && /response_format|json_schema/i.test(`${error.param || ''} ${error.message || ''}`);
 }
 
-async function requestCompatibleJson(request, { system, user, schemaName, jsonSchema, outputBudget, minOutputBudget = 0, exactOutputBudget = null, signal, recordUsage, onDispatch, schemaRetry = true, jsonMode = false }) {
-  const { provider, config, apiKey, model, baseUrl, savedEffort, priority, keepAlive } = request;
+async function requestCompatibleJson(request, { system, user, schemaName, jsonSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+  const { provider, config, apiKey, model, baseUrl, priority, keepAlive } = request;
   if (!apiKey && !config.keyOptional) throw new Error(`${config.name} API key is not configured`);
   if (provider === 'openai' && isOpenAIResponsesOnlyModel(model)) {
     throw new Error(`${model} requires the OpenAI Responses API. Choose a Chat Completions model for Foldnex.`);
@@ -1520,7 +1528,7 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
 
   const endpoint = `${baseUrl}/chat/completions`;
   const usesOpenAIReasoning = provider === 'openai' && isOpenAIReasoningModel(model);
-  const reasoningEffort = getEffectiveReasoningEffort(provider, model, savedEffort);
+  const reasoningEffort = getEffectiveReasoningEffort(provider, model, effort);
   // Only OpenAI models with Structured Outputs get a strict schema. Groq's
   // strict endpoint can reject a recoverable answer with HTTP 400
   // (failed_generation), and other compatible servers differ in schema
@@ -1528,7 +1536,7 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
   const strict = !jsonMode && provider === 'openai' && Boolean(jsonSchema) && supportsOpenAIStructuredOutputs(model, baseUrl);
   const payload = {
     model,
-    ...getCompatibleRequestControls(provider, model, savedEffort),
+    ...getCompatibleRequestControls(provider, model, effort),
     response_format: strict
       ? { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: jsonSchema } }
       : { type: 'json_object' },
@@ -1546,10 +1554,8 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
     // Priority processing trades a higher per-token price for lower latency.
     payload.service_tier = priority ? 'priority' : 'default';
   }
-  const budget = Number.isFinite(exactOutputBudget) ? exactOutputBudget
-    : Math.max(scaleOutputBudget(outputBudget, reasoningEffort), minOutputBudget);
-  if (provider === 'openai' || provider === 'groq') payload.max_completion_tokens = budget;
-  else payload.max_tokens = budget;
+  if (provider === 'openai' || provider === 'groq') payload.max_completion_tokens = outputBudget;
+  else payload.max_tokens = outputBudget;
   // Ollama's own extension to its OpenAI-compatible endpoint; builds without
   // it ignore the field and keep their default.
   if (keepAlive !== null && keepAlive !== undefined) payload.keep_alive = keepAlive;
@@ -1561,35 +1567,22 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
     headers['X-Title'] = 'Foldnex';
   }
 
-  const send = body => fetchProviderRequest(endpoint, {
+  const data = await fetchProviderRequest(endpoint, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body)
+    body: JSON.stringify(payload)
   }, async response => {
     if (!response.ok) {
       const { detail, param } = await readApiError(response);
       const error = new Error(`${config.name} API HTTP ${response.status}: ${detail}`);
       error.status = response.status;
       error.param = param;
+      // A model or snapshot without Structured Outputs rejects the schema.
+      if (strict && rejectsResponseFormat(error)) error.schemaRejected = true;
       throw error;
     }
     return response.json();
-  }, reasoningEffort, signal, recordUsage ? { provider } : null, onDispatch);
-
-  let data;
-  try {
-    data = await send(payload);
-  } catch (error) {
-    // A model or snapshot without Structured Outputs rejects the schema; ask
-    // once more in JSON mode, which the local validation already covers. A
-    // caller that sends one request only (the plan) gets the rejection.
-    if (!strict || signal?.aborted || !rejectsResponseFormat(error)) throw error;
-    if (!schemaRetry) {
-      error.schemaRejected = true;
-      throw error;
-    }
-    data = await send({ ...payload, response_format: { type: 'json_object' } });
-  }
+  }, { signal, usageContext: recordUsage ? { provider } : null, onDispatch });
 
   const choice = data?.choices?.[0];
   if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) throw incompleteAnswerError(config.name, 'refusal');
@@ -1719,17 +1712,15 @@ export function buildAnthropicBody({ model, system, user, jsonSchema = null, max
   return body;
 }
 
-async function requestAnthropicJson(request, { system, user, jsonSchema, outputBudget, minOutputBudget = 0, exactOutputBudget = null, signal, recordUsage, onDispatch, schemaRetry = true, jsonMode = false }) {
-  const { provider, config, apiKey, model, baseUrl, savedEffort } = request;
+async function requestAnthropicJson(request, { system, user, jsonSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+  const { provider, config, apiKey, model, baseUrl } = request;
   if (!apiKey) throw new Error(`${config.name} API key is not configured`);
-  const reasoningEffort = getEffectiveReasoningEffort(provider, model, savedEffort);
-  const maxTokens = Number.isFinite(exactOutputBudget) ? exactOutputBudget
-    : Math.max(scaleOutputBudget(outputBudget, reasoningEffort), minOutputBudget);
-  const body = buildAnthropicBody({ model, system, user, jsonSchema, maxTokens, reasoningEffort, jsonMode });
+  const reasoningEffort = getEffectiveReasoningEffort(provider, model, effort);
+  const body = buildAnthropicBody({ model, system, user, jsonSchema, maxTokens: outputBudget, reasoningEffort, jsonMode });
   const headers = anthropicHeaders(apiKey, { fallback: Boolean(body.fallbacks), json: true });
 
   // Without the optional host permission nothing is sent (D48). The grant is
-  // checked again immediately before every POST, the compatibility retry included.
+  // checked again immediately before every POST, the repeat included.
   const send = async payload => {
     try {
       return await fetchProviderRequest(`${baseUrl}/messages`, {
@@ -1738,13 +1729,14 @@ async function requestAnthropicJson(request, { system, user, jsonSchema, outputB
         body: JSON.stringify(payload)
       }, async response => {
         if (!response.ok) {
-          // The error is built from the status first. Only a 400's words steer the retry
+          // The error is built from the status first. Only a 400's words steer the repeat
           // decision (string fields only), and a body that cannot be read changes nothing.
           const error = anthropicHttpError(response.status);
           if (response.status === 400) {
             try {
               const { detail, param } = await readApiError(response);
               error.rejection = classifyAnthropicRejection(400, param, detail);
+              if (payload.output_config?.format && error.rejection.format) error.schemaRejected = true;
             } catch { /* keep the status error */ }
           }
           throw error;
@@ -1754,43 +1746,25 @@ async function requestAnthropicJson(request, { system, user, jsonSchema, outputB
         } catch {
           throw fixedAnthropicError('Anthropic · Claude response could not be read', 'unreadable');
         }
-      }, reasoningEffort, signal, recordUsage ? { provider } : null, onDispatch, () => requireHostAccess(provider));
+      }, {
+        signal,
+        usageContext: recordUsage ? { provider } : null,
+        onDispatch,
+        beforeSend: () => requireHostAccess(provider)
+      });
     } catch (error) {
       throw safeAnthropicError(error);
     }
   };
 
-  // A 400 is met by at most two retries: a rejected effort or thinking field is
-  // dropped (never a reason for JSON mode), a rejected format falls back to the
-  // caller's schemaRetry policy.
-  let payload = body;
-  let controlsRetried = false;
-  let formatRetried = false;
+  // The one second request of any engine: a rejected effort or thinking field is
+  // dropped and the same rows go out once more. A rejected format is not repeated.
   let data;
-  for (;;) {
-    try {
-      data = await send(payload);
-      break;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      if (!controlsRetried && (payload.thinking || payload.output_config?.effort) && error.rejection?.controls) {
-        controlsRetried = true;
-        payload = withoutAnthropicControls(payload);
-        continue;
-      }
-      if (!formatRetried && payload.output_config?.format && error.rejection?.format) {
-        if (!schemaRetry) {
-          error.schemaRejected = true;
-          throw error;
-        }
-        formatRetried = true;
-        const { format, ...rest } = payload.output_config;
-        const { output_config: dropped, ...bare } = payload;
-        payload = Object.keys(rest).length ? { ...bare, output_config: rest } : bare;
-        continue;
-      }
-      throw error;
-    }
+  try {
+    data = await send(body);
+  } catch (error) {
+    if (signal?.aborted || !error.rejection?.controls || !(body.thinking || body.output_config?.effort)) throw error;
+    data = await send(withoutAnthropicControls(body));
   }
 
   return {
@@ -1803,10 +1777,17 @@ async function requestAnthropicJson(request, { system, user, jsonSchema, outputB
   };
 }
 
+// A plan may land after the click has applied its local result; it is then
+// stored and offered. This is the one limit on a request, Anthropic's repeat
+// included, and it is what releases a window whose late plan never arrives.
+export const PLAN_REQUEST_TIMEOUT_MS = 30000;
+
 /**
- * One JSON request to the configured cloud or Ollama provider, applying the
- * saved reasoning effort, the effort-based timeout and an optional external
- * signal. `outputBudget` is the low-effort budget; higher efforts scale it.
+ * The JSON request of a plan to the configured cloud or Ollama provider: sent
+ * once (Anthropic alone may repeat it without a rejected effort or thinking
+ * field) and ended after PLAN_REQUEST_TIMEOUT_MS or by `signal`. `outputBudget`
+ * is the exact output limit sent and `reasoningEffort` the effort, whatever is
+ * saved. A rejected answer schema is reported as `schemaRejected`, not retried.
  * `json` is null when the answer is not parseable JSON.
  * @returns {Promise<{json: any, usage: object|null, model: string, provider: string, reasoningEffort: string|null, latencyMs: number}>}
  */
@@ -1816,44 +1797,46 @@ export async function requestProviderJson(settings, {
   schemaName = 'foldnex_answer',
   jsonSchema = null,
   geminiSchema = null,
-  outputBudget = 1536,
-  minOutputBudget = 0,
-  exactOutputBudget = null,
-  reasoningEffort = undefined,
-  schemaRetry = true,
+  outputBudget,
+  reasoningEffort = null,
   jsonMode = false,
   signal = null,
   recordUsage = true,
   onDispatch = null
 } = {}) {
-  const resolved = resolveProviderRequest(settings);
-  // An explicit effort (the plan's) replaces the saved one for this request.
-  const request = reasoningEffort === undefined ? resolved : { ...resolved, savedEffort: reasoningEffort };
+  if (!Number.isFinite(outputBudget)) throw new TypeError('A provider request needs an exact output budget');
+  const request = resolveProviderRequest(settings);
   const startedAt = performance.now();
-  // One logical batch may retry an unsupported response schema. Its owner
-  // counts one dispatch; the usage ledger records both actual HTTP attempts.
+  // The owner counts one dispatch for one plan; the usage ledger records each
+  // HTTP attempt.
   let dispatched = false;
   const dispatch = () => {
     if (dispatched) return;
     dispatched = true;
     onDispatch?.();
   };
-  const envelope = request.provider === 'gemini_api'
-    ? await requestGeminiJson(request, { system, user, geminiSchema, outputBudget, minOutputBudget, exactOutputBudget, signal, recordUsage, onDispatch: dispatch, schemaRetry, jsonMode })
-    : request.provider === 'anthropic'
-      ? await requestAnthropicJson(request, { system, user, jsonSchema, outputBudget, minOutputBudget, exactOutputBudget, signal, recordUsage, onDispatch: dispatch, schemaRetry, jsonMode })
-    : await requestCompatibleJson(request, { system, user, schemaName, jsonSchema, outputBudget, minOutputBudget, exactOutputBudget, signal, recordUsage, onDispatch: dispatch, schemaRetry, jsonMode });
-  return { ...envelope, latencyMs: Math.round(performance.now() - startedAt) };
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(new Error(`Provider request timed out after ${PLAN_REQUEST_TIMEOUT_MS / 1000}s`)), PLAN_REQUEST_TIMEOUT_MS);
+  const options = {
+    system, user, schemaName, jsonSchema, geminiSchema, outputBudget, reasoningEffort, jsonMode, recordUsage,
+    signal: anySignal([timeout.signal, signal]),
+    onDispatch: dispatch
+  };
+  try {
+    const send = request.provider === 'gemini_api' ? requestGeminiJson
+      : request.provider === 'anthropic' ? requestAnthropicJson
+        : requestCompatibleJson;
+    const envelope = await send(request, options);
+    return { ...envelope, latencyMs: Math.round(performance.now() - startedAt) };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-// A plan may land after the click has applied its local result; it is then
-// stored and offered. This bounds the whole request.
-export const PLAN_REQUEST_TIMEOUT_MS = 30000;
-
 /**
- * The most HTTP requests one plan can send. The plan never retries a rejected
- * schema (schemaRetry false); only Anthropic may retry once, without a rejected
- * effort or thinking field. Callers that budget a run (eval/run-engine.mjs) read it here.
+ * The most HTTP requests one plan can send. Only Anthropic may repeat it once,
+ * without a rejected effort or thinking field. Callers that budget a run
+ * (eval/run-engine.mjs) read it here.
  */
 export function planMaxAttempts(provider) {
   return provider === 'anthropic' ? 2 : 1;
@@ -1921,8 +1904,6 @@ export async function planWindowWithCloud(pool, limit, settings, { signal = null
   const reasoningEffort = planReasoningEffort(provider, model);
   const identity = planJsonModeIdentity(settings);
   const jsonMode = await planNeedsJsonMode(identity, { readStore: recordUsage });
-  const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(new Error(`Provider request timed out after ${PLAN_REQUEST_TIMEOUT_MS / 1000}s`)), PLAN_REQUEST_TIMEOUT_MS);
   let response;
   try {
     response = await requestProviderJson(settings, {
@@ -1931,19 +1912,16 @@ export async function planWindowWithCloud(pool, limit, settings, { signal = null
       schemaName: 'tab_folders',
       jsonSchema: planJsonSchema(),
       geminiSchema: planGeminiSchema(),
-      exactOutputBudget: planRequestBudget(tabs.length, reasoningEffort, provider === 'anthropic' && !anthropicProfileKnown(model)),
+      outputBudget: planRequestBudget(tabs.length, reasoningEffort, planModelUnknown(provider, model)),
       reasoningEffort,
-      schemaRetry: false,
       jsonMode,
-      signal: anySignal([timeout.signal, signal]),
+      signal,
       recordUsage,
       onDispatch
     });
   } catch (error) {
     if (error?.schemaRejected) await rememberPlanJsonMode(identity, { persist: recordUsage });
     throw error;
-  } finally {
-    clearTimeout(timer);
   }
   trace.mark('plan_done', { rows: tabs.length, ms: response.latencyMs, shared: false });
   return {
