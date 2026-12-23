@@ -188,6 +188,10 @@ h1, h2, h3, p { margin: 0; }
 .note.wash-warn { background: var(--tint-warning); color: var(--text); }
 .note[data-type="warning"] { background: var(--tint-warning); color: var(--text); }
 .note[data-type="error"] { background: var(--tint-danger); color: var(--text); }
+.read-failure { border-top: 0; border-bottom: 1px solid var(--rule); }
+.notice-list { max-height: calc(6 * var(--lh-body) + 2 * var(--space-2)); margin: 0; padding: var(--space-2) 0 var(--space-2) var(--space-4); overflow-y: auto; overflow-wrap: anywhere; }
+/* Several text buttons in a row keep their washes apart. */
+.note > .lnk { margin: 0; }
 .pending-engine-note { border-top: 0; border-bottom: 1px solid var(--rule); }
 
 /* A chosen engine scrolls to its settings; its name, and the draft note when shown, stay in view above them. */
@@ -195,7 +199,7 @@ h1, h2, h3, p { margin: 0; }
 .pending-engine-note:not(.hidden) + .engine-detail > .provider-settings-box { scroll-margin-top: calc(4 * var(--lh-body) + 4 * var(--space-3)); }
 
 /* ---------- Change engine disclosure ---------- */
-details.engine-change > summary {
+details.engine-change > summary, details.engine-more > summary {
   display: flex;
   min-height: var(--target);
   align-items: center;
@@ -205,8 +209,9 @@ details.engine-change > summary {
   cursor: pointer;
   font-weight: var(--weight-semibold);
 }
-details.engine-change > summary:hover { background: var(--tint-hover); }
-details.engine-change > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
+details.engine-more > summary { border-top: .5px solid var(--hairline); color: var(--text-2); }
+details.engine-change > summary:hover, details.engine-more > summary:hover { background: var(--tint-hover); }
+details.engine-change > summary:focus-visible, details.engine-more > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
 
 /* ---------- Engine register ---------- */
 .provider-group-title {
@@ -267,6 +272,7 @@ details.provider-group > summary {
 }
 details.provider-group > summary::-webkit-details-marker { display: none; }
 details.engine-change > summary::before,
+details.engine-more > summary::before,
 details.provider-group > summary::before {
   content: "";
   width: 6px;
@@ -279,6 +285,7 @@ details.provider-group > summary::before {
   transition: transform var(--duration-ack) var(--ease-out);
 }
 details.engine-change[open] > summary::before,
+details.engine-more[open] > summary::before,
 details.provider-group[open] > summary::before { transform: rotate(45deg); }
 details.provider-group > summary:hover { background: var(--tint-hover); color: var(--text); }
 details.provider-group > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
@@ -296,6 +303,7 @@ details.provider-group > summary:focus-visible { outline: var(--focus-width) sol
 .ctl { display: flex; min-width: 0; flex-direction: column; gap: var(--space-1); }
 .ctl-switch { flex-direction: row; align-items: flex-start; gap: var(--space-3); padding-top: 10px; }
 .ctl-switch .switch { margin-top: 0; }
+.form-text { padding-top: var(--space-3); overflow-wrap: anywhere; }
 .form-help { color: var(--text-2); }
 .form-help.is-warning { color: var(--warning); }
 .sub-section { margin: 0; }
@@ -313,7 +321,6 @@ details.provider-group > summary:focus-visible { outline: var(--focus-width) sol
 }
 .form-input::placeholder { color: var(--text-2); }
 .form-input:hover, .form-select:hover { box-shadow: inset 0 0 0 1px var(--control-border-hover); }
-.form-input[readonly] { background: transparent; color: var(--text-2); }
 .form-select {
   padding-right: 36px;
   appearance: none;
@@ -526,7 +533,7 @@ kbd {
 /* ---------- Narrow forms: stack by the form's own width, not the window's ---------- */
 @container sheet-main (max-width: 40rem) {
   .form-group { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
-  .form-group > label, .form-label { padding-top: 0; }
+  .form-group > label, .form-label, .form-text { padding-top: 0; }
   .ctl-switch { padding-top: var(--space-1); }
   .api-key-row > .input-with-action, .model-picker-row > .form-select, .inline > .form-input { flex-basis: 100%; }
   .act { align-items: stretch; }
@@ -617,7 +624,7 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  details.engine-change > summary::before, details.provider-group > summary::before { transition: none; }
+  details.engine-change > summary::before, details.engine-more > summary::before, details.provider-group > summary::before { transition: none; }
 }
 
 @media (forced-colors: active) {
