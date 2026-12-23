@@ -63,7 +63,7 @@ The manifest declares Chrome 120 as the minimum Chrome version. Store listing an
 
 **Ungroup current window** removes groups; it does not restore duplicate tabs that were closed.
 
-The popup reports groups created, duplicates removed, tabs added by plan upkeep, a waiting late plan and any offline fallback. Settings keeps privacy-safe run diagnostics (engine, source, group sizes, tokens, latency, quality flags) and separate provider-request totals.
+The popup reports groups placed (new or kept), duplicates removed, tabs added by plan upkeep, a waiting late plan and any offline fallback. Settings keeps privacy-safe run diagnostics (engine, source, group sizes, tokens, latency, quality flags) and separate provider-request totals.
 
 ## Configure providers and rules
 

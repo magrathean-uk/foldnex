@@ -250,7 +250,7 @@ test('first-use cleanup needs no engine choice, and the setup card puts Offline 
 
   await fresh.byId('btnGroupTabs').click();
   assert.equal(fresh.sent.find(message => message.type === 'TRIGGER_GROUPING')?.windowId, 1);
-  assert.match(fresh.byId('statusMessage').textContent, /Created 2 groups/);
+  assert.match(fresh.byId('statusMessage').textContent, /Sorted into 2 groups/);
   assert.equal(fresh.sync.setupChoice, undefined);
 
   await fresh.choice('offline').click();
@@ -678,7 +678,7 @@ test('Anthropic without its host permission: the popup says access must be allow
   });
   await fallback.byId('btnGroupTabs').click();
   await sleep(10);
-  assert.match(fallback.byId('statusMessage').textContent, /Created 3 groups offline \(access not allowed; allow it in Settings\)/);
+  assert.match(fallback.byId('statusMessage').textContent, /Sorted into 3 groups offline \(access not allowed; allow it in Settings\)/);
 
   // A rejected request and an unreachable provider each say what happened.
   for (const [code, detail, words] of [
@@ -819,7 +819,7 @@ test('one created group uses singular in each cleanup outcome', async () => {
   ]) {
     const popup = await openPopup({ activeWindowId: 41, groupingResult: result });
     await popup.byId('btnGroupTabs').click();
-    assert.match(popup.byId('statusMessage').textContent, /Created 1 group(?:[ .;(])/);
+    assert.match(popup.byId('statusMessage').textContent, /Sorted into 1 group(?:[ .;(])/);
   }
 });
 
@@ -1001,10 +1001,10 @@ test('a partial cleanup says how many groups exist and what to do; a failed stat
   });
   await partial.byId('btnGroupTabs').click();
   const text = partial.byId('statusMessage').textContent;
-  assert.match(text, /2 of 5 groups created/);
+  assert.match(text, /2 of 5 groups placed/);
   assert.match(text, /Removed 1 duplicate tab/);
   assert.match(text, /Try again/);
-  assert.doesNotMatch(text, /Created 2 groups/);
+  assert.doesNotMatch(text, /Sorted into 2 groups/);
 
   const failed = await openPopup({
     sync: { provider: 'openai', setupChoice: 'cloud' },
@@ -1324,7 +1324,7 @@ test('busy refusals, setup changes, late-plan events and stale timers neither re
   popup.deliver({ type: 'OPERATION_STATE_CHANGED' });
   await sleep(30);
   assert.deepEqual(actionStates(popup), [false, false, false]);
-  assert.match(popup.byId('statusMessage').textContent, /Created 2 groups on this device/);
+  assert.match(popup.byId('statusMessage').textContent, /Sorted into 2 groups on this device/);
 });
 
 test('a busy refusal to a stale popup shows the running work instead of an error', async () => {
@@ -1372,14 +1372,14 @@ test('a result finished while the popup was closed is restored briefly, with acc
   assert.match(onlyRefused.byId('statusMessage').textContent, /^Removed no duplicate tabs \(2 tabs did not close when asked and stay open\)\.$/);
 
   const cloud = await open({ recent: recent('complete', { groupsCreated: 3, source: 'cloud-plan' }, { dispatched: true, provider: 'openai' }) });
-  assert.match(cloud.byId('statusMessage').textContent, /Created 3 groups from OpenAI's plan/);
+  assert.match(cloud.byId('statusMessage').textContent, /Sorted into 3 groups from OpenAI's plan/);
 
   const local = await open({ recent: recent('complete', { groupsCreated: 3, source: 'local' }) });
-  assert.match(local.byId('statusMessage').textContent, /Created 3 groups on this device/);
+  assert.match(local.byId('statusMessage').textContent, /Sorted into 3 groups on this device/);
   assert.doesNotMatch(local.byId('statusMessage').textContent, /OpenAI/);
 
   const fallback = await open({ recent: recent('complete', { groupsCreated: 3, source: 'offline-fallback', fallbackUsed: true, fallbackCode: 'timeout' }, { dispatched: true, provider: 'openai' }) });
-  assert.match(fallback.byId('statusMessage').textContent, /Created 3 groups offline \(AI timed out\)/);
+  assert.match(fallback.byId('statusMessage').textContent, /Sorted into 3 groups offline \(AI timed out\)/);
 
   const late = await open({ lateReply: true, recent: recent('complete', { groupsCreated: 3, source: 'plan-pending' }, { dispatched: true, provider: 'openai' }) });
   assert.match(late.byId('statusMessage').textContent, /still answering; its grouping will be offered here/);
@@ -1400,7 +1400,7 @@ test('a result is not restored over this popup\'s own action, and a private popu
     reply: withState({})
   });
   await own.byId('btnGroupTabs').click();
-  assert.match(own.byId('statusMessage').textContent, /Created 2 groups/);
+  assert.match(own.byId('statusMessage').textContent, /Sorted into 2 groups/);
 
   const priv = await openPopup({ incognito: true, activeWindowId: 5, reply: withState({}) });
   const asked = priv.sent.find(message => message.type === 'getOperationState');

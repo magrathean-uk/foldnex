@@ -187,7 +187,7 @@ test('a partly applied late grouping reports what exists and is not recorded as 
     assert.equal(result.reason, 'failed');
     assert.equal(result.outcome, 'partial');
     assert.equal(result.groupsCreated, offer.groups.length - 1);
-    assert.match(result.message, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups created`));
+    assert.match(result.message, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups placed`));
     assert.equal(result.groups.length, result.groupsCreated);
     assert.equal(await PlanOfferStore.get(707), null, 'a part-applied offer is spent');
     const stored = await WindowPlanStore.get(707);

@@ -1424,8 +1424,8 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     await listeners.actionClicked({ windowId: W });
     await sleep(40); // the worker does not wait for the toolbar to paint
     for (const id of wTabs) {
-      assert.match(textOf(id), /^\d+G$/, 'groups created, not tabs');
-      assert.match(toolbar.shown.get(id).title, /^Foldnex cleanup: created \d+ groups?/);
+      assert.match(textOf(id), /^\d+G$/, 'groups, not tabs');
+      assert.match(toolbar.shown.get(id).title, /^Foldnex cleanup: placed \d+ groups?/);
     }
     for (const id of otherTabs) assert.ok(!textOf(id), 'another window shows nothing');
     assert.ok(toolbar.texts.some(([, text]) => text === '...'), 'loading was shown');
@@ -1452,7 +1452,7 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     for (const id of otherTabs) assert.match(textOf(id), /^\d+G$/);
     assert.equal(textOf(wTabs[0]), '=', 'the result for the other window is not shown here');
 
-    // Apply: a stored offer is applied and reported as groups created.
+    // Apply: a stored offer is applied and reported as groups placed.
     Object.assign(sync, { provider: 'openai', groupingStrategy: 'task' });
     await chrome.storage.local.set({ openaiApiKey: 'test-only' });
     const groupable = getGroupableTabs(await chrome.tabs.query({ windowId: W }));
@@ -1468,7 +1468,7 @@ test('toolbar feedback reaches only the window that did the work, for a direct c
     await sleep(40); // the worker does not wait for the toolbar to paint
     assert.equal(applied.result.success, true);
     assert.equal(textOf(wTabs[0]), '2G');
-    assert.match(toolbar.shown.get(wTabs[0]).title, /^Foldnex late grouping: created 2 groups/);
+    assert.match(toolbar.shown.get(wTabs[0]).title, /^Foldnex late grouping: placed 2 groups/);
     assert.match(textOf(otherTabs[0]), /^\d+G$/, 'the other window still shows its own result');
 
     // Applying an offer that no longer exists is a neutral "nothing changed", not a success.

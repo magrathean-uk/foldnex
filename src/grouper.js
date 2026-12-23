@@ -1422,7 +1422,7 @@ export async function applyPlanOffer(windowId, settings = null) {
       reason: 'failed',
       outcome,
       message: created > 0
-        ? `${created} of ${total} groups created. Run cleanup again to retry.`
+        ? `${created} of ${total} groups placed. Run cleanup again to retry.`
         : 'Chrome refused the late grouping, so it was not applied.',
       groupsCreated: created,
       groupsAttempted: total,
@@ -2051,7 +2051,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   }
 
   const shortfall = incomplete
-    ? `Chrome applied only part of the grouping: ${groupsCreatedCount} of ${placement.attempted || groupsCreatedCount} groups created${placement.ungroupFailed > 0 ? `; ${placement.ungroupFailed} unplaced tabs could not be ungrouped` : ''}. Run cleanup again to retry.`
+    ? `Chrome applied only part of the grouping: ${groupsCreatedCount} of ${placement.attempted || groupsCreatedCount} groups placed${placement.ungroupFailed > 0 ? `; ${placement.ungroupFailed} unplaced tabs could not be ungrouped` : ''}. Run cleanup again to retry.`
     : null;
   return {
     success: true,
