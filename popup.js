@@ -22,7 +22,7 @@ import {
   resolveProviderEndpoint
 } from './src/ai-engine.js';
 import { isLocalOllama } from './src/background-classifier.js';
-import { findDuplicateTabs, getGroupableTabs } from './src/grouper.js';
+import { findDuplicateTabs, getGroupableTabs, usesPlanRequest } from './src/grouper.js';
 import { hasOpenaiProfile, loadSettings, saveEngineChoice } from './src/settings.js';
 
 // DOM elements
@@ -402,24 +402,34 @@ function closableDuplicates(tabs) {
 
 const tabsPhrase = n => plural(n, 'tab', 'tabs');
 
-/** The window line: what a click would close and group. */
+/**
+ * The window line: what a click would close and group, and the groups it would
+ * take apart. Foldnex cannot tell its own groups from ones made by hand, so it
+ * says so. An engine that asks for a plan may instead keep the groups (upkeep,
+ * or a late grouping still waiting).
+ */
 function windowLine(facts) {
   const scope = popupIncognito ? 'Private window' : 'This window';
   const { closing, kept, groupableAfter, loose, groups } = facts;
   // Groups are there already: a full cleanup sorts their tabs again too.
   const again = groups > 0 && groupableAfter >= 2;
+  const mayKeep = !popupIncognito && usesPlanRequest(loadedSettings || {});
+  const made = `${plural(groups, 'group', 'groups')}, ${groups === 1 ? 'even if you made it' : 'including any you made'}.`;
+  const sortsAgain = which => (mayKeep
+    ? `A cleanup may sort ${which} again and replace ${made}`
+    : `A cleanup sorts ${which} again and replaces ${made}`);
   let doing;
   if (closing > 0) {
     doing = `will close ${closing} duplicate ${closing === 1 ? 'tab' : 'tabs'}, `
       + (again
-        ? `then may sort the other ${groupableAfter} tabs again${loose > 0 ? ` (${loose} not in a group)` : ''}.`
+        ? `then ${mayKeep ? 'may sort' : 'sort'} the other ${groupableAfter} tabs again${loose > 0 ? ` (${loose} not in a group)` : ''} and replace ${made}`
         : groupableAfter >= 2
         ? `then group ${groupableAfter}.`
         : `leaving ${groupableAfter === 0 ? 'no groupable tab' : '1 groupable tab'}, so nothing is grouped.`);
   } else if (again) {
     doing = loose === 0
-      ? `already grouped, ${groupableAfter} tabs in ${plural(groups, 'group', 'groups')}. A cleanup may sort them again.`
-      : `${loose} of ${groupableAfter} tabs ${loose === 1 ? 'is' : 'are'} not in a group. A cleanup may sort all ${groupableAfter} again.`;
+      ? `already grouped, ${groupableAfter} tabs in ${plural(groups, 'group', 'groups')}. ${sortsAgain('them')}`
+      : `${loose} of ${groupableAfter} tabs ${loose === 1 ? 'is' : 'are'} not in a group. ${sortsAgain(`all ${groupableAfter}`)}`;
   } else if (groupableAfter >= 2) {
     doing = `no duplicates to close; will group ${groupableAfter} tabs.`;
   } else {
