@@ -12,6 +12,7 @@ import {
   WindowPlanStore,
   fingerprintTab,
   hashToken,
+  pageDigests,
   readResetEpoch,
   tabSetSignature
 } from './cache-engine.js';
@@ -198,21 +199,29 @@ function markPreferenceColors(before, after) {
 /**
  * Merge groups that share a name (case-insensitively). Tie-break: the first
  * group with an explicit colour wins; with none, the first group's colour.
+ * Groups without a name never merge. With `keepUserGroups` (a replayed plan,
+ * which can hold groups made by hand), neither do groups the user named.
  */
-export function mergeGroupsByName(groups) {
+export function mergeGroupsByName(groups, { keepUserGroups = false } = {}) {
   const byName = new Map();
+  const merged = [];
   for (const group of groups || []) {
     const key = String(group.name || '').toLowerCase();
-    const existing = byName.get(key);
+    const separate = !key.trim() || (keepUserGroups && group.nameSource === 'user');
+    const existing = separate ? null : byName.get(key);
     if (existing) {
       existing.tabIds = [...existing.tabIds, ...(group.tabIds || [])];
       if (!hasExplicitColor(existing) && hasExplicitColor(group)) {
         existing.color = group.color;
         existing.colorExplicit = true;
       }
-    } else byName.set(key, { ...group, tabIds: [...(group.tabIds || [])] });
+    } else {
+      const copy = { ...group, tabIds: [...(group.tabIds || [])] };
+      merged.push(copy);
+      if (!separate) byName.set(key, copy);
+    }
   }
-  return [...byName.values()];
+  return merged;
 }
 
 async function recordRun(run) {
@@ -300,26 +309,47 @@ export function classifyProviderFailure(error) {
   return { code: 'provider_error', detail: 'Provider request failed' };
 }
 
+function inTabGroup(tab) {
+  return Number.isInteger(tab?.groupId) && tab.groupId !== (chrome.tabGroups?.TAB_GROUP_ID_NONE ?? -1);
+}
+
 /**
- * Close redundant pages before grouping, as findDuplicateTabs chooses them.
+ * Close redundant pages before grouping, as findDuplicateTabs chooses them. A
+ * survivor in no tab group first joins the group of the copy that closes.
  * `closed` counts the copies that are gone, `refused` those still open after
  * Chrome was asked to close them (a "Leave site?" dialog, a tab being dragged).
  */
 export async function eliminateDuplicateTabs(tabs, windowId) {
   const incognito = Boolean(tabs.find(tab => tab.windowId === windowId)?.incognito);
   const inWindow = tab => tab.windowId === windowId && Boolean(tab.incognito) === incognito;
+  // Both copies as they are now, or null when the candidate must stay open.
+  const readPair = async (survivorId, candidateId, joined) => {
+    const liveCandidate = await chrome.tabs.get(candidateId);
+    // Re-read the distinct survivor immediately before each removal.
+    const liveSurvivor = await chrome.tabs.get(survivorId);
+    // The same choice again on the live pair: still one page, and still this
+    // copy to close. Joining a group moved the survivor, so its place in the
+    // strip no longer counts then.
+    const survivor = joined ? { ...liveSurvivor, index: -1 } : liveSurvivor;
+    const [live] = findDuplicateTabs([survivor, liveCandidate].filter(inWindow));
+    return live?.survivor.id === survivorId && live.closing.length > 0 ? { liveCandidate, liveSurvivor } : null;
+  };
 
   let closed = 0;
   let refused = 0;
   for (const { survivor, closing } of findDuplicateTabs(tabs.filter(inWindow))) {
+    let joined = false;
     for (const candidate of closing) {
       try {
-        const liveCandidate = await chrome.tabs.get(candidate.id);
-        // Re-read the distinct survivor immediately before each removal.
-        const liveSurvivor = await chrome.tabs.get(survivor.id);
-        // The same choice again on the live pair: still one page, and still this copy to close.
-        const [live] = findDuplicateTabs([liveSurvivor, liveCandidate].filter(inWindow));
-        if (live?.survivor.id !== survivor.id || live.closing.length === 0) continue;
+        const pair = await readPair(survivor.id, candidate.id, joined);
+        if (!pair) continue;
+        const { liveCandidate, liveSurvivor } = pair;
+        if (inTabGroup(liveCandidate) && !inTabGroup(liveSurvivor) && !liveSurvivor.pinned) {
+          // Before the removal: a group closes with its last tab.
+          await chrome.tabs.group({ groupId: liveCandidate.groupId, tabIds: [survivor.id] });
+          joined = true;
+          if (!await readPair(survivor.id, candidate.id, joined)) continue;
+        }
       } catch {
         // A tab can disappear or change while grouping is in progress.
         continue;
@@ -609,6 +639,17 @@ async function fingerprintsOf(tabs) {
   return new Map(tabs.map((tab, index) => [tab.id, values[index]]));
 }
 
+/** Short [address, title] digests of tabs, by tab id. */
+async function pagesOf(tabs) {
+  const values = await Promise.all(tabs.map(pageDigests));
+  return new Map(tabs.map((tab, index) => [tab.id, values[index].map(digest => digest.slice(0, DIGEST_CHARS))]));
+}
+
+/** The placements WindowPlanStore keeps: [tabId, groupId] pairs with the page each tab was placed for. */
+function withPages(tabGroups, pages) {
+  return tabGroups.filter(([id]) => pages.has(id)).map(([id, groupId]) => [id, groupId, ...pages.get(id)]);
+}
+
 /**
  * The model plan that upkeep counts against: each unlocked tab it covers with
  * a short digest of its title and address, and its groups without locked
@@ -726,88 +767,108 @@ function createStripEditor() {
 
 /**
  * Upkeep on the strip as it is. When the stored plan's groups are on the
- * strip (matched to live groups by member overlap), only the new tabs that
- * are still ungrouped are placed: each joins the live group matching the plan
- * group attachTabs chose, or the live Review Later group (whatever the user
- * named it). A Review Later, rule or Socials group that is not on the strip is
- * made while a slot is free. Tabs in `moves` changed their rule or Socials
- * owner (ownerChanges) and move even when grouped; a plan group that is gone
- * because a rule took all its tabs is made again for the tabs the rule let go,
- * while a slot is free. `updates` are rules whose name or colour changed, and
- * their live group follows. No other tab moves, no other group is recreated or
- * renamed. Returns null only when the strip has no tab group at all; the
- * caller then applies the groups as on any click. `reviewIds` are the stored
- * plan's Review Later tabs; `stale` in the result are tabs whose group Chrome
- * did not let follow its rule.
+ * strip (matched to live groups by member overlap), only three kinds of tab
+ * are placed: new tabs that are still ungrouped, tabs that navigated to
+ * another page while in the group Foldnex put them in, and tabs in `moves`,
+ * whose rule or Socials owner changed (ownerChanges). Each joins the live group
+ * matching the plan group attachTabs chose, or the live Review Later group
+ * (whatever the user named it). A Review Later, rule or Socials group that is
+ * not on the strip is made while a slot is free, and so is a plan group that is
+ * gone because a rule took all its tabs, for the tabs the rule let go. With no
+ * such place a grouped tab stays where it is. `updates` are rules whose name or
+ * colour changed, and their live group follows. No other tab moves, no other
+ * group is recreated or renamed. Returns null only when the strip has no tab
+ * group at all; the caller then applies the groups as on any click.
+ * `reviewGroupId` and `placements` are the stored plan's (WindowPlanStore),
+ * `pages` the tabs' pages now (pagesOf); `stale` in the result are tabs whose
+ * group Chrome did not let follow its rule.
  */
-async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Set(), moves = new Map(), updates = [], incognito = false, collapse = false, edit = createStripEditor() } = {}) {
+async function placeUpkeepOnStrip(groups, newIds, windowId, {
+  reviewGroupId = null, placements = [], pages = new Map(), moves = new Map(), updates = [],
+  incognito = false, collapse = false, edit = createStripEditor()
+} = {}) {
   const read = async () => getGroupableTabs((await chrome.tabs.query({ windowId })).filter(tab => Boolean(tab.incognito) === incognito));
-  const ungrouped = tab => !Number.isInteger(tab.groupId) || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE;
+  const ungrouped = tab => !inTabGroup(tab);
+  const sameName = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
   let live = await read();
   const liveGroups = await chrome.tabGroups.query({ windowId }).catch(() => []);
   const membersOf = new Map(liveGroups.map(group => [group.id, new Set(live.filter(tab => tab.groupId === group.id).map(tab => tab.id))]));
+  const liveById = new Map(live.map(tab => [tab.id, tab]));
+  const liveTitles = new Map(liveGroups.map(group => [group.id, group.title]));
 
-  // One live group per plan group, largest member overlap first.
+  // Tabs on another page since Foldnex put them in the group they are still
+  // in: address and title both changed. One that changes alone (an unread
+  // count, a map rewriting its address) is still the same page, and a tab the
+  // user put in its group is theirs.
+  const stored = new Map(placements.map(entry => [entry[0], entry]));
+  const stillPlaced = tab => !ungrouped(tab) && stored.get(tab.id)?.[1] === tab.groupId;
+  const navigated = new Set(live.filter(tab => {
+    const [, , address, title] = stored.get(tab.id) || [];
+    const page = pages.get(tab.id);
+    return stillPlaced(tab) && page && page[0] !== address && page[1] !== title;
+  }).map(tab => tab.id));
+
+  const liveFor = new Map();
+  const usedLive = new Set();
+  const match = (index, liveId) => { liveFor.set(index, liveId); usedLive.add(liveId); };
+  const findLive = test => liveGroups.find(group => !usedLive.has(group.id) && membersOf.get(group.id).size > 0 && test(group));
+
+  // Review Later is the group Foldnex made for it, whatever its name now, else
+  // the group with that name. Its members do not identify it: the user may
+  // have dragged them into a group of their own.
+  const reviewIndex = groups.findIndex(isReviewPlanGroup);
+  const liveReview = findLive(group => group.id === reviewGroupId) || findLive(group => sameName(group.title, REVIEW_GROUP_NAME));
+  if (reviewIndex >= 0 && liveReview) match(reviewIndex, liveReview.id);
+
+  // One live group per other plan group, largest member overlap first. A tab
+  // on another page, or with another owner, still sits in its old group: no
+  // evidence for the new one.
   const pairs = [];
   groups.forEach((group, index) => {
+    if (index === reviewIndex) return;
     for (const [liveId, members] of membersOf) {
-      // A tab whose owner changed still sits in its old group: no evidence for the new one.
-      const overlap = group.tabIds.filter(id => members.has(id) && !moves.has(id)).length;
+      const overlap = group.tabIds.filter(id => members.has(id) && !navigated.has(id) && !moves.has(id)).length;
       if (overlap > 0) pairs.push({ index, liveId, overlap });
     }
   });
   pairs.sort((a, b) => b.overlap - a.overlap || a.index - b.index || a.liveId - b.liveId);
-  const liveFor = new Map();
-  const usedLive = new Set();
   for (const { index, liveId } of pairs) {
-    if (liveFor.has(index) || usedLive.has(liveId)) continue;
-    liveFor.set(index, liveId);
-    usedLive.add(liveId);
+    if (!liveFor.has(index) && !usedLive.has(liveId)) match(index, liveId);
   }
-  // Full reapplication only on an empty strip; any group on it, even one
+  // A strip without a single group is regrouped in full. Any live group, even
   // unrelated to the plan, keeps upkeep to placing new tabs.
   if (!live.some(tab => !ungrouped(tab))) return null;
 
-  const reviewIndex = groups.findIndex(isReviewPlanGroup);
-  if (reviewIndex >= 0 && !liveFor.has(reviewIndex)) {
-    const review = liveGroups.find(group => !usedLive.has(group.id) && membersOf.get(group.id).size > 0
-      && (String(group.title || '').toLowerCase() === REVIEW_GROUP_NAME.toLowerCase()
-        || [...membersOf.get(group.id)].some(id => reviewIds.has(id))));
-    if (review) {
-      liveFor.set(reviewIndex, review.id);
-      usedLive.add(review.id);
-    }
+  // With no member to match, a rule or Socials group is known by its name, and
+  // a plan group by its name when a navigated tab that belongs to it is in it.
+  groups.forEach((group, index) => {
+    if (liveFor.has(index)) return;
+    const named = findLive(item => sameName(item.title, group.name)
+      && (isLockedPlanGroup(group) || group.tabIds.some(id => navigated.has(id) && membersOf.get(item.id).has(id))));
+    if (named) match(index, named.id);
+  });
+  // A navigated tab whose new page belongs to the group it is in stays there.
+  for (const [index, liveId] of liveFor) {
+    for (const id of groups[index].tabIds) if (liveById.get(id)?.groupId === liveId) navigated.delete(id);
   }
 
-  // A rule or Socials group with no member to match is known by its name.
-  const sameName = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
-  groups.forEach((group, index) => {
-    if (!isLockedPlanGroup(group) || liveFor.has(index)) return;
-    const named = liveGroups.find(item => !usedLive.has(item.id) && membersOf.get(item.id).size > 0 && sameName(item.title, group.name));
-    if (!named) return;
-    liveFor.set(index, named.id);
-    usedLive.add(named.id);
-  });
-
-  const liveById = new Map(live.map(tab => [tab.id, tab]));
   const fresh = new Set(newIds);
-  const liveTitles = new Map(liveGroups.map(group => [group.id, group.title]));
   // A tab a rule now claims moves from any group. A tab its rule let go moves
   // only out of that rule's group: elsewhere the user put it there.
   const mayMove = tab => {
     if (ungrouped(tab)) return fresh.has(tab.id);
+    if (navigated.has(tab.id)) return true;
     if (!moves.has(tab.id)) return false;
     const from = moves.get(tab.id);
     return from === null || sameName(liveTitles.get(tab.groupId), from);
   };
   /** Whether one of these tabs for a plan group is still in the group of a rule that let it go. */
   const released = ids => ids.some(id => moves.has(id) && !ungrouped(liveById.get(id)));
-  const moved = new Set();
-  const joined = new Set();
+  // Tabs placed by this click, with the group each joined.
+  const joined = new Map();
   /** Live groups that still hold a tab once these have left. */
-  const occupied = leaving => liveGroups.filter(({ id }) => joined.has(id)
-    || [...membersOf.get(id)].some(tabId => !moved.has(tabId) && !leaving.includes(tabId))).length;
-  const made = [];
+  const occupied = leaving => liveGroups.filter(({ id }) => [...joined.values()].includes(id)
+    || [...membersOf.get(id)].some(tabId => !joined.has(tabId) && !leaving.includes(tabId))).length;
   const stale = [];
   let attached = 0;
   let reviewed = 0;
@@ -856,8 +917,7 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
           }
           await chrome.tabs.group({ groupId: liveId, tabIds: joining });
         });
-        joining.forEach(id => moved.add(id));
-        if (joining.length > 0) joined.add(liveId);
+        joining.forEach(id => joined.set(id, liveId));
         if (index === reviewIndex) reviewed += joining.length;
         else attached += joining.length;
       } catch (error) {
@@ -869,10 +929,11 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
       created += result.created;
       if (result.created > 0) {
         // A tab that left while Chrome refused the change is not in the new group.
-        const placedIds = result.tabGroups.map(([id]) => id);
-        placedIds.forEach(id => moved.add(id));
-        made.push({ ids: placedIds, group });
-        if (index === reviewIndex) reviewed += placedIds.length;
+        for (const [id, groupId] of result.tabGroups) {
+          joined.set(id, groupId);
+          liveFor.set(index, groupId);
+        }
+        if (index === reviewIndex) reviewed += result.confirmedTabs;
       } else if (result.failed > 0) unplaced.push(...ids);
     } else {
       // Its plan group is not on the strip, or no slot is free: left where it is.
@@ -889,13 +950,29 @@ async function placeUpkeepOnStrip(groups, newIds, windowId, { reviewIds = new Se
   for (const liveId of new Set(live.filter(tab => !ungrouped(tab)).map(tab => tab.groupId))) {
     const tabIds = live.filter(tab => tab.groupId === liveId).map(tab => tab.id);
     const shown = titles.get(liveId);
-    const plan = planFor.get(liveId) || made.find(entry => entry.ids.some(id => tabIds.includes(id)))?.group || groups.find(group => isReviewPlanGroup(group) && tabIds.some(id => group.tabIds.includes(id)));
+    const plan = planFor.get(liveId);
     const name = String(shown?.title || '').trim();
     placed.push(plan
       ? { ...plan, name: name || plan.name, color: shown?.color || plan.color, tabIds }
       : { name, color: shown?.color || 'grey', colorExplicit: Boolean(shown?.color), tabIds, kind: 'folder', nameSource: 'user' });
   }
-  return { groups: placed, created, attached, review: reviewed, unplaced, stale };
+  // What Foldnex placed and the user has not moved since. A navigated tab that
+  // found no place keeps the page it was placed for, so a later click retries.
+  const kept = live.filter(tab => joined.get(tab.id) === tab.groupId || stillPlaced(tab));
+  const waiting = tab => navigated.has(tab.id) && joined.get(tab.id) !== tab.groupId;
+  return {
+    groups: placed,
+    created,
+    attached,
+    review: reviewed,
+    unplaced,
+    stale,
+    reviewGroupId: liveFor.get(reviewIndex) ?? liveReview?.id ?? null,
+    placements: [
+      ...withPages(kept.filter(tab => !waiting(tab)).map(tab => [tab.id, tab.groupId]), pages),
+      ...kept.filter(waiting).map(tab => stored.get(tab.id))
+    ]
+  };
 }
 
 // Per window: the plan request that missed its click's deadline, until it
@@ -999,11 +1076,16 @@ function sameMembership(a, b) {
   return JSON.stringify(a || null) === JSON.stringify(b || null);
 }
 
-/** The identity a plan is bound to: tab set, engine scope and locked partition. */
+/**
+ * The identity a plan is bound to: tab set, engine scope and locked partition.
+ * A late plan is bound to `signature` (tab IDs and addresses); an applied plan
+ * is reused only for `tabSet`, which counts titles too.
+ */
 async function planBinding(groupableTabs, locked, cacheScope) {
   const signature = await tabSetSignature(groupableTabs);
+  const tabSet = await tabSetSignature(groupableTabs, { titles: true });
   const lockedKey = lockedPartitionKey(locked);
-  return { signature, scope: cacheScope, locked: lockedKey, owners: ownersKey(ownerEntries(locked)), key: `${signature}|${cacheScope}|${lockedKey}` };
+  return { signature, tabSet, scope: cacheScope, locked: lockedKey, owners: ownersKey(ownerEntries(locked)), key: `${signature}|${cacheScope}|${lockedKey}` };
 }
 
 /** A window's tabs, or null for a private or empty window. Read before any store. */
@@ -1016,9 +1098,9 @@ async function readWindowTabs(windowId) {
 
 /**
  * Whether a stored offer still fits the window and the current settings: the
- * same tab set (IDs, full URLs, titles), a plan engine with the same scope,
- * the same locked partition and the tab-group membership left by the local
- * result.
+ * same tab set (IDs and full URLs; a title may change by itself), a plan
+ * engine with the same scope, the same locked partition and the tab-group
+ * membership left by the local result.
  */
 async function offerStillValid(offer, groupable, settings) {
   if (!offer || !groupable?.length || !usesPlanRequest(settings)) return false;
@@ -1316,7 +1398,7 @@ export async function applyPlanOffer(windowId, settings = null) {
   const live = liveTabs ? getGroupableTabs(liveTabs) : null;
   if (!await offerStillValid(offer, live, effectiveSettings) || await readResetEpoch() !== epoch) return changed();
   cancelPlanWork(offer.windowId);
-  const { created, failed, attempted, skipped, titleFailed, outcome, placedGroups } = await placeGroups(groups, offer.windowId, {
+  const { created, failed, attempted, skipped, titleFailed, outcome, placedGroups, tabGroups, reviewGroupId } = await placeGroups(groups, offer.windowId, {
     incognito: false,
     collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
     liveTabs
@@ -1346,8 +1428,10 @@ export async function applyPlanOffer(windowId, settings = null) {
   const { locked: liveLocked } = await buildLockedGroups(live);
   await WindowPlanStore.put(offer.windowId, {
     K: MAX_GROUPS, signature: planSignature(groups), groups,
-    applied: { tabSet: offer.signature, scope: offer.scope, locked: ownersKey(ownerEntries(liveLocked)), groups },
-    base: { scope: offer.scope, ...planBase(groups, await fingerprintsOf(live), liveLocked) }
+    applied: { tabSet: await tabSetSignature(live, { titles: true }), scope: offer.scope, locked: ownersKey(ownerEntries(liveLocked)), groups },
+    base: { scope: offer.scope, ...planBase(groups, await fingerprintsOf(live), liveLocked) },
+    reviewGroupId,
+    placements: withPages(tabGroups, await pagesOf(live))
   }, { epoch });
   await ExactResultCache.put(await ExactResultCache.makeContext(live, offer.scope), groups, { epoch });
   const { provider, requestedModel } = getRunScope(effectiveSettings);
@@ -1540,6 +1624,8 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
   let binding = null;
   let localEmbedding = null;
   let fingerprints = null;
+  let pages = new Map();
+  let storedPlan = null;
   let storedApplied = null;
   let storedBase = null;
   let upkeep = null;
@@ -1595,10 +1681,11 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     if (planEngine && !isIncognitoWindow) {
       binding = await planBinding(groupableTabs, locked, cacheScope);
       fingerprints = await fingerprintsOf(groupableTabs);
-      const record = await WindowPlanStore.get(resolvedWindowId);
-      storedApplied = record?.applied || null;
+      pages = await pagesOf(groupableTabs);
+      storedPlan = await WindowPlanStore.get(resolvedWindowId);
+      storedApplied = storedPlan?.applied || null;
       // The last model plan for this engine scope, whatever has been applied since.
-      storedBase = record?.base?.scope === binding.scope ? record.base : null;
+      storedBase = storedPlan?.base?.scope === binding.scope ? storedPlan.base : null;
     }
 
     // C4 for plan engines: the plan applied to this unchanged window (a model
@@ -1606,7 +1693,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     // cleared it. Other local results carry no binding and are never reused here.
     if (finalGroups.length === 0 && binding) {
       const applied = storedApplied;
-      if (applied && applied.tabSet === binding.signature && applied.scope === binding.scope && applied.locked === binding.owners) {
+      if (applied && applied.tabSet === binding.tabSet && applied.scope === binding.scope && applied.locked === binding.owners) {
         const copies = applied.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
         finalGroups = await overlayRememberedNames(copies, groupableTabs, exactCacheContext, labelScope);
         resultSource = 'stored-plan';
@@ -1674,14 +1761,13 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
           unplacedTabIds = upkeep.unplaced;
           // The tabs this click places: new tabs, rule or Socials tabs the
           // last applied result did not place, and tabs a rule now claims.
-          // Review Later as stored.
           const lockedNew = locked.flatMap(group => group.tabIds || [])
             .filter(id => moves.get(id) === null || (!appliedIds.has(id) && !ownedBefore.has(id)));
           Object.assign(upkeep, { moves, updates, previousOwners });
           // A new tab the last result already placed is not placed again (the
           // user may have dragged it out); it still counts as new against the base.
+          // One that moved to another page since is found by placeUpkeepOnStrip.
           upkeep.newIds = [...new Set([...upkeep.freshIds.filter(id => !appliedIds.has(id)), ...lockedNew])];
-          upkeep.reviewIds = new Set((storedApplied?.groups || []).filter(isReviewPlanGroup).flatMap(group => group.tabIds || []));
           resultSource = 'plan-upkeep';
           labelSources = { ...labelSources, tokenAttach: upkeep.attached, review: upkeep.review };
           trace.mark('plan_upkeep', { fresh: upkeep.fresh, attached: upkeep.attached, review: upkeep.review });
@@ -1734,7 +1820,9 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
         group.name !== before[index]?.name ? { ...group, nameSource: 'user' } : group
       ));
     }
-    finalGroups = mergeGroupsByName(finalGroups);
+    // A stored plan holds the strip as the last click left it, so groups the
+    // user made or named there are not merged when it is replayed.
+    finalGroups = mergeGroupsByName(finalGroups, { keepUserGroups: resultSource === 'stored-plan' });
     // A model plan keeps the measured policy: MAX_GROUPS in total is its only
     // cap, so the compactness target does not apply to it or its cached copy.
     const keepsPlan = planEngine && (planApplied || ['exact-cache', 'stored-plan', 'plan-upkeep'].includes(resultSource));
@@ -1756,7 +1844,7 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       // Only an applied model plan, or its upkeep, may be reused for its
       // unchanged window. Upkeep keeps counting against the last model plan.
       applied: keepsPlan && binding ? {
-        tabSet: binding.signature,
+        tabSet: binding.tabSet,
         scope: binding.scope,
         locked: binding.owners,
         groups: finalGroups
@@ -1796,7 +1884,9 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
     // (Chrome refused part of it, or a local result replaced it), and all of it
     // is placed.
     const onStrip = upkeep && storedApplied ? await placeUpkeepOnStrip(finalGroups, upkeep.newIds, resolvedWindowId, {
-      reviewIds: upkeep.reviewIds,
+      reviewGroupId: storedPlan?.reviewGroupId,
+      placements: storedPlan?.placements,
+      pages,
       moves: upkeep.moves,
       updates: upkeep.updates,
       collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
@@ -1815,6 +1905,8 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
         planForStore.groups = finalGroups;
         planForStore.signature = planSignature(finalGroups);
         if (planForStore.applied) planForStore.applied.groups = finalGroups;
+        planForStore.reviewGroupId = onStrip.reviewGroupId;
+        planForStore.placements = onStrip.placements;
       }
     } else {
       const placed = await placeGroups(finalGroups, resolvedWindowId, {
@@ -1824,6 +1916,14 @@ async function groupWindow(windowId, settings, budget, budgetMs, { onPlanOffer =
       });
       groupsCreatedCount = placed.created;
       placement = { ...placement, ...placed };
+      if (planForStore) {
+        planForStore.reviewGroupId = placed.reviewGroupId;
+        // A replayed plan can hold tabs the user grouped: only those Foldnex
+        // had placed stay its placements, for the page each was placed for.
+        planForStore.placements = withPages(placed.tabGroups, resultSource === 'stored-plan'
+          ? new Map((storedPlan?.placements || []).map(([id, , ...page]) => [id, page]))
+          : pages);
+      }
       // An incomplete placement shows the groups that exist, not the plan.
       if (placed.failed > 0 || placed.titleFailed > 0) {
         plannedGroups = finalGroups;
@@ -2163,8 +2263,9 @@ async function placeGroups(finalGroups, windowId, { incognito = false, collapse 
     titleFailed,
     confirmedTabs,
     placedGroups: placed.map(entry => entry.group),
-    // The strip as placed: each tab with its tab group.
+    // The strip as placed: each tab with its tab group, and Review Later's.
     tabGroups: placed.flatMap(entry => entry.tabIds.map(id => [id, entry.groupId])),
+    reviewGroupId: placed.find(entry => entry.group.kind === 'review')?.groupId ?? null,
     outcome: changeOutcome({ attempted, confirmed: confirmedGroups, failed: groupsFailed, issues: titleFailed })
   };
 }

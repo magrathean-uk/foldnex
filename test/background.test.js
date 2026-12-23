@@ -1574,7 +1574,8 @@ test('WAIT goes when Ungroup or a new cleanup cancels the late request', async (
 
     tabs.forEach(tab => { tab.title += ' again'; });
     await lateClick();
-    tabs.forEach(tab => { tab.title += ' and again'; });
+    // A title that changes by itself keeps the late request; another page does not.
+    tabs.forEach(tab => { tab.url += '/next'; });
     const sent = plan.requests.length;
     const second = message({ type: 'TRIGGER_GROUPING', windowId: W });
     assert.ok(await waitFor(() => plan.requests.length > sent));

@@ -151,3 +151,49 @@ test('a close that hangs, answers without closing or is refused is not counted, 
     assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3, 4]);
   }
 });
+
+/** The fixture with copy 1 inactive, and tabs.group as in Chrome: a tab that joins a group moves beside it. */
+function groupedFixture(values, onGroup = () => {}) {
+  const { tabs, initial } = fixture();
+  values.forEach((value, i) => { for (const list of [tabs, initial]) Object.assign(list[i], { active: false, groupId: -1 }, value); });
+  const joins = [];
+  chrome.tabs.group = async ({ groupId, tabIds }) => {
+    joins.push([groupId, tabIds]);
+    onGroup(tabs);
+    for (const id of tabIds) Object.assign(tabs.find(tab => tab.id === id), { groupId, index: 9 });
+    return groupId;
+  };
+  return { tabs, initial, joins };
+}
+
+test('an ungrouped survivor joins the group of the copy that closes', async () => {
+  const { tabs, initial, joins } = groupedFixture([{}, { groupId: 5 }, { groupId: 6 }]);
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 2, refused: 0 });
+  assert.deepEqual(joins, [[5, [1]]], 'once in a group it stays there');
+  assert.deepEqual(tabs.map(tab => [tab.id, tab.groupId]), [[1, 5]]);
+});
+
+test('a survivor that is grouped or pinned joins nothing, nor does one whose copy is in another or a private window', async () => {
+  for (const [values, closed] of [
+    [[{ groupId: 4 }, { groupId: 5 }, { groupId: 5 }], 2],
+    [[{ pinned: true }, { groupId: 5 }, { groupId: 5 }], 2],
+    [[{}, { groupId: 5, windowId: 8 }, { groupId: 6, incognito: true }], 0]
+  ]) {
+    const { initial, joins } = groupedFixture(values);
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed, refused: 0 });
+    assert.deepEqual(joins, []);
+  }
+});
+
+test('a copy that changes while the survivor joins its group stays open, and so does one whose group refuses the survivor', async () => {
+  for (const change of [
+    tabs => { tabs[1].active = true; },
+    tabs => { tabs[1].url = 'https://elsewhere.test/'; },
+    tabs => { tabs[0].pendingUrl = 'https://elsewhere.test/'; },
+    () => { throw new Error('Tabs cannot be edited right now (user may be dragging a tab).'); }
+  ]) {
+    const { tabs, initial } = groupedFixture([{}, { groupId: 5 }, { url: 'https://example.test/third' }], change);
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 0 });
+    assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+  }
+});
