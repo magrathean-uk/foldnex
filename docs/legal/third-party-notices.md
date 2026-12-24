@@ -5,7 +5,7 @@ covering the rest of the source.
 
 ## Material Symbols Rounded font
 
-The packaged runtime archive includes `icons/material-symbols-rounded.ttf`. Its accompanying licence is the unmodified Apache License 2.0 text in [icons/material-symbols-LICENSE.txt](../../icons/material-symbols-LICENSE.txt).
+The packaged runtime archive includes `icons/material-symbols-rounded.ttf`. The file is not the original: it is a subset of Google's Material Symbols Rounded, version 2.972, from [google/material-design-icons](https://github.com/google/material-design-icons), reduced to ten icons. [Icons and marks](../development/icons.md#the-icon-font) lists the icons and the SHA-256 of the file. Its accompanying licence is the unmodified Apache License 2.0 text in [icons/material-symbols-LICENSE.txt](../../icons/material-symbols-LICENSE.txt).
 
 Retain that licence with the font in source and distributed extension archives.
 
