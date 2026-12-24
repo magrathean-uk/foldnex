@@ -150,12 +150,13 @@ Cloud providers are optional and require reviewer-supplied credentials. Choosing
 Steps 1–6 prepare a candidate archive.
 
 1. Run `npm test`, `npm run check`, `git diff --check --merge-base origin/main` and `node scripts/browser-check.mjs`, which needs Chrome for Testing.
-2. When the meaning of the privacy policy or the terms changed, set the effective date and version at the top of that document. Read both dates again before each submission.
+2. When the meaning of the privacy policy or the terms changed, set the effective date and version at the top of that document. Read both dates again before each submission. The effective date must be the day of the release. The Magrathean website publishes its own copies of the privacy policy and the terms, so give both copies the same text when the version is published.
 3. Check out the tag of the version and run `npm run package:store`. It refuses uncommitted changes and any other commit. Before the tag exists, `npm run package:store -- --trial` builds a trial archive with the short commit in its name; never submit that one.
 4. Confirm `dist/foldnex-<manifest-version>.zip` passes ZIP integrity checks and its runtime file list matches `scripts/package-store.sh`, including Foldnex's own `LICENSE` and the font and word-table licences. The `.sha256` file and the archive's comment (`unzip -z`) name the commit it was made from; record both with the submission. ZIP integrity does not establish browser acceptance.
-5. Load the ZIP's extracted contents as an unpacked extension and exercise the reviewer path in a current Chrome release, including Chrome's prompt for an engine's host.
-6. Compare the listing copy and the pictures in `store-assets/screenshots` with the package, and update the listing's description and screenshots in the dashboard.
+5. Load the ZIP's extracted contents as an unpacked extension and exercise the reviewer path in a current Chrome release, including Chrome's prompt for an engine's host. Open the popup once from the toolbar icon in a normal Chrome window and choose an engine there once, because Chrome's question about access does not appear in the automatic check. On a Mac, also try the shortcut Control+Shift+G.
+6. Compare the listing copy and the pictures in `store-assets/screenshots` with the package, and update the listing's description and screenshots in the dashboard. Paste the description and the other texts from this file and replace the pictures: on 22 December 2026 the store still showed an older description, which said that Auto-group sends the title and address hint of new tabs to the cloud provider and advertised Chrome Gemini Nano, background preparation and Cloud economy. All of that ended with 2.1.0.
 7. In the existing item's Developer Dashboard, inspect Package and Status before uploading. Keep the current listing, privacy and distribution settings unless the candidate requires a factual correction. Submit for mandatory review with publication on approval when authorised.
+8. Make the GitHub release for the version's tag, after the separate approval it needs. Version 2026.12.1 has a tag but no release, so the releases page still shows 2026.12.0 as the latest.
 
 ### Chrome Web Store API v2 with a service account
 
