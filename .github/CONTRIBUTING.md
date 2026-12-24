@@ -2,7 +2,7 @@
 
 Start with a [bug report or feature request](https://github.com/magrathean-uk/foldnex/issues). Explain the tab-management problem and a small, reproducible example. Use synthetic titles and URLs instead of a real browsing session.
 
-Read [Licensing](../docs/legal/licensing.md) and the existing [Terms](../docs/legal/terms.md) before preparing code changes. The source code is MIT-licensed (see [LICENSE](../LICENSE)); these are working conventions, not a separate contribution licence. Reporting a problem does not require a patch.
+Read [Licensing](../docs/legal/licensing.md) and the existing [Terms](../docs/legal/terms.md) before preparing code changes. By contributing you license your contribution under this repository's MIT licence and confirm that you have the right to do so. Sign off every commit (`git commit -s`). See the [legal notice](https://github.com/magrathean-uk/.github/blob/main/LEGAL.md). Reporting a problem does not require a patch.
 
 ## Development
 
