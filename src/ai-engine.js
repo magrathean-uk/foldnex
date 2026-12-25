@@ -45,7 +45,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     mode: 'anthropic',
     baseUrl: ANTHROPIC_API_BASE,
     hostPermission: 'https://api.anthropic.com/*',
-    defaultModel: 'claude-opus-5-5'
+    defaultModel: 'claude-sonnet-5-5'
   },
   openai: {
     name: 'OpenAI',

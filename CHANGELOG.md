@@ -2,6 +2,10 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
+## Unreleased
+
+- New Anthropic setups default to Claude Sonnet 5.5 with thinking off instead of Claude Opus 5.5: in the November 2026 measurements it cost about half as much per window, answered slightly sooner at the median but slower on the largest windows, and scored 0.84 against 0.88. A saved model is not changed.
+
 ## 2026.12.2
 
 Prepared on 23 December 2026 with the corrections from the December 2026 review. No permission is added. Access to the engines' addresses is no longer part of the installation: Chrome asks when you choose an engine, and access you already gave stays.
