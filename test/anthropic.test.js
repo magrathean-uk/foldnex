@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  engineSettings,
   ANTHROPIC_API_BASE,
   clearAnthropicCatalogProfiles,
   anthropicAnswerText,
@@ -182,11 +183,17 @@ test('the endpoint is fixed: no saved or synced override reaches the key, and re
       assert.equal(options.headers['anthropic-dangerous-direct-browser-access'], 'true');
       assert.equal(options.headers.Authorization, undefined, 'the key goes only in x-api-key');
     }
-    assert.equal(api.requests[0].options.headers['anthropic-beta'], 'server-side-fallback-2026-07-01', 'Opus 5.5 default model with fallback');
-    assert.equal(api.requests[0].payload.model, 'claude-opus-5-5');
+    assert.equal(api.requests[0].options.headers['anthropic-beta'], 'server-side-fallback-2026-07-01', 'Sonnet 5.5 default model with fallback');
+    assert.equal(api.requests[0].payload.model, 'claude-sonnet-5-5');
+    assert.deepEqual(api.requests[0].payload.thinking, { type: 'between_tools' }, 'the setting that was measured');
   } finally {
     api.restore();
   }
+});
+
+test('a saved Claude model is kept; only an unsaved one gets the default', () => {
+  assert.equal(engineSettings({ anthropicModel: 'claude-opus-5-5' }, 'anthropic').model, 'claude-opus-5-5');
+  assert.equal(engineSettings({}, 'anthropic').model, 'claude-sonnet-5-5');
 });
 
 test('answer parsing: the text after any fallback block counts, thinking never does', () => {
@@ -327,7 +334,7 @@ test('with the permission one plan request groups the window; a private window s
   try {
     const result = await executeTabGrouping(952, ANTHROPIC);
     assert.equal(result.source, 'cloud-plan');
-    assert.equal(result.model, 'claude-opus-5-5');
+    assert.equal(result.model, 'claude-sonnet-5-5');
     assert.equal(api.requests.length, 1);
     assert.deepEqual(new Set(result.groups.map(group => group.name)), new Set(['Side Project', 'Japan Holiday']));
   } finally {
@@ -747,7 +754,8 @@ test('M2: a 401 whose error metadata is malformed still reports its HTTP status,
 });
 
 test('M3: an empty or invalid usage keeps the reservation; valid usage books the real cost', () => {
-  const prices = ['--price-in', '0', '--price-out', '25', '--max-cost', '5'];
+  // A model that keeps thinking reserves the reasoning headroom as well, which the threshold below counts on.
+  const prices = ['--model', 'claude-opus-5-5', '--price-in', '0', '--price-out', '25', '--max-cost', '5'];
   const spent = run => Number(run.output.match(/cost \$([\d.]+)/)?.[1]);
   const valid = runEngineScript(prices, 'unused');
   assert.equal(valid.status, 0, valid.output);

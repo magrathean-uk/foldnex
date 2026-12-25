@@ -57,7 +57,7 @@ One other engine, with the key from its own variable (OpenAI shown; `OPENAI_API_
 node eval/run-engine.mjs --engine openai --stub --windows b-move,b-expat    # check the path first, no network
 export OPENAI_API_KEY=...
 node eval/run-engine.mjs --engine openai --model <id> --priority both --price-in <usd> --price-out <usd>
-ANTHROPIC_API_KEY=... node eval/run-engine.mjs --engine anthropic --price-in 4 --price-out 20 --max-cost 1 --out eval/results/provider/phase1-engines   # the 2.2.0 default, Opus 5.5
+ANTHROPIC_API_KEY=... node eval/run-engine.mjs --engine anthropic --model claude-opus-5-5 --price-in 4 --price-out 20 --max-cost 1 --out eval/results/provider/phase1-engines   # the 2.2.0 default, Opus 5.5
 node eval/report-phase1.mjs eval/results/provider/phase1
 ```
 

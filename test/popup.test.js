@@ -821,7 +821,7 @@ test('a refusal or a cut-off answer in the last run gets its own plain explanati
       sync: { provider: 'anthropic', setupChoice: 'cloud' },
       local: {
         anthropicApiKey: 'synthetic-anthropic-key',
-        foldnex_last_run: { provider: 'anthropic', strategy: 'task', model: 'claude-opus-5-5', fallbackCode: code }
+        foldnex_last_run: { provider: 'anthropic', strategy: 'task', model: 'claude-sonnet-5-5', fallbackCode: code }
       },
       permissions: { async contains() { return true; }, onAdded: { addListener() {} }, onRemoved: { addListener() {} } }
     });
