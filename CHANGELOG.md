@@ -4,7 +4,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 
 ## Unreleased
 
-- New Anthropic setups default to Claude Sonnet 5.5 with thinking off instead of Claude Opus 5.5: in the November 2026 measurements it cost about half as much per window, answered slightly sooner and scored 0.84 against 0.88. A saved model is not changed.
+- New Anthropic setups default to Claude Sonnet 5.5 with thinking off instead of Claude Opus 5.5: in the November 2026 measurements it cost about half as much per window, answered slightly sooner at the median but slower on the largest windows, and scored 0.84 against 0.88. A saved model is not changed.
 
 ## 2026.12.2
 
