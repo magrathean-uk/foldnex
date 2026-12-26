@@ -36,13 +36,13 @@ import {
 
 // The popup and the tests take these names from here.
 export { createClickBudget } from './click-budget.js';
-export { eliminateDuplicateTabs, findDuplicateTabs, getDuplicateTabKey } from './duplicates.js';
+export { eliminateDuplicateTabs, getDuplicateTabKey } from './duplicates.js';
 export { applyPlanOffer, cancelPlanWork, getPlanOffer } from './late-plan.js';
 export { buildLockedGroups, lockedPartitionKey } from './locked-groups.js';
 export { scrubRunRecordNames } from './run-record.js';
-export { getRunScope, loadGroupingSettings, usesPlanRequest } from './run-scope.js';
-export { changeOutcome, getGroupableTabs, hasExplicitColor, inSplitView } from './strip.js';
-export { forgetStrip, mergeGroupsByName } from './window-memory.js';
+export { getRunScope, loadGroupingSettings } from './run-scope.js';
+export { changeOutcome, getGroupableTabs, hasExplicitColor } from './strip.js';
+export { mergeGroupsByName } from './window-memory.js';
 
 // One deadline governs a click. Model work stops APPLY_RESERVE_MS before it
 // so the strip is always regrouped on time; late answers only fill caches.
@@ -109,7 +109,7 @@ function localVectors(table, tabs) {
  * The Offline smart mode click: the local engine plans the whole pool. No
  * request, and nothing is cached by tab. Pure of Chrome group changes.
  */
-async function groupOffline(groupableTabs, locked, settings, {
+async function groupOffline(groupableTabs, locked, {
   budget = null,
   trace = noopTrace,
   windowId = null,
@@ -346,7 +346,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   };
   const planMeta = (extra = {}) => ({ provider, model: requestedModel, reasoningEffort: planEffort, usage: null, latencyMs: 0, calls: modelCalls.plan, ...extra });
   const failed = (reason, base) => {
-    const fallback = { ...classifyProviderFailure(reason), used: true };
+    const fallback = classifyProviderFailure(reason);
     return {
       ...base,
       source: 'offline-fallback',
@@ -511,7 +511,7 @@ export async function executeTabGrouping(windowId, settings, { budgetMs = null, 
   const totalMs = Number.isFinite(budgetMs)
     ? budgetMs
     : usesPlanRequest(effectiveSettings) ? PLAN_CLICK_BUDGET_MS : CLICK_BUDGET_MS;
-  const pending = { latePlan: null, budget: null };
+  const pending = { latePlan: null };
   try {
     return await groupWindow(windowId, effectiveSettings, totalMs, { fresh, onPlanOffer, onPlanFailed, onPhase, pending });
   } catch (err) {
@@ -519,7 +519,6 @@ export async function executeTabGrouping(windowId, settings, { budgetMs = null, 
     if (pending.duplicatesClosed > 0 && err && typeof err === 'object') err.duplicateTabsClosed = pending.duplicatesClosed;
     throw err;
   } finally {
-    pending.budget?.dispose();
     // Whatever threw after the deadline, the late plan is settled: no window stays pending.
     pending.latePlan?.setBaseline(null);
     pending.latePlan?.setRecorded(null);
@@ -574,7 +573,6 @@ async function openWindow(windowId, settings, budgetMs, { fresh, onPhase, pendin
   const { closed, refused } = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId, edit);
   pending.duplicatesClosed = closed;
   const budget = createClickBudget(budgetMs);
-  pending.budget = budget;
   trace.mark('duplicates_closed', { closed });
 
   // Refresh after closing duplicates so AI, learning, and grouping see only
@@ -885,7 +883,7 @@ async function planAnew(run, binding, { onPlanOffer, onPlanFailed }) {
   };
   const outcome = planEngine
     ? await groupByPlan(tabs, locked, settings, { ...options, cacheScope, binding, onPlanOffer, onPlanFailed, onPhase })
-    : await groupOffline(tabs, locked, settings, options);
+    : await groupOffline(tabs, locked, options);
   pending.latePlan = outcome.latePlan || null;
   if (outcome.fallbackUsed) console.warn(`[Foldnex] AI provider failed (${outcome.fallbackCode}); placed tabs locally.`);
   return { ...PLAIN_CHOICE, ...outcome };

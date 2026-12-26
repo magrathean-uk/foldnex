@@ -11,7 +11,7 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { titleTokens } from '../src/planner.js';
-import { clusterAssignment, cut, dendrogram, tasksFromClusters } from './local-cluster.mjs';
+import { clusterAssignment, cut, dendrogram } from './local-cluster.mjs';
 import { REPS, attachCandidates, hiddenSet, upkeepScore } from './local-upkeep.mjs';
 import { affinity, cosineMatrix, embed, loadModel, loadWindowRows, loadWindows, pairScore, sparseMatrix, syntheticWindow, toInt8, urlWords } from './lib.mjs';
 

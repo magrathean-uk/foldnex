@@ -35,7 +35,7 @@ test('the engine scopes that stored plans and results are keyed by keep their va
     [{ provider: 'ollama' }, 'labels-v2:ollama:8d8c8603:3ee294ed', 'plan-v1-window:task:labels-v2:ollama:8d8c8603:3ee294ed:plan'],
     [{ provider: 'gemini_api', geminiModel: 'gemini-2.5-flash' }, 'labels-v2:gemini_api:acef57f5:6a5d0ddd', 'plan-v1-window:task:labels-v2:gemini_api:acef57f5:6a5d0ddd:plan'],
     [{ provider: 'groq', groqModel: 'openai/gpt-oss-20b', groqReasoningEffort: 'high' }, 'labels-v2:groq:a412e9fd:2fa48d57', 'plan-v1-window:task:labels-v2:groq:cb23f03f:2fa48d57:plan'],
-    [{ provider: 'openrouter', openrouterBaseUrl: 'https://openrouter.ai/api/v1/?k=1#x' }, 'labels-v2:openrouter:3c4ed381:ed886766', 'plan-v1-window:task:labels-v2:openrouter:3c4ed381:ed886766:plan']
+    [{ provider: 'openrouter', openrouterModel: 'google/gemini-2.5-flash-lite', openrouterBaseUrl: 'https://openrouter.ai/api/v1/?k=1#x' }, 'labels-v2:openrouter:3c4ed381:ed886766', 'plan-v1-window:task:labels-v2:openrouter:3c4ed381:ed886766:plan']
   ];
   for (const [settings, scope, cacheScope] of cases) {
     assert.equal(labelCacheScope(settings), scope);

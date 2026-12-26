@@ -290,7 +290,6 @@ test('LOCAL_SETTINGS holds the fixed thresholds', () => {
   assert.equal(LOCAL_SETTINGS.words.tau, 0.02);
   assert.equal(LOCAL_SETTINGS.vectors.tau, 0.2);
   assert.equal(LOCAL_SETTINGS.vectors.wordWeight, 1);
-  assert.equal(LOCAL_SETTINGS.attach.representation, 'mean');
   // One attach threshold on title words; the product never attaches on vectors.
   assert.equal(LOCAL_SETTINGS.attach.theta, 0.05);
 });

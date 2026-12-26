@@ -170,7 +170,7 @@ h1, h2, h3, p { margin: 0; }
   line-height: var(--lh-body);
   letter-spacing: -.01em;
 }
-.sechead-aside, .caption { color: var(--text-2); }
+.caption { color: var(--text-2); }
 .engine-head-copy { display: flex; min-width: 0; flex-direction: column; }
 
 .status { font-weight: var(--weight-semibold); white-space: nowrap; }
@@ -256,24 +256,8 @@ details.engine-change > summary:focus-visible, details.engine-more > summary:foc
 .provider-row-copy strong { font-weight: var(--weight-semibold); }
 .provider-row-copy span { color: var(--text-2); }
 
-details.provider-group > summary {
-  display: flex;
-  min-height: var(--target);
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--opt-pad);
-  border-top: .5px solid var(--hairline);
-  color: var(--text-2);
-  cursor: pointer;
-  font-size: var(--fs-caption);
-  letter-spacing: .04em;
-  list-style: none;
-  text-transform: uppercase;
-}
-details.provider-group > summary::-webkit-details-marker { display: none; }
 details.engine-change > summary::before,
-details.engine-more > summary::before,
-details.provider-group > summary::before {
+details.engine-more > summary::before {
   content: "";
   width: 6px;
   height: 6px;
@@ -285,10 +269,7 @@ details.provider-group > summary::before {
   transition: transform var(--duration-ack) var(--ease-out);
 }
 details.engine-change[open] > summary::before,
-details.engine-more[open] > summary::before,
-details.provider-group[open] > summary::before { transform: rotate(45deg); }
-details.provider-group > summary:hover { background: var(--tint-hover); color: var(--text); }
-details.provider-group > summary:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: -2px; }
+details.engine-more[open] > summary::before { transform: rotate(45deg); }
 
 /* Engines with a saved key, each with its button to remove it */
 .saved-keys { margin: 0; padding: 0; list-style: none; }
@@ -628,7 +609,7 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  details.engine-change > summary::before, details.engine-more > summary::before, details.provider-group > summary::before { transition: none; }
+  details.engine-change > summary::before, details.engine-more > summary::before { transition: none; }
 }
 
 @media (forced-colors: active) {

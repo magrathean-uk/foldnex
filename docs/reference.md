@@ -26,14 +26,14 @@ Each cleanup operates on one window at a time. Private (Incognito) windows send 
 | Engine | Processing | Credentials |
 | --- | --- | --- |
 | Offline smart mode (default) | Local engine on this device | None |
-| Google Gemini | Google Gemini API | User API key |
 | Anthropic · Claude | Anthropic Messages API | User API key |
-| OpenAI | OpenAI chat completions | User API key or bearer token |
-| xAI · Grok | xAI API | User API key |
-| Groq | Groq OpenAI-compatible API | User API key |
-| OpenRouter | OpenRouter routing API | User API key where required |
-| DeepSeek | DeepSeek OpenAI-compatible API | User API key |
 | Cerebras | Cerebras API | User API key |
+| DeepSeek | DeepSeek OpenAI-compatible API | User API key |
+| Google Gemini | Google Gemini API | User API key |
+| Groq | Groq OpenAI-compatible API | User API key |
+| OpenAI | OpenAI chat completions | User API key or bearer token |
+| OpenRouter | OpenRouter routing API | User API key where required |
+| xAI · Grok | xAI API | User API key |
 | Ollama | Server on this computer; `http://localhost:11434` by default | Optional |
 
 Model catalogues are fetched from the provider and shown in a dropdown, with a **Custom model** option. Settings fetches the catalogue when it opens on a provider, when you finish editing a credential, after Save and after a successful connection test, using the key currently typed even before Save; it sends no tab data. Without a key it asks only OpenRouter and Ollama. A listed model can still fail a cleanup. Cleanups request the lowest reasoning effort Foldnex offers for the model.

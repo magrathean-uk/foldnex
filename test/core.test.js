@@ -18,7 +18,7 @@ import {
   isOpenAIReasoningModel,
   isOpenAIResponsesOnlyModel
 } from '../src/ai-engine.js';
-import { assessGroupingQuality, getAdaptiveGroupRange, MAX_GROUPS } from '../src/group-policy.js';
+import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from '../src/group-policy.js';
 import {
   ExactResultCache,
   LearningCache,
@@ -363,8 +363,8 @@ test('plan rows cap titles and use compact local ordinals without URL fragments'
 });
 
 test('group ranges follow the ceiling and quality flags only real problems', () => {
-  assert.deepEqual(getAdaptiveGroupRange(34), { min: 1, max: 8 });
-  assert.deepEqual(getAdaptiveGroupRange(105), { min: 1, max: 10 });
+  assert.equal(groupCeiling(34), 8);
+  assert.equal(groupCeiling(105), 10);
 
   const ids = (start, count) => Array.from({ length: count }, (_, index) => start + index);
   const eleven = Array.from({ length: 11 }, (_, index) => ({
@@ -625,6 +625,15 @@ test('model-aware reasoning options constrain saved values to documented provide
   assert.deepEqual(getReasoningEffortOptions('gemini_api', 'gemini-3.5-flash'), ['low', 'medium', 'high']);
   assert.deepEqual(getReasoningEffortOptions('gemini_api', 'gemini-3-pro-preview'), ['low', 'high']);
   assert.deepEqual(getReasoningEffortOptions('gemini_api', 'gemini-flash-lite-latest'), []);
+  assert.deepEqual(getReasoningEffortOptions('gemini_api', 'gemini-4-carbon'), ['low', 'medium', 'high']);
+  for (const model of ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium']) {
+    assert.deepEqual(getReasoningEffortOptions('gemini_api', model), ['low', 'medium', 'high', 'xhigh'], model);
+    assert.deepEqual(getReasoningEffortOptions('openrouter', `google/${model}`), ['low', 'medium', 'high', 'xhigh'], model);
+  }
+  for (const model of ['gemini-4-live', 'gemini-4-neon-image', 'gemini-3.5-flash-image']) {
+    assert.deepEqual(getReasoningEffortOptions('gemini_api', model), [], model);
+    assert.equal(getEffectiveReasoningEffort('gemini_api', model, 'low'), null, model);
+  }
   assert.equal(getEffectiveReasoningEffort('gemini_api', 'gemini-flash-lite-latest', 'high'), 'low');
   assert.equal(getEffectiveReasoningEffort('gemini_api', 'gemini-unknown-latest', 'high'), null);
 
@@ -652,6 +661,9 @@ test('provider request controls use each reasoning API without leaking unsupport
       include_reasoning: false
     }],
     ['openrouter', 'google/gemini-2.5-flash-lite', {
+      reasoning: { effort: 'low', exclude: true }
+    }],
+    ['openrouter', 'google/gemini-4-neon', {
       reasoning: { effort: 'low', exclude: true }
     }],
     ['deepseek', 'deepseek-flash', {
@@ -717,6 +729,13 @@ test('Gemini thinking controls are version-aware', () => {
     getGeminiGenerationConfig('gemini-2.0-flash', { temperature: 0.2 }),
     { temperature: 0.2 }
   );
+  // Gemini 4: a level, LOW unless saved, and no temperature.
+  for (const model of ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium']) {
+    assert.deepEqual(getGeminiGenerationConfig(model, { temperature: 0 }), { thinkingConfig: { thinkingLevel: 'LOW' } }, model);
+  }
+  for (const model of ['gemini-4-live', 'gemini-4-neon-image']) {
+    assert.equal(getGeminiGenerationConfig(model, {}).thinkingConfig, undefined, model);
+  }
 });
 
 test('exact result cache only reuses an identical semantic window', async () => {
@@ -915,23 +934,15 @@ test('site-category strategy bypasses AI and accepts a large same-site group', a
   }
 });
 
-test('click budget counts down and aborts before its deadline', async () => {
+test('click budget counts down to its deadline', () => {
   let clock = 1000;
   const budget = createClickBudget(4500, () => clock);
   assert.equal(budget.deadline, 5500);
   assert.equal(budget.remaining(), 4500);
   clock = 5000;
   assert.equal(budget.remaining(), 500);
-  assert.equal(budget.abortAt(600).aborted, true, 'already inside the reserve');
   clock = 7000;
   assert.equal(budget.remaining(), 0);
-
-  const live = createClickBudget(60);
-  const signal = live.abortAt(20);
-  assert.equal(signal.aborted, false);
-  await new Promise(resolve => setTimeout(resolve, 70));
-  assert.equal(signal.aborted, true);
-  live.dispose();
 });
 
 test('a 60-tab cloud click sends one strict-schema plan request without a cache key', async () => {
