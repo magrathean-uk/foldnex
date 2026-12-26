@@ -7,7 +7,6 @@ import { describeEngineElsewhere } from './src/effective-behaviour.js';
 import { describeCommand } from './src/shortcuts.js';
 import {
   PROVIDER_CATALOG,
-  LEGACY_PROVIDERS,
   engineSettings,
   hasProviderHostAccess,
   isOpenAIResponsesOnlyModel,
@@ -765,17 +764,14 @@ function renderProviderSelect() {
   providerSelect.textContent = '';
   const advanced = document.createElement('optgroup');
   advanced.label = 'Advanced';
-  const legacy = document.createElement('optgroup');
-  legacy.label = 'Legacy';
   Object.entries(PROVIDER_CATALOG).forEach(([id, provider]) => {
     const option = document.createElement('option');
     option.value = id;
     option.textContent = provider.mode === 'local' ? `${provider.name} · local` : provider.name;
     if (id === 'offline') providerSelect.append(option);
-    else if (LEGACY_PROVIDERS.includes(id)) legacy.append(option);
     else advanced.append(option);
   });
-  providerSelect.append(advanced, legacy);
+  providerSelect.append(advanced);
 }
 
 function fallbackHttpStatus(detail) {

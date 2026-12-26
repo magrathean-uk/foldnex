@@ -30,7 +30,7 @@ If you had pointed the OpenAI engine of version 1.0.0 at another server, Foldnex
 | By task: Ollama | At most one request per cleanup to the Ollama server on this computer | Titles and short site hints, to that server, which can itself run cloud models |
 | By task: cloud engine | At most one request per cleanup; the model returns groups and names | Titles and short site hints, to the provider you chose, when you clean up |
 
-Offline smart mode is the no-key task engine. It works best with English titles, because its word table is English; tabs with titles in another alphabet are grouped when their titles share words. OpenAI and Anthropic · Claude are advanced cloud options. Ollama is an advanced option if you run it on this computer. Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras are under **Legacy engines** in Settings. Saved legacy choices and credentials are kept.
+Offline smart mode is the no-key task engine. It works best with English titles, because its word table is English; tabs with titles in another alphabet are grouped when their titles share words. Anthropic · Claude, Cerebras, DeepSeek, Google Gemini, Groq, OpenAI, OpenRouter and xAI · Grok are the cloud engines, each with its own API key; they are under **Advanced cloud providers** in Settings. Ollama is an advanced option if you run it on this computer.
 
 Cloud providers use their own address, and provider requests do not follow redirects.
 

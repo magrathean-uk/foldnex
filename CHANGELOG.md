@@ -5,6 +5,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 ## Unreleased
 
 - New Anthropic setups default to Claude Sonnet 5.5 with thinking off instead of Claude Opus 5.5: in the November 2026 measurements it cost about half as much per window, answered slightly sooner at the median but slower on the largest windows, and scored 0.84 against 0.88. A saved model is not changed.
+- Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras are fully supported engines and stand with OpenAI and Anthropic, in name order, in Settings and in the popup. Saved choices and keys are kept. When several engines have a saved key and neither the current engine nor OpenAI does, **Cloud AI** now takes the first of them by name.
 
 ## 2026.12.2
 

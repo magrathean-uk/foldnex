@@ -370,31 +370,38 @@ test('provider usage updates after late replies independently of Last cleanup an
   assert.equal(options.byId('diagSource').textContent, sourceBefore);
 });
 
-test('the engine chooser keeps legacy providers behind a native disclosure', async () => {
+test('the engine chooser lists all eight cloud engines in one group, in name order', async () => {
   const options = await openOptions({ sync: { provider: 'offline' } });
   const list = options.byId('providerList');
-  const radios = list.descendants().filter(node => node.tagName === 'INPUT' && node.name === 'providerSelect');
-  assert.deepEqual(radios.map(radio => radio.value), ['offline', 'anthropic', 'openai', 'ollama', 'gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
-  const legacy = options.byId('providerLegacy');
-  assert.equal(legacy.tagName, 'DETAILS');
-  assert.equal(legacy.open, false);
-  assert.equal(legacy.children[0].tagName, 'SUMMARY');
-  assert.match(legacy.children[0].textContent, /Legacy/);
-  assert.deepEqual(legacy.descendants().filter(node => node.name === 'providerSelect').map(radio => radio.value),
-    ['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+  const values = node => node.descendants().filter(item => item.tagName === 'INPUT' && item.name === 'providerSelect').map(radio => radio.value);
+  const cloud = ['anthropic', 'cerebras', 'deepseek', 'gemini_api', 'groq', 'openai', 'openrouter', 'xai'];
+  assert.deepEqual(values(list), ['offline', ...cloud, 'ollama']);
+  assert.deepEqual(cloud.map(id => ai.PROVIDER_CATALOG[id].name),
+    ['Anthropic · Claude', 'Cerebras', 'DeepSeek', 'Google Gemini', 'Groq', 'OpenAI', 'OpenRouter', 'xAI · Grok']);
+  const group = list.children.find(section => values(section).includes('openai'));
+  assert.deepEqual(values(group), cloud);
+  assert.deepEqual(list.descendants().filter(node => ['DETAILS', 'SUMMARY'].includes(node.tagName)), []);
+  assert.doesNotMatch(list.descendants().map(node => node.textContent).join(' '), /legacy/i);
+  assert.doesNotMatch(OPTIONS_HTML, /legacy/i);
 });
 
-test('a saved legacy engine stays selected and can be changed from the keyboard-accessible register', async () => {
+test('a saved Groq engine is shown like OpenAI and can be changed from the keyboard', async () => {
+  const openai = await openOptions({ sync: { provider: 'openai' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
   const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key', xaiApiKey: 'synthetic-xai-key' } });
   assert.equal(options.byId('providerSelectorName').textContent, 'Groq');
-  assert.match(options.byId('providerSelectorMode').textContent, /Legacy/);
-  // The register is always shown; a saved legacy engine opens its disclosure so the lit row is visible.
-  assert.equal(options.byId('providerLegacy').open, true);
+  assert.equal(options.byId('providerSelectorMode').textContent, openai.byId('providerSelectorMode').textContent);
   assert.equal(options.byId('providerList').getAttribute('aria-hidden'), null);
-  assert.equal(options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'groq').checked, true);
-  const radio = options.root.querySelectorAll('input[name="providerSelect"]').find(item => item.value === 'xai');
-  radio.checked = true;
+  const radios = options.root.querySelectorAll('input[name="providerSelect"]');
+  assert.equal(radios.find(item => item.value === 'groq').checked, true);
+  // An arrow key only marks a row; the button makes it the engine in use.
+  const key = type => options.byId('providerList').listeners[type].forEach(listener => listener({ key: 'ArrowDown' }));
+  const radio = radios.find(item => item.value === 'xai');
+  key('keydown');
+  radios.forEach(item => { item.checked = item === radio; });
   await radio.fire('change');
+  key('keyup');
+  assert.equal(options.sync.provider, 'groq');
+  await options.byId('btnUseEngine').fire('click');
   assert.equal(options.sync.provider, 'xai');
   assert.equal(options.local.groqApiKey, 'synthetic-key');
 });
@@ -3153,15 +3160,15 @@ test('deep links scroll once to their own target and never reset to the top afte
   assert.equal(engine.scrollLog.includes('window-top'), true);
 });
 
-test('the active legacy engine is shown first and its disclosures open', async () => {
-  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key' } });
-  assert.equal(options.byId('providerLegacy').open, true);
-  assert.equal(options.byId('engineChange').open, true);
+test('the active engine is shown first and Change engine stays closed, whichever engine it is', async () => {
+  for (const [provider, key] of [['groq', 'groqApiKey'], ['openai', 'openaiApiKey']]) {
+    const options = await openOptions({ sync: { provider }, storedLocal: { [key]: 'synthetic-key' } });
+    assert.equal(options.byId('providerSelectorName').textContent, ai.PROVIDER_CATALOG[provider].name);
+    assert.equal(options.byId('engineChange').open, false, provider);
+  }
   const html = OPTIONS_HTML;
   assert.ok(html.indexOf('id="providerSelectorName"') < html.indexOf('id="engineChange"'), 'configuration leads the Change engine disclosure');
   assert.match(html, /<summary class="change-summary">Change engine<\/summary>/);
-  const closed = await openOptions({ sync: { provider: 'offline' } });
-  assert.equal(closed.byId('engineChange').open, false);
 });
 
 test('actionable errors stay beside their controls until resolved', async () => {
@@ -3225,8 +3232,8 @@ test('a saved key is removed without choosing its engine and without a request',
     storedLocal: { groqApiKey: 'synthetic-groq-key', openaiOAuthToken: 'synthetic-token' }
   });
   const buttons = () => options.byId('savedKeysList').querySelectorAll('button');
-  assert.deepEqual(buttons().map(button => button.getAttribute('aria-label')), ['Remove saved key: OpenAI', 'Remove saved key: Groq']);
-  await buttons()[1].fire('click');
+  assert.deepEqual(buttons().map(button => button.getAttribute('aria-label')), ['Remove saved key: Groq', 'Remove saved key: OpenAI']);
+  await buttons()[0].fire('click');
   assert.match(confirmPrompts[0], /Groq/);
   assert.equal(options.local.groqApiKey, '', 'an empty value keeps an old synced copy away');
   await buttons()[0].fire('click');

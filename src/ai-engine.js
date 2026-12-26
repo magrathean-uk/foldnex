@@ -18,9 +18,6 @@ const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const ANTHROPIC_API_BASE = 'https://api.anthropic.com/v1';
 export const ANTHROPIC_API_VERSION = '2026-10-21';
 
-// Kept available for existing configurations and deliberately chosen setups.
-export const LEGACY_PROVIDERS = Object.freeze(['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
-
 // hostPermission is the entry of the manifest's optional hosts that covers the
 // engine's address. Chrome asks for it at the click that needs it.
 export const PROVIDER_CATALOG = Object.freeze({
@@ -28,6 +25,30 @@ export const PROVIDER_CATALOG = Object.freeze({
     name: 'Offline smart mode',
     description: 'Groups on this device; nothing is sent',
     mode: 'local'
+  },
+  anthropic: {
+    name: 'Anthropic · Claude',
+    description: 'Claude Messages API',
+    mode: 'anthropic',
+    baseUrl: ANTHROPIC_API_BASE,
+    hostPermission: 'https://api.anthropic.com/*',
+    defaultModel: 'claude-sonnet-5-5'
+  },
+  cerebras: {
+    name: 'Cerebras',
+    description: 'Fast open-model inference',
+    mode: 'compatible',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    hostPermission: 'https://api.cerebras.ai/*',
+    defaultModel: 'qwen-3.8-27b'
+  },
+  deepseek: {
+    name: 'DeepSeek',
+    description: 'DeepSeek chat models',
+    mode: 'compatible',
+    baseUrl: 'https://api.deepseek.com/v1',
+    hostPermission: 'https://api.deepseek.com/*',
+    defaultModel: 'deepseek-flash'
   },
   gemini_api: {
     name: 'Google Gemini',
@@ -39,13 +60,13 @@ export const PROVIDER_CATALOG = Object.freeze({
     hostPermission: 'https://generativelanguage.googleapis.com/*',
     defaultModel: 'gemini-flash-lite-latest'
   },
-  anthropic: {
-    name: 'Anthropic · Claude',
-    description: 'Claude Messages API',
-    mode: 'anthropic',
-    baseUrl: ANTHROPIC_API_BASE,
-    hostPermission: 'https://api.anthropic.com/*',
-    defaultModel: 'claude-sonnet-5-5'
+  groq: {
+    name: 'Groq',
+    description: 'Groq API',
+    mode: 'compatible',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    hostPermission: 'https://api.groq.com/*',
+    defaultModel: 'qwen/qwen3.8-27b'
   },
   openai: {
     name: 'OpenAI',
@@ -54,22 +75,6 @@ export const PROVIDER_CATALOG = Object.freeze({
     baseUrl: 'https://api.openai.com/v1',
     hostPermission: 'https://api.openai.com/*',
     defaultModel: 'gpt-6-luna'
-  },
-  xai: {
-    name: 'xAI · Grok',
-    description: 'Grok via xAI',
-    mode: 'compatible',
-    baseUrl: 'https://api.x.ai/v1',
-    hostPermission: 'https://api.x.ai/*',
-    defaultModel: 'grok-4.6'
-  },
-  groq: {
-    name: 'Groq',
-    description: 'Groq API',
-    mode: 'compatible',
-    baseUrl: 'https://api.groq.com/openai/v1',
-    hostPermission: 'https://api.groq.com/*',
-    defaultModel: 'qwen/qwen3.8-27b'
   },
   openrouter: {
     name: 'OpenRouter',
@@ -80,21 +85,13 @@ export const PROVIDER_CATALOG = Object.freeze({
     defaultModel: 'google/gemini-2.5-flash-lite',
     modelListKeyOptional: true
   },
-  deepseek: {
-    name: 'DeepSeek',
-    description: 'DeepSeek chat models',
+  xai: {
+    name: 'xAI · Grok',
+    description: 'Grok via xAI',
     mode: 'compatible',
-    baseUrl: 'https://api.deepseek.com/v1',
-    hostPermission: 'https://api.deepseek.com/*',
-    defaultModel: 'deepseek-flash'
-  },
-  cerebras: {
-    name: 'Cerebras',
-    description: 'Fast open-model inference',
-    mode: 'compatible',
-    baseUrl: 'https://api.cerebras.ai/v1',
-    hostPermission: 'https://api.cerebras.ai/*',
-    defaultModel: 'qwen-3.8-27b'
+    baseUrl: 'https://api.x.ai/v1',
+    hostPermission: 'https://api.x.ai/*',
+    defaultModel: 'grok-4.6'
   },
   ollama: {
     name: 'Ollama',
