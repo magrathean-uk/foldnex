@@ -18,9 +18,6 @@ const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const ANTHROPIC_API_BASE = 'https://api.anthropic.com/v1';
 export const ANTHROPIC_API_VERSION = '2026-10-21';
 
-// Kept available for existing configurations and deliberately chosen setups.
-export const LEGACY_PROVIDERS = Object.freeze(['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
-
 // hostPermission is the entry of the manifest's optional hosts that covers the
 // engine's address. Chrome asks for it at the click that needs it.
 export const PROVIDER_CATALOG = Object.freeze({
@@ -28,6 +25,30 @@ export const PROVIDER_CATALOG = Object.freeze({
     name: 'Offline smart mode',
     description: 'Groups on this device; nothing is sent',
     mode: 'local'
+  },
+  anthropic: {
+    name: 'Anthropic · Claude',
+    description: 'Claude Messages API',
+    mode: 'anthropic',
+    baseUrl: ANTHROPIC_API_BASE,
+    hostPermission: 'https://api.anthropic.com/*',
+    defaultModel: 'claude-sonnet-5-6'
+  },
+  cerebras: {
+    name: 'Cerebras',
+    description: 'Cerebras API',
+    mode: 'compatible',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    hostPermission: 'https://api.cerebras.ai/*',
+    defaultModel: 'qwen-3.8-27b'
+  },
+  deepseek: {
+    name: 'DeepSeek',
+    description: 'DeepSeek chat models',
+    mode: 'compatible',
+    baseUrl: 'https://api.deepseek.com',
+    hostPermission: 'https://api.deepseek.com/*',
+    defaultModel: 'deepseek-flash'
   },
   gemini_api: {
     name: 'Google Gemini',
@@ -37,15 +58,15 @@ export const PROVIDER_CATALOG = Object.freeze({
     settingPrefix: 'gemini',
     baseUrl: GEMINI_API_BASE,
     hostPermission: 'https://generativelanguage.googleapis.com/*',
-    defaultModel: 'gemini-flash-lite-latest'
+    defaultModel: 'gemini-3.5-flash-lite'
   },
-  anthropic: {
-    name: 'Anthropic · Claude',
-    description: 'Claude Messages API',
-    mode: 'anthropic',
-    baseUrl: ANTHROPIC_API_BASE,
-    hostPermission: 'https://api.anthropic.com/*',
-    defaultModel: 'claude-sonnet-5-5'
+  groq: {
+    name: 'Groq',
+    description: 'Groq API',
+    mode: 'compatible',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    hostPermission: 'https://api.groq.com/*',
+    defaultModel: 'openai/gpt-oss-120b'
   },
   openai: {
     name: 'OpenAI',
@@ -55,46 +76,22 @@ export const PROVIDER_CATALOG = Object.freeze({
     hostPermission: 'https://api.openai.com/*',
     defaultModel: 'gpt-6-luna'
   },
-  xai: {
-    name: 'xAI · Grok',
-    description: 'Grok via xAI',
-    mode: 'compatible',
-    baseUrl: 'https://api.x.ai/v1',
-    hostPermission: 'https://api.x.ai/*',
-    defaultModel: 'grok-4.6'
-  },
-  groq: {
-    name: 'Groq',
-    description: 'Groq API',
-    mode: 'compatible',
-    baseUrl: 'https://api.groq.com/openai/v1',
-    hostPermission: 'https://api.groq.com/*',
-    defaultModel: 'qwen/qwen3.8-27b'
-  },
   openrouter: {
     name: 'OpenRouter',
     description: 'Multi-provider routing',
     mode: 'compatible',
     baseUrl: 'https://openrouter.ai/api/v1',
     hostPermission: 'https://openrouter.ai/*',
-    defaultModel: 'google/gemini-2.5-flash-lite',
+    defaultModel: 'google/gemini-3.5-flash-lite',
     modelListKeyOptional: true
   },
-  deepseek: {
-    name: 'DeepSeek',
-    description: 'DeepSeek chat models',
+  xai: {
+    name: 'xAI · Grok',
+    description: 'Grok via xAI',
     mode: 'compatible',
-    baseUrl: 'https://api.deepseek.com/v1',
-    hostPermission: 'https://api.deepseek.com/*',
-    defaultModel: 'deepseek-flash'
-  },
-  cerebras: {
-    name: 'Cerebras',
-    description: 'Fast open-model inference',
-    mode: 'compatible',
-    baseUrl: 'https://api.cerebras.ai/v1',
-    hostPermission: 'https://api.cerebras.ai/*',
-    defaultModel: 'qwen-3.8-27b'
+    baseUrl: 'https://api.x.ai/v1',
+    hostPermission: 'https://api.x.ai/*',
+    defaultModel: 'grok-4.7'
   },
   ollama: {
     name: 'Ollama',
@@ -230,7 +227,7 @@ export function resolveProviderEndpoint(provider, savedBaseUrl = '') {
 }
 
 const STANDARD_REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high']);
-const XAI_DEEP_REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh']);
+const DEEP_REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh']);
 const DEEPSEEK_REASONING_EFFORTS = Object.freeze(['low', 'high', 'max']);
 const OPENAI_LUNA_REASONING_EFFORTS = Object.freeze(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
 const GEMINI_2_5_THINKING_BUDGETS = Object.freeze({
@@ -258,6 +255,8 @@ function getGeminiReasoningEffortOptions(model) {
   if (/^gemini-3(?:-flash|\.1-(?:pro|flash-lite)|\.(?:5|6|7|8)-flash(?:-lite)?)(?:-|$)/.test(modelId)) {
     return STANDARD_REASONING_EFFORTS;
   }
+  if (/^gemini-4-(?:carbon|argon)(?:-|$)/.test(modelId)) return STANDARD_REASONING_EFFORTS;
+  if (/^gemini-(?:4-(?:neon|hydrogen)|helium)(?:-|$)/.test(modelId)) return DEEP_REASONING_EFFORTS;
   return [];
 }
 
@@ -432,7 +431,7 @@ export function anthropicThinkingControls(model, reasoningEffort) {
 
 /** Models that take the server-side refusal fallback (`fallbacks: "default"`); Haiku does not. */
 export function anthropicSupportsFallback(model) {
-  return /^claude-(?:opus-5|sonnet-5-5|fable-5|mythos-5)(?:-|$)/.test(normalizedModelId(model));
+  return /^claude-(?:opus-5|sonnet-5-[56]|fable-5|mythos-5)(?:-|$)/.test(normalizedModelId(model));
 }
 
 /**
@@ -454,7 +453,7 @@ export function getReasoningEffortOptions(provider, model) {
   if (provider === 'xai') {
     if (!isCurrentXAIReasoningModel(modelId)) return [];
     return /^grok-4\.(?:6|7)(?:-|$)/.test(leafId)
-      ? XAI_DEEP_REASONING_EFFORTS
+      ? DEEP_REASONING_EFFORTS
       : STANDARD_REASONING_EFFORTS;
   }
   if (provider === 'groq') {
@@ -571,10 +570,11 @@ export function getCompatibleRequestControls(provider, model, savedReasoningEffo
 export function getGeminiGenerationConfig(model, config = {}, savedReasoningEffort) {
   const modelId = normalizedModelId(model);
   const generationConfig = { ...config };
-  const isGemini3 = /^gemini-3(?:[.-]|$)/.test(modelId);
+  // Gemini 3 and later take a level and no sampling settings; 2.5 takes a budget.
+  const takesLevel = /^gemini-(?:[34](?:[.-]|$)|helium(?:-|$))/.test(modelId);
   const reasoningEffort = getEffectiveReasoningEffort('gemini_api', modelId, savedReasoningEffort);
   if (!reasoningEffort) return generationConfig;
-  if (isGemini3) {
+  if (takesLevel) {
     delete generationConfig.temperature;
     generationConfig.thinkingConfig = { thinkingLevel: reasoningEffort.toUpperCase() };
   } else {
@@ -604,7 +604,7 @@ async function fetchModelPage(provider, url, headers) {
     const response = await fetch(url, { headers, signal: controller.signal, redirect: 'error' });
     if (!response.ok) {
       if (fixedErrors) throw anthropicHttpError(response.status);
-      throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response)}`);
+      throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response, headers['x-goog-api-key'] || headers.Authorization?.replace('Bearer ', '') || '')}`);
     }
     try {
       return await response.json();
@@ -678,7 +678,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/magrathean-uk/foldnex';
-    headers['X-Title'] = 'Foldnex';
+    headers['X-OpenRouter-Title'] = 'Foldnex';
   }
 
   const data = await fetchModelPage(provider, `${effectiveBaseUrl}/models`, headers);
@@ -983,24 +983,27 @@ export function compactUrlHint(rawUrl, { maxSegments = 3 } = {}) {
   return host ? `${host}${path}` : path.slice(1);
 }
 
-/** A compact error message and the rejected parameter name, if the body names one. */
-async function readApiError(response) {
+/** A compact error message without the key that was sent, and the rejected parameter name, if the body names one. */
+async function readApiError(response, key = '') {
   let detail = '';
   let param = '';
   try {
     const body = await response.json();
-    const message = body?.error?.message || body?.message;
+    // xAI puts the text in `error` itself.
+    const message = body?.error?.message || body?.message || body?.error;
     detail = typeof message === 'string' ? message : '';
     if (typeof body?.error?.param === 'string') param = body.error.param.slice(0, 64);
   } catch {
     detail = response.statusText || '';
   }
+  // A mistyped scrap of a key is no secret, and removing it would garble the words the failure is read from.
+  if (key.length >= 8) detail = detail.replaceAll(key, '[key]');
   const compact = String(detail).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240);
   return { detail: compact || 'Request failed', param };
 }
 
-async function getSafeApiError(response) {
-  return (await readApiError(response)).detail;
+async function getSafeApiError(response, key) {
+  return (await readApiError(response, key)).detail;
 }
 
 function abortReason(signal) {
@@ -1376,7 +1379,7 @@ async function requestGeminiJson(request, { system, user, geminiSchema, outputBu
     body: JSON.stringify(payload)
   }, async response => {
     if (!response.ok) {
-      const { detail, param } = await readApiError(response);
+      const { detail, param } = await readApiError(response, apiKey);
       const error = new Error(`Gemini API HTTP ${response.status}: ${detail}`);
       error.status = response.status;
       error.param = param;
@@ -1457,7 +1460,7 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/magrathean-uk/foldnex';
-    headers['X-Title'] = 'Foldnex';
+    headers['X-OpenRouter-Title'] = 'Foldnex';
   }
 
   const data = await fetchProviderRequest(endpoint, {
@@ -1466,7 +1469,7 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
     body: JSON.stringify(payload)
   }, async response => {
     if (!response.ok) {
-      const { detail, param } = await readApiError(response);
+      const { detail, param } = await readApiError(response, apiKey);
       const error = httpFailure(provider, response.status, `${config.name} API HTTP ${response.status}: ${detail}`);
       error.param = param;
       // A model or snapshot without Structured Outputs rejects the schema.

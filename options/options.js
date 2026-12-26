@@ -8,7 +8,6 @@ import { describeCommand } from '../src/shortcuts.js';
 import {
   DEFAULT_PROVIDER,
   PROVIDER_CATALOG,
-  LEGACY_PROVIDERS,
   OLLAMA_TOKEN_SERVER_KEY,
   classifyProviderFailure,
   planReasoningEffort,
@@ -385,16 +384,14 @@ navItems.forEach((item, index) => {
   });
 });
 
-// The native disclosure keeps existing providers reachable in the same radio group.
+// The engine list is one radio group, shown in these sections.
 const PROVIDER_GROUPS = [
   { id: 'providerGroupLocal', title: 'On this device', section: 'device' },
   { id: 'providerGroupCloud', title: 'Advanced cloud providers', section: 'cloud' },
-  { id: 'providerGroupServer', title: 'Advanced · your own server', section: 'server' },
-  { id: 'providerGroupLegacy', title: 'Legacy engines', section: 'legacy' }
+  { id: 'providerGroupServer', title: 'Advanced · your own server', section: 'server' }
 ];
 
-function providerSection(id, provider) {
-  if (LEGACY_PROVIDERS.includes(id)) return 'legacy';
+function providerSection(provider) {
   if (provider.mode === 'local') return 'device';
   return provider.local ? 'server' : 'cloud';
 }
@@ -409,13 +406,11 @@ function renderProviderList() {
   engineStatusElements.clear();
   engineTagElements.clear();
   for (const group of PROVIDER_GROUPS) {
-    const legacy = group.section === 'legacy';
-    const section = document.createElement(legacy ? 'details' : 'div');
+    const section = document.createElement('div');
     section.className = 'provider-group';
-    if (legacy) section.id = 'providerLegacy';
-    else section.setAttribute('role', 'group');
+    section.setAttribute('role', 'group');
     section.setAttribute('aria-labelledby', group.id);
-    const heading = document.createElement(legacy ? 'summary' : 'span');
+    const heading = document.createElement('span');
     heading.className = 'provider-group-title';
     heading.id = group.id;
     heading.textContent = group.title;
@@ -423,7 +418,7 @@ function renderProviderList() {
     rows.className = 'provider-group-rows';
 
     Object.entries(PROVIDER_CATALOG).forEach(([id, provider]) => {
-      if (providerSection(id, provider) !== group.section) return;
+      if (providerSection(provider) !== group.section) return;
       const label = document.createElement('label');
       label.className = 'provider-row';
 
@@ -472,8 +467,7 @@ function syncProviderSelector(provider) {
   providerSelectorDescription.textContent = config.description;
   providerSelectorName.title = config.name;
   providerSelectorDescription.title = config.description;
-  providerSelectorMode.textContent = LEGACY_PROVIDERS.includes(provider)
-    ? 'Legacy' : config.mode === 'local' ? 'Local' : config.local ? 'Your server' : 'Advanced';
+  providerSelectorMode.textContent = config.mode === 'local' ? 'Local' : config.local ? 'Your server' : 'Advanced';
 }
 
 // Stands for a value that is still being read; 'Unavailable' is for a read that failed.
@@ -700,17 +694,11 @@ function focusProviderDetails(provider) {
 
 /**
  * The register stays open: mark the chosen engine in the band and the detail
- * head, open the Legacy disclosure when it holds that engine, and optionally
- * move focus to its settings (an engine choice, deep links from the popup).
+ * head, and optionally move focus to its settings (an engine choice, deep
+ * links from the popup).
  */
 function showSelectedEngine(provider, { focusDetails = false } = {}) {
   syncProviderSelector(provider);
-  if (LEGACY_PROVIDERS.includes(provider)) {
-    const legacy = document.getElementById('providerLegacy');
-    if (legacy) legacy.open = true;
-    const change = document.getElementById('engineChange');
-    if (change) change.open = true;
-  }
   renderFigures();
   if (focusDetails) focusProviderDetails(provider);
 }

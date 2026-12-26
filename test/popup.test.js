@@ -821,7 +821,7 @@ test('a refusal or a cut-off answer in the last run gets its own plain explanati
       sync: { provider: 'anthropic', setupChoice: 'cloud' },
       local: {
         anthropicApiKey: 'synthetic-anthropic-key',
-        foldnex_last_run: { provider: 'anthropic', strategy: 'task', model: 'claude-sonnet-5-5', fallbackCode: code }
+        foldnex_last_run: { provider: 'anthropic', strategy: 'task', model: 'claude-sonnet-5-6', fallbackCode: code }
       },
       permissions: { async contains() { return true; }, onAdded: { addListener() {} }, onRemoved: { addListener() {} } }
     });
@@ -903,13 +903,18 @@ test('the tabs, duplicates and groups of another window are not counted', async 
   assert.equal(second.byId('groupSummary').textContent, '1 group now · 4 tabs');
 });
 
-test('the popup groups legacy providers separately while retaining saved choices', async () => {
+test('the popup lists all eight cloud engines in one group, in name order, and keeps saved choices', async () => {
   const popup = await openPopup({ sync: { provider: 'groq', setupChoice: 'cloud' }, local: { groqApiKey: 'synthetic-key' } });
   const select = popup.byId('providerSelect');
   const groups = select.children.filter(node => node.tagName === 'OPTGROUP');
-  assert.deepEqual(groups.map(group => group.label), ['Advanced', 'Legacy']);
-  assert.deepEqual(groups[1].children.map(option => option.value), ['gemini_api', 'xai', 'groq', 'openrouter', 'deepseek', 'cerebras']);
+  assert.deepEqual(groups.map(group => group.label), ['Advanced']);
+  assert.deepEqual(groups[0].children.map(option => option.value),
+    ['anthropic', 'cerebras', 'deepseek', 'gemini_api', 'groq', 'openai', 'openrouter', 'xai', 'ollama']);
+  assert.doesNotMatch(allText(popup.root), /legacy/i);
   assert.equal(select.value, 'groq');
+  assert.equal(popup.local.groqApiKey, 'synthetic-key');
+  select.value = 'openai';
+  await Promise.all(select.listeners.change.map(listener => listener({ target: select })));
   assert.equal(popup.local.groqApiKey, 'synthetic-key');
 });
 

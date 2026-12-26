@@ -45,7 +45,7 @@ Open the popup and choose **Clean up and group**, or press `Alt+G` (Windows, Lin
 - Says before the click how many tabs will close, lists them, and says where tab data may go.
 - Remembers your group renames and reuses the result for an unchanged window.
 - Optionally files new tabs into matching groups, entirely on the device.
-- Engines: Offline smart mode, OpenAI, Anthropic, Ollama, and Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras as legacy choices.
+- Engines: Offline smart mode; the cloud engines Anthropic · Claude, Cerebras, DeepSeek, Google Gemini, Groq, OpenAI, OpenRouter and xAI · Grok, each with your own API key; and Ollama.
 - Popup, toolbar and keyboard-shortcut workflows.
 
 ## Screenshots

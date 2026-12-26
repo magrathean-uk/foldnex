@@ -104,7 +104,7 @@ test('provider details: OpenRouter headers, a missing key and Responses-only mod
   const fetchMock = installFetchMock(request => chatResponse(FOLDERS, request.body.model));
   try {
     await planWindowWithCloud(makeTabs(2), 2, { provider: 'openrouter', openrouterApiKey: 'test-only' }, { recordUsage: false });
-    assert.equal(fetchMock.requests[0].headers['X-Title'], 'Foldnex');
+    assert.equal(fetchMock.requests[0].headers['X-OpenRouter-Title'], 'Foldnex');
     assert.equal(fetchMock.requests[0].headers['HTTP-Referer'], 'https://github.com/magrathean-uk/foldnex');
     assert.equal(fetchMock.requests[0].body.response_format.type, 'json_object');
 
