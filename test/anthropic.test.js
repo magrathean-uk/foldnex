@@ -102,11 +102,18 @@ test('the request body per model: Opus 5.5 low effort, Sonnet 5.5 between_tools,
   assert.deepEqual(haiku.thinking, { type: 'disabled' });
   assert.equal(haiku.fallbacks, undefined, 'Haiku has no server-side fallback');
 
+  const sonnet56Effort = planReasoningEffort('anthropic', 'claude-sonnet-5-6');
+  assert.equal(sonnet56Effort, 'low', 'Sonnet 5.6 cannot turn thinking off');
+  const sonnet56 = buildAnthropicBody({ ...base, model: 'claude-sonnet-5-6', reasoningEffort: sonnet56Effort });
+  assert.deepEqual(sonnet56.output_config, { format: { type: 'json_schema', schema }, effort: 'low' });
+  assert.equal(sonnet56.thinking, undefined);
+  assert.equal(sonnet56.fallbacks, 'default');
+
   const unknown = buildAnthropicBody({ ...base, model: 'claude-future-9', reasoningEffort: planReasoningEffort('anthropic', 'claude-future-9') });
   assert.equal(unknown.thinking, undefined);
   assert.deepEqual(Object.keys(unknown.output_config), ['format'], 'an unknown model gets no effort or thinking field');
 
-  for (const body of [opus, sonnet, haiku, unknown]) {
+  for (const body of [opus, sonnet, sonnet56, haiku, unknown]) {
     for (const key of ['temperature', 'top_p', 'top_k', 'stop_sequences']) assert.equal(Object.hasOwn(body, key), false, key);
     assert.deepEqual(body.messages.map(message => message.role), ['user'], 'no assistant prefill');
     assert.equal(body.system, 'S');
@@ -134,6 +141,25 @@ test('the family table matches exact names and dated ones, so a later version ge
   for (const model of ['claude-opus-5-7', 'claude-sonnet-5-7', 'claude-haiku-5-5-1']) {
     assert.deepEqual([...getReasoningEffortOptions('anthropic', model)], [], model);
     assert.equal(anthropicModelProfile(model).off, null, model);
+  }
+});
+
+test('the refusal fallback header goes with Sonnet 5.6 and not with Haiku', async () => {
+  installBrowser([]);
+  registerAnthropicModelProfile(null);
+  const api = installAnthropic();
+  try {
+    for (const model of ['claude-sonnet-5-6', 'claude-haiku-5-5']) {
+      await planWindowWithCloud(rows, 2, { ...ANTHROPIC, anthropicModel: model }, { recordUsage: false });
+    }
+    const [sonnet, haiku] = api.requests;
+    assert.equal(sonnet.options.headers['anthropic-beta'], 'server-side-fallback-2026-07-01');
+    assert.equal(sonnet.payload.fallbacks, 'default');
+    assert.equal(sonnet.payload.output_config.effort, 'low');
+    assert.equal(haiku.options.headers['anthropic-beta'], undefined);
+    assert.equal(haiku.payload.fallbacks, undefined);
+  } finally {
+    api.restore();
   }
 });
 
@@ -183,9 +209,10 @@ test('the endpoint is fixed: no saved or synced override reaches the key, and re
       assert.equal(options.headers['anthropic-dangerous-direct-browser-access'], 'true');
       assert.equal(options.headers.Authorization, undefined, 'the key goes only in x-api-key');
     }
-    assert.equal(api.requests[0].options.headers['anthropic-beta'], 'server-side-fallback-2026-07-01', 'Sonnet 5.5 default model with fallback');
-    assert.equal(api.requests[0].payload.model, 'claude-sonnet-5-5');
-    assert.deepEqual(api.requests[0].payload.thinking, { type: 'between_tools' }, 'the setting that was measured');
+    assert.equal(api.requests[0].options.headers['anthropic-beta'], 'server-side-fallback-2026-07-01', 'Sonnet 5.6 default model with fallback');
+    assert.equal(api.requests[0].payload.model, 'claude-sonnet-5-6');
+    assert.equal(api.requests[0].payload.thinking, undefined, 'Sonnet 5.6 cannot turn thinking off');
+    assert.equal(api.requests[0].payload.output_config.effort, 'low', 'the setting that was measured');
   } finally {
     api.restore();
   }
@@ -193,7 +220,7 @@ test('the endpoint is fixed: no saved or synced override reaches the key, and re
 
 test('a saved Claude model is kept; only an unsaved one gets the default', () => {
   assert.equal(engineSettings({ anthropicModel: 'claude-opus-5-5' }, 'anthropic').model, 'claude-opus-5-5');
-  assert.equal(engineSettings({}, 'anthropic').model, 'claude-sonnet-5-5');
+  assert.equal(engineSettings({}, 'anthropic').model, 'claude-sonnet-5-6');
 });
 
 test('answer parsing: the text after any fallback block counts, thinking never does', () => {
@@ -334,7 +361,7 @@ test('with the permission one plan request groups the window; a private window s
   try {
     const result = await executeTabGrouping(952, ANTHROPIC);
     assert.equal(result.source, 'cloud-plan');
-    assert.equal(result.model, 'claude-sonnet-5-5');
+    assert.equal(result.model, 'claude-sonnet-5-6');
     assert.equal(api.requests.length, 1);
     assert.deepEqual(new Set(result.groups.map(group => group.name)), new Set(['Side Project', 'Japan Holiday']));
   } finally {

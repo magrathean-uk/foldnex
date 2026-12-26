@@ -625,6 +625,15 @@ test('model-aware reasoning options constrain saved values to documented provide
   assert.deepEqual(getReasoningEffortOptions('gemini_api', 'gemini-3.5-flash'), ['low', 'medium', 'high']);
   assert.deepEqual(getReasoningEffortOptions('gemini_api', 'gemini-3-pro-preview'), ['low', 'high']);
   assert.deepEqual(getReasoningEffortOptions('gemini_api', 'gemini-flash-lite-latest'), []);
+  assert.deepEqual(getReasoningEffortOptions('gemini_api', 'gemini-4-carbon'), ['low', 'medium', 'high']);
+  for (const model of ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium']) {
+    assert.deepEqual(getReasoningEffortOptions('gemini_api', model), ['low', 'medium', 'high', 'xhigh'], model);
+    assert.deepEqual(getReasoningEffortOptions('openrouter', `google/${model}`), ['low', 'medium', 'high', 'xhigh'], model);
+  }
+  for (const model of ['gemini-4-live', 'gemini-4-neon-image', 'gemini-3.5-flash-image']) {
+    assert.deepEqual(getReasoningEffortOptions('gemini_api', model), [], model);
+    assert.equal(getEffectiveReasoningEffort('gemini_api', model, 'low'), null, model);
+  }
   assert.equal(getEffectiveReasoningEffort('gemini_api', 'gemini-flash-lite-latest', 'high'), 'low');
   assert.equal(getEffectiveReasoningEffort('gemini_api', 'gemini-unknown-latest', 'high'), null);
 
@@ -652,6 +661,9 @@ test('provider request controls use each reasoning API without leaking unsupport
       include_reasoning: false
     }],
     ['openrouter', 'google/gemini-2.5-flash-lite', {
+      reasoning: { effort: 'low', exclude: true }
+    }],
+    ['openrouter', 'google/gemini-4-neon', {
       reasoning: { effort: 'low', exclude: true }
     }],
     ['deepseek', 'deepseek-flash', {
@@ -717,6 +729,13 @@ test('Gemini thinking controls are version-aware', () => {
     getGeminiGenerationConfig('gemini-2.0-flash', { temperature: 0.2 }),
     { temperature: 0.2 }
   );
+  // Gemini 4: a level, LOW unless saved, and no temperature.
+  for (const model of ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium']) {
+    assert.deepEqual(getGeminiGenerationConfig(model, { temperature: 0 }), { thinkingConfig: { thinkingLevel: 'LOW' } }, model);
+  }
+  for (const model of ['gemini-4-live', 'gemini-4-neon-image']) {
+    assert.equal(getGeminiGenerationConfig(model, {}).thinkingConfig, undefined, model);
+  }
 });
 
 test('exact result cache only reuses an identical semantic window', async () => {

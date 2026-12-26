@@ -32,7 +32,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     mode: 'anthropic',
     baseUrl: ANTHROPIC_API_BASE,
     hostPermission: 'https://api.anthropic.com/*',
-    defaultModel: 'claude-sonnet-5-5'
+    defaultModel: 'claude-sonnet-5-6'
   },
   cerebras: {
     name: 'Cerebras',
@@ -604,7 +604,7 @@ async function fetchModelPage(provider, url, headers) {
     const response = await fetch(url, { headers, signal: controller.signal, redirect: 'error' });
     if (!response.ok) {
       if (fixedErrors) throw anthropicHttpError(response.status);
-      throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response)}`);
+      throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response, headers['x-goog-api-key'] || headers.Authorization?.replace('Bearer ', ''))}`);
     }
     try {
       return await response.json();
@@ -983,8 +983,8 @@ export function compactUrlHint(rawUrl, { maxSegments = 3 } = {}) {
   return host ? `${host}${path}` : path.slice(1);
 }
 
-/** A compact error message and the rejected parameter name, if the body names one. */
-async function readApiError(response) {
+/** A compact error message without the key that was sent, and the rejected parameter name, if the body names one. */
+async function readApiError(response, key = '') {
   let detail = '';
   let param = '';
   try {
@@ -996,12 +996,13 @@ async function readApiError(response) {
   } catch {
     detail = response.statusText || '';
   }
+  if (key) detail = detail.replaceAll(key, '[key]');
   const compact = String(detail).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240);
   return { detail: compact || 'Request failed', param };
 }
 
-async function getSafeApiError(response) {
-  return (await readApiError(response)).detail;
+async function getSafeApiError(response, key) {
+  return (await readApiError(response, key)).detail;
 }
 
 function abortReason(signal) {
@@ -1377,7 +1378,7 @@ async function requestGeminiJson(request, { system, user, geminiSchema, outputBu
     body: JSON.stringify(payload)
   }, async response => {
     if (!response.ok) {
-      const { detail, param } = await readApiError(response);
+      const { detail, param } = await readApiError(response, apiKey);
       const error = new Error(`Gemini API HTTP ${response.status}: ${detail}`);
       error.status = response.status;
       error.param = param;
@@ -1467,7 +1468,7 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
     body: JSON.stringify(payload)
   }, async response => {
     if (!response.ok) {
-      const { detail, param } = await readApiError(response);
+      const { detail, param } = await readApiError(response, apiKey);
       const error = httpFailure(provider, response.status, `${config.name} API HTTP ${response.status}: ${detail}`);
       error.param = param;
       // A model or snapshot without Structured Outputs rejects the schema.
