@@ -10,7 +10,7 @@ import { isSocialSite } from './site-clusterer.js';
 /**
  * Groups the planner must not change: explicit manual rules first (skipped in
  * incognito, as rules are stored data), then Socials for the remaining social
- * sites. Returns the locked groups and the pool of tabs left to label.
+ * sites.
  */
 export async function buildLockedGroups(tabs, { incognito = false } = {}) {
   const list = tabs || [];
@@ -31,14 +31,13 @@ export async function buildLockedGroups(tabs, { incognito = false } = {}) {
     .filter(tab => !claimed.has(tab.id) && isSocialSite(tab.url || tab.pendingUrl || ''))
     .map(tab => tab.id);
   if (socialIds.length > 0) {
-    socialIds.forEach(id => claimed.add(id));
     // A rule the user named Socials takes the social tabs as well.
     const rule = locked.find(group => group.name.toLowerCase() === 'socials');
     if (rule) rule.tabIds.push(...socialIds);
     else locked.push({ name: 'Socials', color: 'blue', tabIds: socialIds, kind: 'social', locked: true });
   }
 
-  return { locked, pool: list.filter(tab => !claimed.has(tab.id)) };
+  return { locked };
 }
 
 /** A local key for the locked groups (rules and Socials) a plan was made around. */

@@ -170,7 +170,7 @@ h1, h2, h3, p { margin: 0; }
   line-height: var(--lh-body);
   letter-spacing: -.01em;
 }
-.sechead-aside, .caption { color: var(--text-2); }
+.caption { color: var(--text-2); }
 .engine-head-copy { display: flex; min-width: 0; flex-direction: column; }
 
 .status { font-weight: var(--weight-semibold); white-space: nowrap; }

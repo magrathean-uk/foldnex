@@ -28,10 +28,6 @@ export function groupCeiling(n) {
   return Math.max(1, Math.min(MAX_GROUPS, Math.floor(Math.sqrt(2 * count)), Math.floor(count / 2)));
 }
 
-export function getAdaptiveGroupRange(tabCount) {
-  return { min: 1, max: Math.max(1, groupCeiling(tabCount)) };
-}
-
 function getMaxGroupSize(tabCount) {
   const ratio = tabCount > 80 ? 0.2 : 0.28;
   return Math.max(8, Math.ceil(tabCount * ratio));
@@ -180,7 +176,6 @@ function hasChosenName(group) {
 export function assessGroupingQuality(groups, tabsOrCount) {
   const tabs = Array.isArray(tabsOrCount) ? tabsOrCount : null;
   const tabCount = tabs ? tabs.length : Number(tabsOrCount || 0);
-  const range = getAdaptiveGroupRange(tabCount);
   // Only names Foldnex or a model picked are judged; the size and count checks cover every group.
   const judged = (groups || []).filter(group => !hasChosenName(group));
   const issues = findRegionalLabelIssues(judged, tabs);
@@ -207,5 +202,5 @@ export function assessGroupingQuality(groups, tabsOrCount) {
     codes.add('too_many');
     values.too_many = groups.length;
   }
-  return { passed: issues.length === 0, issues, codes: [...codes], values, range };
+  return { passed: issues.length === 0, issues, codes: [...codes], values };
 }

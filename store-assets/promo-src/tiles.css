@@ -9,9 +9,7 @@
   --ink: #e8ebef;           /* dark --ink */
   --muted: #b3bac4;         /* dark --muted */
   --accent: #1c5fd4;        /* light --accent, the icon blue */
-  --accent-light: #8ab4f8;  /* dark --accent */
   --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --radius-lg: 14px;
 }
 * { box-sizing: border-box; }
 html, body {

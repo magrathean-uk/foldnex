@@ -20,7 +20,6 @@ import {
 import { transferNames } from '../src/planner.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const CLOUD_ENGINES = ['openai', 'anthropic', 'gemini', 'groq', 'openrouter'];
 
 /**
  * In-memory chrome.storage with structured-clone semantics. An optional delay

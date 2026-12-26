@@ -3,36 +3,13 @@
  * The one deadline of a click, and waiting for a promise no longer than that.
  */
 
-/**
- * One deadline for a click. remaining() counts down to it; abortAt(ms) returns
- * a signal that aborts ms before it. dispose() clears pending timers.
- */
+/** One deadline for a click. remaining() counts down to it. */
 export function createClickBudget(totalMs, now = () => performance.now()) {
   const deadline = now() + Math.max(0, Number(totalMs) || 0);
-  const timers = new Set();
   return {
     deadline,
     remaining() {
       return Math.max(0, deadline - now());
-    },
-    abortAt(msBeforeDeadline = 0) {
-      const controller = new AbortController();
-      const reason = () => new Error('The click budget ran out');
-      const wait = deadline - Math.max(0, Number(msBeforeDeadline) || 0) - now();
-      if (wait <= 0) {
-        controller.abort(reason());
-        return controller.signal;
-      }
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        controller.abort(reason());
-      }, wait);
-      timers.add(timer);
-      return controller.signal;
-    },
-    dispose() {
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
     }
   };
 }
