@@ -36,7 +36,7 @@ export const PROVIDER_CATALOG = Object.freeze({
   },
   cerebras: {
     name: 'Cerebras',
-    description: 'Fast open-model inference',
+    description: 'Cerebras API',
     mode: 'compatible',
     baseUrl: 'https://api.cerebras.ai/v1',
     hostPermission: 'https://api.cerebras.ai/*',
