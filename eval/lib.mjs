@@ -13,16 +13,48 @@ export const FIXTURES_DIR = path.join(HERE, 'fixtures');
 
 // --- static embedder: WordPiece lookup + weighted mean ----------------------
 
+/**
+ * A Model2Vec table: F32, or I8 as minishlab publishes its int8 tables (no scale
+ * stored: the int8 values are the vectors, with one common scale, taken as 1
+ * since every use normalises). An I8 table also keeps the published bytes in `int8`.
+ */
 export function loadModel(modelsDir, name) {
   const dir = `${modelsDir}/${name}`;
   const buf = fs.readFileSync(`${dir}/model.safetensors`);
   const headerLength = Number(buf.readBigUInt64LE(0));
   const header = JSON.parse(buf.subarray(8, 8 + headerLength).toString('utf8'));
-  const { shape: [rows, dim], data_offsets: [start, end] } = header.embeddings;
+  const { dtype, shape: [rows, dim], data_offsets: [start, end] } = header.embeddings;
   const base = buf.byteOffset + 8 + headerLength + start;
-  const matrix = new Float32Array(buf.buffer.slice(base, base + (end - start)));
+  const data = buf.buffer.slice(base, base + (end - start));
+  let matrix;
+  let int8;
+  if (dtype === 'F32') {
+    matrix = new Float32Array(data);
+  } else if (dtype === 'I8') {
+    // model2vec's quantised vocabularies add these; reading the matrix alone would be silently wrong.
+    const extra = ['mapping', 'weights'].filter(key => Object.hasOwn(header, key));
+    if (extra.length) throw new Error(`${name}: I8 table with ${extra.join(' and ')} tensors is not supported`);
+    int8 = new Int8Array(data);
+    if (int8.length !== rows * dim) throw new Error(`${name}: embeddings byte length does not match its shape`);
+    matrix = Float32Array.from(int8);
+  } else {
+    throw new Error(`${name}: unsupported embeddings dtype ${dtype}`);
+  }
   const tokenizer = JSON.parse(fs.readFileSync(`${dir}/tokenizer.json`, 'utf8'));
-  return { name, rows, dim, matrix, vocab: new Map(Object.entries(tokenizer.model.vocab)) };
+  return { name, rows, dim, matrix, vocab: new Map(Object.entries(tokenizer.model.vocab)), ...(int8 && { int8 }) };
+}
+
+/**
+ * The table cut to its first `dims` dimensions. A cut table has no published
+ * int8 form, so toInt8() scales each cut row anew, as packaging would.
+ * At the full width the model is returned as it is.
+ */
+export function cutDimensions(model, dims) {
+  if (!Number.isInteger(dims) || dims < 1 || dims > model.dim) throw new Error(`${model.name}: cannot cut ${model.dim} dimensions to ${dims}`);
+  if (dims === model.dim) return model;
+  const matrix = new Float32Array(model.rows * dims);
+  for (let row = 0; row < model.rows; row++) matrix.set(model.matrix.subarray(row * model.dim, row * model.dim + dims), row * dims);
+  return { name: `${model.name}@${dims}`, rows: model.rows, dim: dims, matrix, vocab: model.vocab };
 }
 
 /** Same model with an int8 matrix: one global scale, or one scale per row. */
@@ -48,9 +80,11 @@ export function quantise(model, perRow) {
 /**
  * Real int8 storage, as the extension would ship it: one Int8Array and one
  * Float32 scale per row (max |value| / 127). embed() reads it directly.
+ * A published I8 table keeps its own values, under one common scale of 1.
  */
 export function toInt8(model) {
   const { rows, dim, matrix } = model;
+  if (model.int8) return { name: `${model.name}/int8`, rows, dim, vocab: model.vocab, q: model.int8, scales: new Float32Array(rows).fill(1) };
   const q = new Int8Array(rows * dim);
   const scales = new Float32Array(rows);
   for (let row = 0; row < rows; row++) {
@@ -345,6 +379,19 @@ export function describe(groups, tabs) {
 export const keyOf = value => (typeof value === 'string' ? value : value?.c);
 export const accuracyOf = (labels, tabs) => tabs.filter(tab => keyOf(labels.get(tab.id)) === tab.cat).length;
 export const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+
+/**
+ * Leave-one-window-out selection over settings, as local-ablation.mjs does it
+ * (first best wins ties): {inSample, heldOut: {window: the setting chosen on the others}}.
+ */
+export function selectLeaveOneOut(configs, windowNames, metric) {
+  const scoreOf = (config, list) => mean(list.map(name => metric(config, name)));
+  const best = list => configs.reduce((top, config) => (scoreOf(config, list) > scoreOf(top, list) ? config : top));
+  return {
+    inSample: best(windowNames),
+    heldOut: Object.fromEntries(windowNames.map(name => [name, best(windowNames.filter(other => other !== name))]))
+  };
+}
 
 // --- fixture loading ---------------------------------------------------------
 
