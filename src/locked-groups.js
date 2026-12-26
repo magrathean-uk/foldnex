@@ -31,7 +31,6 @@ export async function buildLockedGroups(tabs, { incognito = false } = {}) {
     .filter(tab => !claimed.has(tab.id) && isSocialSite(tab.url || tab.pendingUrl || ''))
     .map(tab => tab.id);
   if (socialIds.length > 0) {
-    socialIds.forEach(id => claimed.add(id));
     // A rule the user named Socials takes the social tabs as well.
     const rule = locked.find(group => group.name.toLowerCase() === 'socials');
     if (rule) rule.tabIds.push(...socialIds);

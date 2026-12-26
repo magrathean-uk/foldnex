@@ -18,7 +18,7 @@ import {
   isOpenAIReasoningModel,
   isOpenAIResponsesOnlyModel
 } from '../src/ai-engine.js';
-import { assessGroupingQuality, getAdaptiveGroupRange, MAX_GROUPS } from '../src/group-policy.js';
+import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from '../src/group-policy.js';
 import {
   ExactResultCache,
   LearningCache,
@@ -363,8 +363,8 @@ test('plan rows cap titles and use compact local ordinals without URL fragments'
 });
 
 test('group ranges follow the ceiling and quality flags only real problems', () => {
-  assert.deepEqual(getAdaptiveGroupRange(34), { min: 1, max: 8 });
-  assert.deepEqual(getAdaptiveGroupRange(105), { min: 1, max: 10 });
+  assert.equal(groupCeiling(34), 8);
+  assert.equal(groupCeiling(105), 10);
 
   const ids = (start, count) => Array.from({ length: count }, (_, index) => start + index);
   const eleven = Array.from({ length: 11 }, (_, index) => ({
