@@ -604,7 +604,7 @@ async function fetchModelPage(provider, url, headers) {
     const response = await fetch(url, { headers, signal: controller.signal, redirect: 'error' });
     if (!response.ok) {
       if (fixedErrors) throw anthropicHttpError(response.status);
-      throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response, headers['x-goog-api-key'] || headers.Authorization?.replace('Bearer ', ''))}`);
+      throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response, headers['x-goog-api-key'] || headers.Authorization?.replace('Bearer ', '') || '')}`);
     }
     try {
       return await response.json();
@@ -996,7 +996,8 @@ async function readApiError(response, key = '') {
   } catch {
     detail = response.statusText || '';
   }
-  if (key) detail = detail.replaceAll(key, '[key]');
+  // A mistyped scrap of a key is no secret, and removing it would garble the words the failure is read from.
+  if (key.length >= 8) detail = detail.replaceAll(key, '[key]');
   const compact = String(detail).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240);
   return { detail: compact || 'Request failed', param };
 }

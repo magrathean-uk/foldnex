@@ -386,6 +386,12 @@ for (const provider of ENGINES) {
   });
 }
 
+test('a scrap typed as the key is still reported as a wrong key', async t => {
+  mockFetch(t, () => reply({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.' } }, 400));
+  const error = await failureOf(plan({ ...settingsFor('gemini_api'), geminiApiKey: 'key' }));
+  assert.equal(classifyProviderFailure(error).code, 'auth');
+});
+
 /* ---- 4. DeepSeek answers that cannot be used ---------------------------- */
 
 const CUT_OFF = '{"folders":[{"name":"Lantern Festival","ids":[0,1]},{"name":"Cab';
