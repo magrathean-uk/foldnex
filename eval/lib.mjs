@@ -2,6 +2,7 @@
 // The static embedder here is the prototype for src/embedder.js.
 // Nothing here imports the per-tab label pipeline (removed in Phase 4); the helpers that need it
 // are in lib-legacy.mjs, behind legacy-labels.mjs.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -422,4 +423,31 @@ export async function loadWindowRows() {
 export async function loadWindows() {
   const rows = await loadWindowRows();
   return Object.fromEntries(Object.entries(rows).map(([name, list]) => [name, buildWindow(list, seedFor(name))]));
+}
+
+// --- fingerprints of a measurement -------------------------------------------
+
+export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+/** One checksum of the loaded windows: rows, strip order and gold labels. */
+export const fixturesSha256 = windows => sha256(JSON.stringify(Object.keys(windows).sort().map(name => [name, windows[name]])));
+
+/**
+ * {path from the repository root: sha256} of the given files and of every module
+ * they import by a relative path. Dynamic import() is not followed.
+ */
+export function codeFingerprint(files) {
+  const root = path.join(HERE, '..');
+  const out = {};
+  const visit = file => {
+    const key = path.relative(root, file).split(path.sep).join('/');
+    if (Object.hasOwn(out, key)) return;
+    const text = fs.readFileSync(file, 'utf8');
+    out[key] = sha256(text);
+    for (const [, target] of text.matchAll(/^(?:import\s+|(?:import|export)\b[^'";]*?\bfrom\s*)['"](\.[^'"]+)['"]/gm)) {
+      visit(path.resolve(path.dirname(file), target));
+    }
+  };
+  for (const file of files) visit(path.resolve(root, file));
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
