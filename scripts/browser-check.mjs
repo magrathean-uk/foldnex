@@ -165,7 +165,9 @@ async function main() {
       const tabs = await chrome.tabs.query({ windowId: ${windowId} });
       const groups = await chrome.tabGroups.query({ windowId: ${windowId} });
       return { tabs: tabs.map(t => ({ url: t.url, title: t.title, status: t.status, groupId: t.groupId })), groups: groups.map(g => ({ id: g.id, title: g.title })) };`);
-    await until('the pages to load', async () => (await strip()).tabs.filter(t => t.url.startsWith('http')).every(t => t.status === 'complete' && PAGES.some(p => p[2] === t.title)));
+    // A tab has no address until its page answers, so the pages are counted.
+    await until('the pages to load', async () => (await strip()).tabs
+      .filter(t => t.url.startsWith('http') && t.status === 'complete' && PAGES.some(p => p[2] === t.title)).length === PAGES.length);
 
     const openPopup = async () => {
       await worker.evaluate('await chrome.action.openPopup()');
@@ -211,6 +213,7 @@ async function main() {
     const { targetId } = await browser.send('Target.createTarget', { url: `${extension}/options/options.html` });
     const options = await attach({ targetId }, 'settings');
     await until('Settings', () => options.evaluate(`return document.readyState === 'complete' && Boolean(document.querySelector('input[type=radio]:checked'))`));
+    await options.evaluate(`document.getElementById('engineChange').open = true`);
     for (const width of [1100, 700, 360]) {
       await browser.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false }, options.sessionId);
       await sleep(200);
