@@ -38,11 +38,8 @@ export function createTrace(meta = {}) {
         console.log(`[Foldnex debug] +${event.ms}ms ${phase}`, data);
         return chrome.storage.local.set({ [meta.kind ? `${TRACE_KEY}_${meta.kind}` : TRACE_KEY]: record });
       }).catch(() => {});
-    },
-    elapsed() {
-      return Math.round(performance.now() - startedAt);
     }
   };
 }
 
-export const noopTrace = Object.freeze({ mark() {}, elapsed() { return 0; } });
+export const noopTrace = Object.freeze({ mark() {} });

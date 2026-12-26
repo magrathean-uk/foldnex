@@ -207,5 +207,5 @@ export function assessGroupingQuality(groups, tabsOrCount) {
     codes.add('too_many');
     values.too_many = groups.length;
   }
-  return { passed: issues.length === 0, issues, codes: [...codes], values, range };
+  return { passed: issues.length === 0, issues, codes: [...codes], values };
 }

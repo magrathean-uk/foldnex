@@ -29,7 +29,7 @@ import {
   VAGUE_NAME_WORDS
 } from './label-vocabulary.js';
 
-export { GROUP_NAME_LIMIT, REVIEW_GROUP_NAME };
+export { REVIEW_GROUP_NAME };
 
 const REVIEW_KEY = 'review';
 const USER_FINGERPRINT_OVERLAP = 0.5;

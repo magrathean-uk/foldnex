@@ -46,7 +46,7 @@ import { describeSite, siteKeyForUrl } from './site-clusterer.js';
 export const LOCAL_SETTINGS = Object.freeze({
   words: Object.freeze({ tau: 0.02 }),
   vectors: Object.freeze({ tau: 0.2, wordWeight: 1, maxShare: 0.5 }),
-  attach: Object.freeze({ representation: 'mean', theta: 0.05 })
+  attach: Object.freeze({ theta: 0.05 })
 });
 
 const LOCAL_FALLBACK_NAME = 'Folder';

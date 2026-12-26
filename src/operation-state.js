@@ -342,7 +342,6 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     forgetWindow,
     isBusy: () => active !== null,
     /** The window the running operation works on, or null. */
-    activeWindow: () => active?.windowId ?? null,
-    ready: () => restored
+    activeWindow: () => active?.windowId ?? null
   };
 }

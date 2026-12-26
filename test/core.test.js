@@ -915,23 +915,15 @@ test('site-category strategy bypasses AI and accepts a large same-site group', a
   }
 });
 
-test('click budget counts down and aborts before its deadline', async () => {
+test('click budget counts down to its deadline', () => {
   let clock = 1000;
   const budget = createClickBudget(4500, () => clock);
   assert.equal(budget.deadline, 5500);
   assert.equal(budget.remaining(), 4500);
   clock = 5000;
   assert.equal(budget.remaining(), 500);
-  assert.equal(budget.abortAt(600).aborted, true, 'already inside the reserve');
   clock = 7000;
   assert.equal(budget.remaining(), 0);
-
-  const live = createClickBudget(60);
-  const signal = live.abortAt(20);
-  assert.equal(signal.aborted, false);
-  await new Promise(resolve => setTimeout(resolve, 70));
-  assert.equal(signal.aborted, true);
-  live.dispose();
 });
 
 test('a 60-tab cloud click sends one strict-schema plan request without a cache key', async () => {

@@ -27,7 +27,6 @@ const SHARES = [0.1, 0.2, 0.3, 0.5];
 const GAP = 0.03; // attach this far below a fresh plan: a new plan is worth a request
 const NONE = -Infinity;
 const BASE_GRID = [NONE, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8];
-const DEFAULT_THETA = 0.1; // Phase 0's held-out upkeep setting for ten of twelve windows (rescore.mjs); the product's own default is added when local-engine.js exports one
 const WORDS_PRODUCT_NOTE = 'product attach not available yet';
 
 const thetaLabel = theta => (theta === NONE ? 'none' : String(theta));
@@ -262,7 +261,6 @@ function summarise(list) {
   return out;
 }
 
-const forShare = share => (list => list.filter(r => r.share === share));
 const reference = SHARES.map(share => {
   const rows = noAttach.filter(r => r.share === share);
   const winNames = [...new Set(rows.map(r => r.window))];

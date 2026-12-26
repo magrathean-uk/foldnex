@@ -1121,7 +1121,6 @@ test('first-run card offers offline cleanup now and names the provider a Cloud c
 });
 
 // Issue 2: the decision block beside the action.
-const decisionText = popup => `${popup.byId('decisionWindow').textContent} ${popup.byId('decisionDestination').textContent}`;
 const syntheticTab = (id, url, extra = {}) => ({ id, index: id, windowId: 1, url, ...extra });
 
 test('a delayed scan waits, then offers Retry; a failed scan says so and Retry recovers', async () => {
