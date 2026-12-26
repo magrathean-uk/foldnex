@@ -46,7 +46,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     name: 'DeepSeek',
     description: 'DeepSeek chat models',
     mode: 'compatible',
-    baseUrl: 'https://api.deepseek.com/v1',
+    baseUrl: 'https://api.deepseek.com',
     hostPermission: 'https://api.deepseek.com/*',
     defaultModel: 'deepseek-flash'
   },
@@ -58,7 +58,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     settingPrefix: 'gemini',
     baseUrl: GEMINI_API_BASE,
     hostPermission: 'https://generativelanguage.googleapis.com/*',
-    defaultModel: 'gemini-flash-lite-latest'
+    defaultModel: 'gemini-3.5-flash-lite'
   },
   groq: {
     name: 'Groq',
@@ -66,7 +66,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     mode: 'compatible',
     baseUrl: 'https://api.groq.com/openai/v1',
     hostPermission: 'https://api.groq.com/*',
-    defaultModel: 'qwen/qwen3.8-27b'
+    defaultModel: 'openai/gpt-oss-120b'
   },
   openai: {
     name: 'OpenAI',
@@ -82,7 +82,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     mode: 'compatible',
     baseUrl: 'https://openrouter.ai/api/v1',
     hostPermission: 'https://openrouter.ai/*',
-    defaultModel: 'google/gemini-2.5-flash-lite',
+    defaultModel: 'google/gemini-3.5-flash-lite',
     modelListKeyOptional: true
   },
   xai: {
@@ -91,7 +91,7 @@ export const PROVIDER_CATALOG = Object.freeze({
     mode: 'compatible',
     baseUrl: 'https://api.x.ai/v1',
     hostPermission: 'https://api.x.ai/*',
-    defaultModel: 'grok-4.6'
+    defaultModel: 'grok-4.7'
   },
   ollama: {
     name: 'Ollama',
@@ -227,7 +227,7 @@ export function resolveProviderEndpoint(provider, savedBaseUrl = '') {
 }
 
 const STANDARD_REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high']);
-const XAI_DEEP_REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh']);
+const DEEP_REASONING_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh']);
 const DEEPSEEK_REASONING_EFFORTS = Object.freeze(['low', 'high', 'max']);
 const OPENAI_LUNA_REASONING_EFFORTS = Object.freeze(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
 const GEMINI_2_5_THINKING_BUDGETS = Object.freeze({
@@ -255,6 +255,8 @@ function getGeminiReasoningEffortOptions(model) {
   if (/^gemini-3(?:-flash|\.1-(?:pro|flash-lite)|\.(?:5|6|7|8)-flash(?:-lite)?)(?:-|$)/.test(modelId)) {
     return STANDARD_REASONING_EFFORTS;
   }
+  if (/^gemini-4-(?:carbon|argon)(?:-|$)/.test(modelId)) return STANDARD_REASONING_EFFORTS;
+  if (/^gemini-(?:4-(?:neon|hydrogen)|helium)(?:-|$)/.test(modelId)) return DEEP_REASONING_EFFORTS;
   return [];
 }
 
@@ -429,7 +431,7 @@ export function anthropicThinkingControls(model, reasoningEffort) {
 
 /** Models that take the server-side refusal fallback (`fallbacks: "default"`); Haiku does not. */
 export function anthropicSupportsFallback(model) {
-  return /^claude-(?:opus-5|sonnet-5-5|fable-5|mythos-5)(?:-|$)/.test(normalizedModelId(model));
+  return /^claude-(?:opus-5|sonnet-5-[56]|fable-5|mythos-5)(?:-|$)/.test(normalizedModelId(model));
 }
 
 /**
@@ -451,7 +453,7 @@ export function getReasoningEffortOptions(provider, model) {
   if (provider === 'xai') {
     if (!isCurrentXAIReasoningModel(modelId)) return [];
     return /^grok-4\.(?:6|7)(?:-|$)/.test(leafId)
-      ? XAI_DEEP_REASONING_EFFORTS
+      ? DEEP_REASONING_EFFORTS
       : STANDARD_REASONING_EFFORTS;
   }
   if (provider === 'groq') {
@@ -568,10 +570,11 @@ export function getCompatibleRequestControls(provider, model, savedReasoningEffo
 export function getGeminiGenerationConfig(model, config = {}, savedReasoningEffort) {
   const modelId = normalizedModelId(model);
   const generationConfig = { ...config };
-  const isGemini3 = /^gemini-3(?:[.-]|$)/.test(modelId);
+  // Gemini 3 and later take a level and no sampling settings; 2.5 takes a budget.
+  const takesLevel = /^gemini-(?:[34](?:[.-]|$)|helium(?:-|$))/.test(modelId);
   const reasoningEffort = getEffectiveReasoningEffort('gemini_api', modelId, savedReasoningEffort);
   if (!reasoningEffort) return generationConfig;
-  if (isGemini3) {
+  if (takesLevel) {
     delete generationConfig.temperature;
     generationConfig.thinkingConfig = { thinkingLevel: reasoningEffort.toUpperCase() };
   } else {
@@ -675,7 +678,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/magrathean-uk/foldnex';
-    headers['X-Title'] = 'Foldnex';
+    headers['X-OpenRouter-Title'] = 'Foldnex';
   }
 
   const data = await fetchModelPage(provider, `${effectiveBaseUrl}/models`, headers);
@@ -986,7 +989,8 @@ async function readApiError(response) {
   let param = '';
   try {
     const body = await response.json();
-    const message = body?.error?.message || body?.message;
+    // xAI puts the text in `error` itself.
+    const message = body?.error?.message || body?.message || body?.error;
     detail = typeof message === 'string' ? message : '';
     if (typeof body?.error?.param === 'string') param = body.error.param.slice(0, 64);
   } catch {
@@ -1454,7 +1458,7 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   if (provider === 'openrouter') {
     headers['HTTP-Referer'] = 'https://github.com/magrathean-uk/foldnex';
-    headers['X-Title'] = 'Foldnex';
+    headers['X-OpenRouter-Title'] = 'Foldnex';
   }
 
   const data = await fetchProviderRequest(endpoint, {
