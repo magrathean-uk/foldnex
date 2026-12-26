@@ -81,7 +81,7 @@ function madeUpResult(table) {
     kind: 'foldnex-word-table-result',
     table,
     dim: 2,
-    fingerprint: { model: { 'model.safetensors': 'aa', 'tokenizer.json': 'bb', 'config.json': 'cc' }, code: { ...CODE }, fixtures: fixturesSha256(windows) },
+    fingerprint: { model: ['model.safetensors', 'tokenizer.json', 'config.json'].map(file => ({ file, sha256: 'aa' })), code: { ...CODE }, fixtures: fixturesSha256(windows) },
     protocol: { windows: names, tau: [0.15, 0.2], wideTau: [0.005, 0.15, 0.2], wl: [0, 0.5, 1], theta: ['-Infinity', '0', '0.7'] },
     cluster: { earlier: choice(), wide: choice() },
     upkeep: { heldOut: shares(), heldOutSettings: each('idf-wl1|mean|0') },

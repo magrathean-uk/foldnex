@@ -1,9 +1,9 @@
 {
   "reference": "potion-base-4M",
-  "rule": "Switch from potion-base-4M only on a clear gain without a loss on mixed-language windows: the mean held-out F1 over all windows (protocol of local-ablation.mjs, tasked tabs) is higher by more than 0.05, the 95% bootstrap interval of that difference lies above zero, and neither a-household nor b-expat is worse by more than 0.01. Differences under 0.05 were judged unsafe before.",
+  "rule": "Switch from potion-base-4M only on a clear gain without a loss on mixed-language windows: the mean held-out F1 over all windows (protocol of local-ablation.mjs, tasked tabs) is higher by more than 0.05, the 95% bootstrap interval of that difference lies above zero, and neither a-household nor b-expat is worse by more than 0.01. The rule is applied on the earlier tau grid and on the wide grid and is met only if it is met on both. Differences under 0.05 were judged unsafe before.",
   "comparisons": {
     "blink-8M-int8": {
-      "cluster": {
+      "earlier": {
         "mean": 0.0321916266425108,
         "interval": [
           -0.015931760080086958,
@@ -26,7 +26,30 @@
           "life": 0.0019181585677749968
         }
       },
-      "productTasked": {
+      "wide": {
+        "mean": 0.07372149654309941,
+        "interval": [
+          0.028538729609823284,
+          0.120519146756469
+        ],
+        "better": 7,
+        "worse": 3,
+        "perWindow": {
+          "a-designer": -0.005733143588723455,
+          "a-hoarder": 0.11141546999926877,
+          "a-household": -0.0159170682913522,
+          "a-oncall": 0.0890932966404665,
+          "a-student": -0.028135181132992904,
+          "b-academic": 0.21635496883021632,
+          "b-expat": -0.004241381888880569,
+          "b-messy": -0.020141533704102876,
+          "b-move": 0.12748171368861022,
+          "b-shop": 0.1420790642648273,
+          "dev": 0.09477715136687587,
+          "life": 0.1776246023329799
+        }
+      },
+      "shippedTasked": {
         "mean": -0.024086575656282545,
         "interval": [
           -0.058495628752815755,
@@ -49,7 +72,7 @@
           "life": -0.10461290122307076
         }
       },
-      "productAll": {
+      "shippedAll": {
         "mean": -0.00794995948131367,
         "interval": [
           -0.04120326829597753,
@@ -72,33 +95,60 @@
           "life": -0.08886198547215496
         }
       },
-      "productForm": {
-        "mean": 0.0321916266425108,
+      "rechosenTasked": {
+        "mean": 0.03743724649404329,
         "interval": [
-          -0.015931760080086958,
-          0.08481734767596712
+          -0.010098050146226183,
+          0.08864193567973555
         ],
-        "better": 5,
-        "worse": 5,
+        "better": 7,
+        "worse": 4,
         "perWindow": {
-          "a-designer": -0.03745064459350167,
-          "a-hoarder": 0.037142629526529636,
-          "a-household": -0.0330599254342093,
-          "a-oncall": 0.15516333320487624,
-          "a-student": -0.042958135955947774,
+          "a-designer": -0.040073997549431806,
+          "a-hoarder": 0.028581427550673666,
+          "a-household": 0.024916113371885457,
+          "a-oncall": 0.15695496879932874,
+          "a-student": -0.041762362032901124,
           "b-academic": 0.1977138111162109,
-          "b-expat": 0.037975376196990485,
-          "b-messy": -0.014589722144781936,
+          "b-expat": 0.0455481526347668,
+          "b-messy": -0.017324804389860726,
           "b-move": 0.17253176930596287,
           "b-shop": -0.09602954755309329,
-          "dev": 0.00794241747331853,
-          "life": 0.0019181585677749968
+          "dev": 0.013541709848139405,
+          "life": 0.004649716826838568
         }
+      },
+      "rechosenAll": {
+        "mean": 0.0401255163933859,
+        "interval": [
+          -0.008274535638344654,
+          0.09213485037351499
+        ],
+        "better": 7,
+        "worse": 4,
+        "perWindow": {
+          "a-designer": -0.028623311769379156,
+          "a-hoarder": 0.03696444838214552,
+          "a-household": 0.020936116382036685,
+          "a-oncall": 0.15440115440115432,
+          "a-student": -0.043546532084845324,
+          "b-academic": 0.20764986855259743,
+          "b-expat": 0.04327731092436976,
+          "b-messy": -0.014944473364567057,
+          "b-move": 0.16898764258555138,
+          "b-shop": -0.10141447883501234,
+          "dev": 0.04000452170418006,
+          "life": -0.002186070157600417
+        }
+      },
+      "ruleOn": {
+        "earlier": false,
+        "wide": false
       },
       "ruleMet": false
     },
     "blink-8M-int8@128": {
-      "cluster": {
+      "earlier": {
         "mean": -0.02311568895683105,
         "interval": [
           -0.07191912083906292,
@@ -121,7 +171,30 @@
           "life": -0.15424430641821935
         }
       },
-      "productTasked": {
+      "wide": {
+        "mean": -0.033114799609538344,
+        "interval": [
+          -0.06578198805577352,
+          0.004433647162366504
+        ],
+        "better": 2,
+        "worse": 8,
+        "perWindow": {
+          "a-designer": -0.12450672686893155,
+          "a-hoarder": -0.020578751754185887,
+          "a-household": -0.03877421114849505,
+          "a-oncall": -0.06699073738179878,
+          "a-student": -0.10860301739030287,
+          "b-academic": 0.11740105308240756,
+          "b-expat": -0.0017199263844738244,
+          "b-messy": -0.07773431470113923,
+          "b-move": -0.04512154512154509,
+          "b-shop": 0.0008069544804313322,
+          "dev": -0.05122510918646822,
+          "life": 0.019668737060041463
+        }
+      },
+      "shippedTasked": {
         "mean": -0.04737723517810203,
         "interval": [
           -0.09151002487780142,
@@ -144,7 +217,7 @@
           "life": -0.10062486533074766
         }
       },
-      "productAll": {
+      "shippedAll": {
         "mean": -0.03326264003297057,
         "interval": [
           -0.07856118907802861,
@@ -167,33 +240,60 @@
           "life": -0.0914641375222287
         }
       },
-      "productForm": {
-        "mean": -0.02311568895683105,
+      "rechosenTasked": {
+        "mean": -0.01965151480396118,
         "interval": [
-          -0.07191912083906292,
-          0.0324961101749375
+          -0.06927047304208711,
+          0.03631269793431801
         ],
         "better": 3,
-        "worse": 8,
+        "worse": 7,
         "perWindow": {
-          "a-designer": -0.013669945873335698,
-          "a-hoarder": -0.020578751754185887,
-          "a-household": -0.03877421114849505,
-          "a-oncall": 0.06283173981693502,
-          "a-student": -0.10860301739030287,
+          "a-designer": -0.014889909710122051,
+          "a-hoarder": -0.029124464993545873,
+          "a-household": 0.00969074176449547,
+          "a-oncall": 0.06628210008491703,
+          "a-student": -0.11290797503507449,
           "b-academic": 0.20380877994992075,
-          "b-expat": -0.0017199263844738244,
-          "b-messy": -0.07773431470113923,
-          "b-move": 0.04297069051167407,
+          "b-expat": 0.005609552901971626,
+          "b-messy": -0.07357631054313518,
+          "b-move": 0.036662925551814385,
           "b-shop": -0.1204498949038823,
-          "dev": -0.05122510918646822,
-          "life": -0.15424430641821935
+          "dev": -0.05459409904769025,
+          "life": -0.15232962366720326
         }
+      },
+      "rechosenAll": {
+        "mean": -0.015665035840043796,
+        "interval": [
+          -0.0653842971967324,
+          0.038640434988459975
+        ],
+        "better": 4,
+        "worse": 6,
+        "perWindow": {
+          "a-designer": -0.002177469094419626,
+          "a-hoarder": -0.016375538339424678,
+          "a-household": 0.010371130996039313,
+          "a-oncall": 0.07038512616201859,
+          "a-student": -0.12520869715404248,
+          "b-academic": 0.1956317077763134,
+          "b-expat": 0.006535947712418305,
+          "b-messy": -0.0724504237215885,
+          "b-move": 0.03868243243243241,
+          "b-shop": -0.11772529236413673,
+          "dev": -0.028653359826589564,
+          "life": -0.146995994659546
+        }
+      },
+      "ruleOn": {
+        "earlier": false,
+        "wide": false
       },
       "ruleMet": false
     },
     "potion-base-8M": {
-      "cluster": {
+      "earlier": {
         "mean": -0.006531167104084916,
         "interval": [
           -0.02138869927040796,
@@ -216,7 +316,30 @@
           "life": -0.038377020875843604
         }
       },
-      "productTasked": {
+      "wide": {
+        "mean": -0.0048124380613273204,
+        "interval": [
+          -0.01883861901149726,
+          0.010462807921741419
+        ],
+        "better": 4,
+        "worse": 6,
+        "perWindow": {
+          "a-designer": -0.0002045683338984805,
+          "a-hoarder": -0.001570445596286274,
+          "a-household": 0.02618669858853412,
+          "a-oncall": -0.022579339126101716,
+          "a-student": -0.030468250544447184,
+          "b-academic": -0.03176461605029396,
+          "b-expat": -0.02382683102469607,
+          "b-messy": -0.021841143423352638,
+          "b-move": -0.03399852180339985,
+          "b-shop": 0.016428870708095344,
+          "dev": 0.016855073444797974,
+          "life": 0.04903381642512089
+        }
+      },
+      "shippedTasked": {
         "mean": -0.017453444624531744,
         "interval": [
           -0.033556284197203634,
@@ -239,7 +362,7 @@
           "life": -0.01098901098901095
         }
       },
-      "productAll": {
+      "shippedAll": {
         "mean": -0.009437097835643274,
         "interval": [
           -0.023790231743686344,
@@ -262,34 +385,62 @@
           "life": 0.004761904761904856
         }
       },
-      "productForm": {
-        "mean": -0.02801921137832887,
+      "rechosenTasked": {
+        "mean": -0.0288664189944606,
         "interval": [
-          -0.052125919195144234,
-          -0.0037842114036684277
+          -0.05383569958849371,
+          -0.004400668528210291
         ],
         "better": 2,
-        "worse": 9,
+        "worse": 8,
         "perWindow": {
-          "a-designer": -0.04923811820363544,
-          "a-hoarder": -0.0776464217569301,
-          "a-household": 0.004288975664691774,
-          "a-oncall": 0.02602007921156857,
-          "a-student": -0.044720032017131206,
+          "a-designer": -0.05045808204042179,
+          "a-hoarder": -0.08097629867504758,
+          "a-household": 0,
+          "a-oncall": 0.02781171480602107,
+          "a-student": -0.04845264145045325,
           "b-academic": -0.03820945474829174,
-          "b-expat": -0.010554035567715392,
+          "b-expat": 0,
           "b-messy": -0.04729371283196593,
-          "b-move": 0.05194805194805191,
-          "b-shop": -0.1164138416215979,
-          "dev": -0.023585087145550354,
-          "life": -0.010826939471440644
+          "b-move": 0.045877097669926314,
+          "b-shop": -0.12195423187536392,
+          "dev": -0.021752407798919404,
+          "life": -0.01098901098901095
         }
+      },
+      "rechosenAll": {
+        "mean": -0.019735891634653262,
+        "interval": [
+          -0.04243781407921879,
+          0.002080948758241205
+        ],
+        "better": 2,
+        "worse": 7,
+        "perWindow": {
+          "a-designer": -0.03735136904112579,
+          "a-hoarder": -0.05819278059704708,
+          "a-household": 0,
+          "a-oncall": 0.033927946834557465,
+          "a-student": -0.04131806193537624,
+          "b-academic": -0.023069482741197356,
+          "b-expat": 0,
+          "b-messy": -0.04292649950835792,
+          "b-move": 0.0449117100371747,
+          "b-shop": -0.10741781742637183,
+          "dev": -0.010156249999999978,
+          "life": 0.004761904761904856
+        }
+      },
+      "ruleOn": {
+        "earlier": false,
+        "wide": false
       },
       "ruleMet": false
     }
   },
   "tables": [
     {
+      "kind": "foldnex-word-table-result",
       "table": "potion-base-4M",
       "source": {
         "model": "potion-base-4M",
@@ -298,6 +449,38 @@
         "dim": 128
       },
       "dim": 128,
+      "fingerprint": {
+        "model": [
+          {
+            "file": "model.safetensors",
+            "sha256": "8a7140edd17ffab30ddcff1135eda127df57abfae856203dbd7b3d061295c31a"
+          },
+          {
+            "file": "tokenizer.json",
+            "sha256": "e67e803f624fb4d67dea1c730d06e1067e1b14d830e2c2202569e3ef0f70bb50"
+          },
+          {
+            "file": "config.json",
+            "sha256": "90a28f209637bea10a440b69c1b41b72a24c4cb7d378030172f89c671c254c80"
+          }
+        ],
+        "code": {
+          "eval/frozen.mjs": "9131ddc147dc93930745627c5d1d30d135fb39f2ca420a1d710036fb45bb7624",
+          "eval/lib.mjs": "a56435e8f5039244d48c5fa9e7f297c5b814c045610affddb2a225f55cef1478",
+          "eval/local-cluster.mjs": "978b47482ec7f4ff2f7254b8cf8984774076bfc664762660797e1d493dd2093c",
+          "eval/local-upkeep.mjs": "9fc1d75f7f733997c679de2bab8d7e6a902db8a2c19a8f700840291d3c7d2b60",
+          "eval/scoring.mjs": "b2329d9dd188b2022d4c7ae8d1d82678af65796c98862f33836dcbf2aa258e00",
+          "eval/table-candidates.mjs": "3d585647ae5f88de50c51ec09d669364a02399ad42ef7acedb1707c5c95c1cc6",
+          "src/cache-engine.js": "5c47195240e6dd257779540ceaa59da1359e57b874c29c430203854efd5ec5ae",
+          "src/embedder.js": "075122efec1346ae52829d33426419989e59f54a01660a1fa2e45e313ad06f36",
+          "src/group-policy.js": "d73184cc44d494aee7d5332d827ef45f4f200ccd5b4790936f80ebd077182a2c",
+          "src/label-vocabulary.js": "b0faf33b16a7f96bd2806bf591f96dea46a4313f04f482e584e55e34962ce7ac",
+          "src/local-engine.js": "311c53b6b79ddea719c88a27035741918b22975812b544a4fe34974b592565b8",
+          "src/planner.js": "be3cad4334009bc32ea66630cab42aeb71e5bf92e90e483078c3846667e9406b",
+          "src/site-clusterer.js": "4263698646e3a69df57cd374ff47c0fe8494680a9eb3599a9f0fc1ea7ab1ec71"
+        },
+        "fixtures": "8ff34f0885273faa0ab8cf7d49a42a4ea75fb162e62bee22c0a462209c58e3ca"
+      },
       "protocol": {
         "windows": [
           "a-designer",
@@ -313,7 +496,6 @@
           "dev",
           "life"
         ],
-        "fixturesSha256": "8ff34f0885273faa0ab8cf7d49a42a4ea75fb162e62bee22c0a462209c58e3ca",
         "shares": [
           0.1,
           0.2,
@@ -322,6 +504,25 @@
         ],
         "seeds": 20,
         "tau": [
+          0.15,
+          0.2,
+          0.25,
+          0.3,
+          0.35,
+          0.4,
+          0.45,
+          0.5,
+          0.55,
+          0.6
+        ],
+        "wideTau": [
+          0.005,
+          0.01,
+          0.02,
+          0.03,
+          0.05,
+          0.075,
+          0.1,
           0.15,
           0.2,
           0.25,
@@ -365,123 +566,124 @@
             "maxShare": 0.5
           },
           "attach": {
-            "representation": "mean",
             "theta": 0.05
           }
         }
       },
       "cluster": {
-        "heldOut": {
-          "all": 0.4239135370420619,
-          "withoutPilot": 0.40134896872125037,
-          "withoutMixed": 0.4551709828040633,
-          "mixed": 0.2676263082320548,
-          "perWindow": {
-            "a-designer": 0.5221445221445221,
-            "a-hoarder": 0.33310392291810054,
-            "a-household": 0.2673456397199236,
-            "a-oncall": 0.3463203463203463,
-            "a-student": 0.47702407002188185,
-            "b-academic": 0.37623762376237624,
-            "b-expat": 0.267906976744186,
-            "b-messy": 0.622432859399684,
-            "b-move": 0.42424242424242425,
-            "b-shop": 0.3767313019390582,
-            "dev": 0.4430379746835443,
-            "life": 0.6304347826086956
+        "earlier": {
+          "heldOut": {
+            "all": 0.4239135370420619,
+            "withoutPilot": 0.40134896872125037,
+            "withoutMixed": 0.4551709828040633,
+            "mixed": 0.2676263082320548,
+            "perWindow": {
+              "a-designer": 0.5221445221445221,
+              "a-hoarder": 0.33310392291810054,
+              "a-household": 0.2673456397199236,
+              "a-oncall": 0.3463203463203463,
+              "a-student": 0.47702407002188185,
+              "b-academic": 0.37623762376237624,
+              "b-expat": 0.267906976744186,
+              "b-messy": 0.622432859399684,
+              "b-move": 0.42424242424242425,
+              "b-shop": 0.3767313019390582,
+              "dev": 0.4430379746835443,
+              "life": 0.6304347826086956
+            }
+          },
+          "inSample": {
+            "all": 0.4239135370420619,
+            "withoutPilot": 0.40134896872125037,
+            "withoutMixed": 0.4551709828040633,
+            "mixed": 0.2676263082320548,
+            "perWindow": {
+              "a-designer": 0.5221445221445221,
+              "a-hoarder": 0.33310392291810054,
+              "a-household": 0.2673456397199236,
+              "a-oncall": 0.3463203463203463,
+              "a-student": 0.47702407002188185,
+              "b-academic": 0.37623762376237624,
+              "b-expat": 0.267906976744186,
+              "b-messy": 0.622432859399684,
+              "b-move": 0.42424242424242425,
+              "b-shop": 0.3767313019390582,
+              "dev": 0.4430379746835443,
+              "life": 0.6304347826086956
+            },
+            "setting": "idf-wl1-t0.2"
+          },
+          "heldOutSettings": {
+            "a-designer": "idf-wl1-t0.2",
+            "a-hoarder": "idf-wl1-t0.2",
+            "a-household": "idf-wl1-t0.2",
+            "a-oncall": "idf-wl1-t0.2",
+            "a-student": "idf-wl1-t0.2",
+            "b-academic": "idf-wl1-t0.2",
+            "b-expat": "idf-wl1-t0.2",
+            "b-messy": "idf-wl1-t0.2",
+            "b-move": "idf-wl1-t0.2",
+            "b-shop": "idf-wl1-t0.2",
+            "dev": "idf-wl1-t0.2",
+            "life": "idf-wl1-t0.2"
           }
         },
-        "inSample": {
-          "all": 0.4239135370420619,
-          "withoutPilot": 0.40134896872125037,
-          "withoutMixed": 0.4551709828040633,
-          "mixed": 0.2676263082320548,
-          "perWindow": {
-            "a-designer": 0.5221445221445221,
-            "a-hoarder": 0.33310392291810054,
-            "a-household": 0.2673456397199236,
-            "a-oncall": 0.3463203463203463,
-            "a-student": 0.47702407002188185,
-            "b-academic": 0.37623762376237624,
-            "b-expat": 0.267906976744186,
-            "b-messy": 0.622432859399684,
-            "b-move": 0.42424242424242425,
-            "b-shop": 0.3767313019390582,
-            "dev": 0.4430379746835443,
-            "life": 0.6304347826086956
+        "wide": {
+          "heldOut": {
+            "all": 0.3993160459701807,
+            "withoutPilot": 0.389223283782819,
+            "withoutMixed": 0.425653993517806,
+            "mixed": 0.2676263082320548,
+            "perWindow": {
+              "a-designer": 0.5221445221445221,
+              "a-hoarder": 0.33310392291810054,
+              "a-household": 0.2673456397199236,
+              "a-oncall": 0.3463203463203463,
+              "a-student": 0.47702407002188185,
+              "b-academic": 0.37623762376237624,
+              "b-expat": 0.267906976744186,
+              "b-messy": 0.622432859399684,
+              "b-move": 0.42424242424242425,
+              "b-shop": 0.25547445255474455,
+              "dev": 0.4430379746835443,
+              "life": 0.45652173913043476
+            }
           },
-          "setting": "idf-wl1-t0.2"
-        },
-        "heldOutSettings": {
-          "a-designer": "idf-wl1-t0.2",
-          "a-hoarder": "idf-wl1-t0.2",
-          "a-household": "idf-wl1-t0.2",
-          "a-oncall": "idf-wl1-t0.2",
-          "a-student": "idf-wl1-t0.2",
-          "b-academic": "idf-wl1-t0.2",
-          "b-expat": "idf-wl1-t0.2",
-          "b-messy": "idf-wl1-t0.2",
-          "b-move": "idf-wl1-t0.2",
-          "b-shop": "idf-wl1-t0.2",
-          "dev": "idf-wl1-t0.2",
-          "life": "idf-wl1-t0.2"
-        }
-      },
-      "productForm": {
-        "heldOut": {
-          "all": 0.4239135370420619,
-          "withoutPilot": 0.40134896872125037,
-          "withoutMixed": 0.4551709828040633,
-          "mixed": 0.2676263082320548,
-          "perWindow": {
-            "a-designer": 0.5221445221445221,
-            "a-hoarder": 0.33310392291810054,
-            "a-household": 0.2673456397199236,
-            "a-oncall": 0.3463203463203463,
-            "a-student": 0.47702407002188185,
-            "b-academic": 0.37623762376237624,
-            "b-expat": 0.267906976744186,
-            "b-messy": 0.622432859399684,
-            "b-move": 0.42424242424242425,
-            "b-shop": 0.3767313019390582,
-            "dev": 0.4430379746835443,
-            "life": 0.6304347826086956
+          "inSample": {
+            "all": 0.4239135370420619,
+            "withoutPilot": 0.40134896872125037,
+            "withoutMixed": 0.4551709828040633,
+            "mixed": 0.2676263082320548,
+            "perWindow": {
+              "a-designer": 0.5221445221445221,
+              "a-hoarder": 0.33310392291810054,
+              "a-household": 0.2673456397199236,
+              "a-oncall": 0.3463203463203463,
+              "a-student": 0.47702407002188185,
+              "b-academic": 0.37623762376237624,
+              "b-expat": 0.267906976744186,
+              "b-messy": 0.622432859399684,
+              "b-move": 0.42424242424242425,
+              "b-shop": 0.3767313019390582,
+              "dev": 0.4430379746835443,
+              "life": 0.6304347826086956
+            },
+            "setting": "idf-wl1-t0.2"
+          },
+          "heldOutSettings": {
+            "a-designer": "idf-wl1-t0.2",
+            "a-hoarder": "idf-wl1-t0.2",
+            "a-household": "idf-wl1-t0.2",
+            "a-oncall": "idf-wl1-t0.2",
+            "a-student": "idf-wl1-t0.2",
+            "b-academic": "idf-wl1-t0.2",
+            "b-expat": "idf-wl1-t0.2",
+            "b-messy": "idf-wl1-t0.2",
+            "b-move": "idf-wl1-t0.2",
+            "b-shop": "idf-ctr-wl1-t0.075",
+            "dev": "idf-wl1-t0.2",
+            "life": "idf-ctr-wl1-t0.03"
           }
-        },
-        "inSample": {
-          "all": 0.4239135370420619,
-          "withoutPilot": 0.40134896872125037,
-          "withoutMixed": 0.4551709828040633,
-          "mixed": 0.2676263082320548,
-          "perWindow": {
-            "a-designer": 0.5221445221445221,
-            "a-hoarder": 0.33310392291810054,
-            "a-household": 0.2673456397199236,
-            "a-oncall": 0.3463203463203463,
-            "a-student": 0.47702407002188185,
-            "b-academic": 0.37623762376237624,
-            "b-expat": 0.267906976744186,
-            "b-messy": 0.622432859399684,
-            "b-move": 0.42424242424242425,
-            "b-shop": 0.3767313019390582,
-            "dev": 0.4430379746835443,
-            "life": 0.6304347826086956
-          },
-          "setting": "idf-wl1-t0.2"
-        },
-        "heldOutSettings": {
-          "a-designer": "idf-wl1-t0.2",
-          "a-hoarder": "idf-wl1-t0.2",
-          "a-household": "idf-wl1-t0.2",
-          "a-oncall": "idf-wl1-t0.2",
-          "a-student": "idf-wl1-t0.2",
-          "b-academic": "idf-wl1-t0.2",
-          "b-expat": "idf-wl1-t0.2",
-          "b-messy": "idf-wl1-t0.2",
-          "b-move": "idf-wl1-t0.2",
-          "b-shop": "idf-wl1-t0.2",
-          "dev": "idf-wl1-t0.2",
-          "life": "idf-wl1-t0.2"
         }
       },
       "upkeep": {
@@ -789,6 +991,77 @@
             "channel": "vectors",
             "planLocallyAgrees": true
           }
+        },
+        "rechosen": {
+          "tasked": {
+            "all": 0.4183255153161441,
+            "withoutPilot": 0.39458949237359586,
+            "withoutMixed": 0.45533987781558893,
+            "mixed": 0.23325370281892022,
+            "perWindow": {
+              "a-designer": 0.5233644859813085,
+              "a-hoarder": 0.3348260420254909,
+              "a-household": 0.20496894409937888,
+              "a-oncall": 0.3445287107258938,
+              "a-student": 0.47702407002188185,
+              "b-academic": 0.37623762376237624,
+              "b-expat": 0.26153846153846155,
+              "b-messy": 0.622432859399684,
+              "b-move": 0.42424242424242425,
+              "b-shop": 0.3767313019390582,
+              "dev": 0.4439746300211416,
+              "life": 0.63003663003663
+            }
+          },
+          "all": {
+            "all": 0.39186925751042173,
+            "withoutPilot": 0.3677989125839347,
+            "withoutMixed": 0.42730193254191795,
+            "mixed": 0.2147058823529412,
+            "perWindow": {
+              "a-designer": 0.503370786516854,
+              "a-hoarder": 0.3061417322834646,
+              "a-household": 0.19411764705882353,
+              "a-oncall": 0.33333333333333337,
+              "a-student": 0.44763860369609854,
+              "b-academic": 0.336283185840708,
+              "b-expat": 0.23529411764705882,
+              "b-messy": 0.5811209439528023,
+              "b-move": 0.39375,
+              "b-shop": 0.34693877551020413,
+              "dev": 0.41015625,
+              "life": 0.6142857142857142
+            }
+          },
+          "channels": {
+            "a-designer": "vectors",
+            "a-hoarder": "vectors",
+            "a-household": "words",
+            "a-oncall": "vectors",
+            "a-student": "vectors",
+            "b-academic": "vectors",
+            "b-expat": "words",
+            "b-messy": "vectors",
+            "b-move": "vectors",
+            "b-shop": "vectors",
+            "dev": "vectors",
+            "life": "vectors"
+          },
+          "heldOutTaus": {
+            "a-designer": 0.2,
+            "a-hoarder": 0.2,
+            "a-household": 0.2,
+            "a-oncall": 0.2,
+            "a-student": 0.2,
+            "b-academic": 0.2,
+            "b-expat": 0.2,
+            "b-messy": 0.2,
+            "b-move": 0.2,
+            "b-shop": 0.2,
+            "dev": 0.2,
+            "life": 0.2
+          },
+          "copyAgreesAtShippedTau": true
         }
       },
       "attach": {
@@ -984,22 +1257,24 @@
       "cost": {
         "bytes": 4117608,
         "deflatedBytes": 3720434,
-        "parseMs": 15.291737999999896,
+        "parseMs": 9.699024999999892,
         "embedMs": {
-          "100": 8.660724999999957,
-          "500": 40.62235799999985
+          "100": 6.7901070000000345,
+          "500": 29.02045099999998
         },
         "memory": {
-          "heap": 917936,
-          "arrayBuffers": 8235216
+          "heap": 919520,
+          "arrayBuffers": 4117608
         }
       },
       "controls": {
         "ablationMaxDifference": 0.00301353704206192,
+        "ablationMaxWindowDifference": 0.02612034632034632,
         "matchesPackagedTable": true
       }
     },
     {
+      "kind": "foldnex-word-table-result",
       "table": "blink-8M-int8",
       "source": {
         "model": "blink-8M-int8",
@@ -1008,6 +1283,38 @@
         "dim": 256
       },
       "dim": 256,
+      "fingerprint": {
+        "model": [
+          {
+            "file": "model.safetensors",
+            "sha256": "3d6747b061a4997f761821afeb3557432d4427bd7905390ebf2da58a1d31af36"
+          },
+          {
+            "file": "tokenizer.json",
+            "sha256": "37cd76732f3877bd1863b9dbc209984ebd70f8361e4e322f8d06426848e0ced1"
+          },
+          {
+            "file": "config.json",
+            "sha256": "62ab74f172a3f39c4810a3baa0c82513b68fa5fa4efdc53fa94a8285b28447f7"
+          }
+        ],
+        "code": {
+          "eval/frozen.mjs": "9131ddc147dc93930745627c5d1d30d135fb39f2ca420a1d710036fb45bb7624",
+          "eval/lib.mjs": "a56435e8f5039244d48c5fa9e7f297c5b814c045610affddb2a225f55cef1478",
+          "eval/local-cluster.mjs": "978b47482ec7f4ff2f7254b8cf8984774076bfc664762660797e1d493dd2093c",
+          "eval/local-upkeep.mjs": "9fc1d75f7f733997c679de2bab8d7e6a902db8a2c19a8f700840291d3c7d2b60",
+          "eval/scoring.mjs": "b2329d9dd188b2022d4c7ae8d1d82678af65796c98862f33836dcbf2aa258e00",
+          "eval/table-candidates.mjs": "3d585647ae5f88de50c51ec09d669364a02399ad42ef7acedb1707c5c95c1cc6",
+          "src/cache-engine.js": "5c47195240e6dd257779540ceaa59da1359e57b874c29c430203854efd5ec5ae",
+          "src/embedder.js": "075122efec1346ae52829d33426419989e59f54a01660a1fa2e45e313ad06f36",
+          "src/group-policy.js": "d73184cc44d494aee7d5332d827ef45f4f200ccd5b4790936f80ebd077182a2c",
+          "src/label-vocabulary.js": "b0faf33b16a7f96bd2806bf591f96dea46a4313f04f482e584e55e34962ce7ac",
+          "src/local-engine.js": "311c53b6b79ddea719c88a27035741918b22975812b544a4fe34974b592565b8",
+          "src/planner.js": "be3cad4334009bc32ea66630cab42aeb71e5bf92e90e483078c3846667e9406b",
+          "src/site-clusterer.js": "4263698646e3a69df57cd374ff47c0fe8494680a9eb3599a9f0fc1ea7ab1ec71"
+        },
+        "fixtures": "8ff34f0885273faa0ab8cf7d49a42a4ea75fb162e62bee22c0a462209c58e3ca"
+      },
       "protocol": {
         "windows": [
           "a-designer",
@@ -1023,7 +1330,6 @@
           "dev",
           "life"
         ],
-        "fixturesSha256": "8ff34f0885273faa0ab8cf7d49a42a4ea75fb162e62bee22c0a462209c58e3ca",
         "shares": [
           0.1,
           0.2,
@@ -1032,6 +1338,25 @@
         ],
         "seeds": 20,
         "tau": [
+          0.15,
+          0.2,
+          0.25,
+          0.3,
+          0.35,
+          0.4,
+          0.45,
+          0.5,
+          0.55,
+          0.6
+        ],
+        "wideTau": [
+          0.005,
+          0.01,
+          0.02,
+          0.03,
+          0.05,
+          0.075,
+          0.1,
           0.15,
           0.2,
           0.25,
@@ -1075,123 +1400,124 @@
             "maxShare": 0.5
           },
           "attach": {
-            "representation": "mean",
             "theta": 0.05
           }
         }
       },
       "cluster": {
-        "heldOut": {
-          "all": 0.4561051636845727,
-          "withoutPilot": 0.43899286308815394,
-          "withoutMixed": 0.49330938969879823,
-          "mixed": 0.2700840336134454,
-          "perWindow": {
-            "a-designer": 0.48469387755102045,
-            "a-hoarder": 0.3702465524446302,
-            "a-household": 0.2342857142857143,
-            "a-oncall": 0.5014836795252225,
-            "a-student": 0.4340659340659341,
-            "b-academic": 0.5739514348785871,
-            "b-expat": 0.3058823529411765,
-            "b-messy": 0.607843137254902,
-            "b-move": 0.5967741935483871,
-            "b-shop": 0.2807017543859649,
-            "dev": 0.4509803921568628,
-            "life": 0.6323529411764706
+        "earlier": {
+          "heldOut": {
+            "all": 0.4561051636845727,
+            "withoutPilot": 0.43899286308815394,
+            "withoutMixed": 0.49330938969879823,
+            "mixed": 0.2700840336134454,
+            "perWindow": {
+              "a-designer": 0.48469387755102045,
+              "a-hoarder": 0.3702465524446302,
+              "a-household": 0.2342857142857143,
+              "a-oncall": 0.5014836795252225,
+              "a-student": 0.4340659340659341,
+              "b-academic": 0.5739514348785871,
+              "b-expat": 0.3058823529411765,
+              "b-messy": 0.607843137254902,
+              "b-move": 0.5967741935483871,
+              "b-shop": 0.2807017543859649,
+              "dev": 0.4509803921568628,
+              "life": 0.6323529411764706
+            }
+          },
+          "inSample": {
+            "all": 0.4561051636845727,
+            "withoutPilot": 0.43899286308815394,
+            "withoutMixed": 0.49330938969879823,
+            "mixed": 0.2700840336134454,
+            "perWindow": {
+              "a-designer": 0.48469387755102045,
+              "a-hoarder": 0.3702465524446302,
+              "a-household": 0.2342857142857143,
+              "a-oncall": 0.5014836795252225,
+              "a-student": 0.4340659340659341,
+              "b-academic": 0.5739514348785871,
+              "b-expat": 0.3058823529411765,
+              "b-messy": 0.607843137254902,
+              "b-move": 0.5967741935483871,
+              "b-shop": 0.2807017543859649,
+              "dev": 0.4509803921568628,
+              "life": 0.6323529411764706
+            },
+            "setting": "idf-wl1-t0.15"
+          },
+          "heldOutSettings": {
+            "a-designer": "idf-wl1-t0.15",
+            "a-hoarder": "idf-wl1-t0.15",
+            "a-household": "idf-wl1-t0.15",
+            "a-oncall": "idf-wl1-t0.15",
+            "a-student": "idf-wl1-t0.15",
+            "b-academic": "idf-wl1-t0.15",
+            "b-expat": "idf-wl1-t0.15",
+            "b-messy": "idf-wl1-t0.15",
+            "b-move": "idf-wl1-t0.15",
+            "b-shop": "idf-wl1-t0.15",
+            "dev": "idf-wl1-t0.15",
+            "life": "idf-wl1-t0.15"
           }
         },
-        "inSample": {
-          "all": 0.4561051636845727,
-          "withoutPilot": 0.43899286308815394,
-          "withoutMixed": 0.49330938969879823,
-          "mixed": 0.2700840336134454,
-          "perWindow": {
-            "a-designer": 0.48469387755102045,
-            "a-hoarder": 0.3702465524446302,
-            "a-household": 0.2342857142857143,
-            "a-oncall": 0.5014836795252225,
-            "a-student": 0.4340659340659341,
-            "b-academic": 0.5739514348785871,
-            "b-expat": 0.3058823529411765,
-            "b-messy": 0.607843137254902,
-            "b-move": 0.5967741935483871,
-            "b-shop": 0.2807017543859649,
-            "dev": 0.4509803921568628,
-            "life": 0.6323529411764706
+        "wide": {
+          "heldOut": {
+            "all": 0.4730375425132802,
+            "withoutPilot": 0.45044890426455275,
+            "withoutMixed": 0.5161356343875484,
+            "mixed": 0.2575470831419384,
+            "perWindow": {
+              "a-designer": 0.5164113785557987,
+              "a-hoarder": 0.4445193929173693,
+              "a-household": 0.2514285714285714,
+              "a-oncall": 0.4354136429608128,
+              "a-student": 0.44888888888888895,
+              "b-academic": 0.5925925925925926,
+              "b-expat": 0.26366559485530544,
+              "b-messy": 0.6022913256955811,
+              "b-move": 0.5517241379310345,
+              "b-shop": 0.39755351681957185,
+              "dev": 0.5378151260504201,
+              "life": 0.6341463414634146
+            }
           },
-          "setting": "idf-wl1-t0.15"
-        },
-        "heldOutSettings": {
-          "a-designer": "idf-wl1-t0.15",
-          "a-hoarder": "idf-wl1-t0.15",
-          "a-household": "idf-wl1-t0.15",
-          "a-oncall": "idf-wl1-t0.15",
-          "a-student": "idf-wl1-t0.15",
-          "b-academic": "idf-wl1-t0.15",
-          "b-expat": "idf-wl1-t0.15",
-          "b-messy": "idf-wl1-t0.15",
-          "b-move": "idf-wl1-t0.15",
-          "b-shop": "idf-wl1-t0.15",
-          "dev": "idf-wl1-t0.15",
-          "life": "idf-wl1-t0.15"
-        }
-      },
-      "productForm": {
-        "heldOut": {
-          "all": 0.4561051636845727,
-          "withoutPilot": 0.43899286308815394,
-          "withoutMixed": 0.49330938969879823,
-          "mixed": 0.2700840336134454,
-          "perWindow": {
-            "a-designer": 0.48469387755102045,
-            "a-hoarder": 0.3702465524446302,
-            "a-household": 0.2342857142857143,
-            "a-oncall": 0.5014836795252225,
-            "a-student": 0.4340659340659341,
-            "b-academic": 0.5739514348785871,
-            "b-expat": 0.3058823529411765,
-            "b-messy": 0.607843137254902,
-            "b-move": 0.5967741935483871,
-            "b-shop": 0.2807017543859649,
-            "dev": 0.4509803921568628,
-            "life": 0.6323529411764706
+          "inSample": {
+            "all": 0.4789594632405423,
+            "withoutPilot": 0.4575552091372673,
+            "withoutMixed": 0.521037070174365,
+            "mixed": 0.26857142857142857,
+            "perWindow": {
+              "a-designer": 0.5164113785557987,
+              "a-hoarder": 0.4445193929173693,
+              "a-household": 0.2514285714285714,
+              "a-oncall": 0.4354136429608128,
+              "a-student": 0.44888888888888895,
+              "b-academic": 0.5925925925925926,
+              "b-expat": 0.2857142857142857,
+              "b-messy": 0.6513056835637481,
+              "b-move": 0.5517241379310345,
+              "b-shop": 0.39755351681957185,
+              "dev": 0.5378151260504201,
+              "life": 0.6341463414634146
+            },
+            "setting": "idf-ctr-wl1-t0.02"
+          },
+          "heldOutSettings": {
+            "a-designer": "idf-ctr-wl1-t0.02",
+            "a-hoarder": "idf-ctr-wl1-t0.02",
+            "a-household": "idf-ctr-wl1-t0.02",
+            "a-oncall": "idf-ctr-wl1-t0.02",
+            "a-student": "idf-ctr-wl1-t0.02",
+            "b-academic": "idf-ctr-wl1-t0.02",
+            "b-expat": "idf-ctr-wl1-t0.03",
+            "b-messy": "idf-ctr-wl1-t0.03",
+            "b-move": "idf-ctr-wl1-t0.02",
+            "b-shop": "idf-ctr-wl1-t0.02",
+            "dev": "idf-ctr-wl1-t0.02",
+            "life": "idf-ctr-wl1-t0.02"
           }
-        },
-        "inSample": {
-          "all": 0.4561051636845727,
-          "withoutPilot": 0.43899286308815394,
-          "withoutMixed": 0.49330938969879823,
-          "mixed": 0.2700840336134454,
-          "perWindow": {
-            "a-designer": 0.48469387755102045,
-            "a-hoarder": 0.3702465524446302,
-            "a-household": 0.2342857142857143,
-            "a-oncall": 0.5014836795252225,
-            "a-student": 0.4340659340659341,
-            "b-academic": 0.5739514348785871,
-            "b-expat": 0.3058823529411765,
-            "b-messy": 0.607843137254902,
-            "b-move": 0.5967741935483871,
-            "b-shop": 0.2807017543859649,
-            "dev": 0.4509803921568628,
-            "life": 0.6323529411764706
-          },
-          "setting": "idf-wl1-t0.15"
-        },
-        "heldOutSettings": {
-          "a-designer": "idf-wl1-t0.15",
-          "a-hoarder": "idf-wl1-t0.15",
-          "a-household": "idf-wl1-t0.15",
-          "a-oncall": "idf-wl1-t0.15",
-          "a-student": "idf-wl1-t0.15",
-          "b-academic": "idf-wl1-t0.15",
-          "b-expat": "idf-wl1-t0.15",
-          "b-messy": "idf-wl1-t0.15",
-          "b-move": "idf-wl1-t0.15",
-          "b-shop": "idf-wl1-t0.15",
-          "dev": "idf-wl1-t0.15",
-          "life": "idf-wl1-t0.15"
         }
       },
       "upkeep": {
@@ -1499,6 +1825,77 @@
             "channel": "vectors",
             "planLocallyAgrees": true
           }
+        },
+        "rechosen": {
+          "tasked": {
+            "all": 0.45576276181018743,
+            "withoutPilot": 0.43769504549894994,
+            "withoutMixed": 0.4932181470077757,
+            "mixed": 0.26848583582224633,
+            "perWindow": {
+              "a-designer": 0.48329048843187666,
+              "a-hoarder": 0.36340746957616454,
+              "a-household": 0.22988505747126434,
+              "a-oncall": 0.5014836795252225,
+              "a-student": 0.43526170798898073,
+              "b-academic": 0.5739514348785871,
+              "b-expat": 0.30708661417322836,
+              "b-messy": 0.6051080550098232,
+              "b-move": 0.5967741935483871,
+              "b-shop": 0.2807017543859649,
+              "dev": 0.45751633986928103,
+              "life": 0.6346863468634686
+            }
+          },
+          "all": {
+            "all": 0.4319947739038077,
+            "withoutPilot": 0.41216768710133983,
+            "withoutMixed": 0.46903120948334037,
+            "mixed": 0.2468125960061444,
+            "perWindow": {
+              "a-designer": 0.4747474747474748,
+              "a-hoarder": 0.3431061806656101,
+              "a-household": 0.21505376344086022,
+              "a-oncall": 0.4877344877344877,
+              "a-student": 0.4040920716112532,
+              "b-academic": 0.5439330543933054,
+              "b-expat": 0.2785714285714286,
+              "b-messy": 0.5661764705882353,
+              "b-move": 0.5627376425855514,
+              "b-shop": 0.2455242966751918,
+              "dev": 0.45016077170418006,
+              "life": 0.6120996441281138
+            }
+          },
+          "channels": {
+            "a-designer": "vectors",
+            "a-hoarder": "vectors",
+            "a-household": "vectors",
+            "a-oncall": "vectors",
+            "a-student": "vectors",
+            "b-academic": "vectors",
+            "b-expat": "vectors",
+            "b-messy": "vectors",
+            "b-move": "vectors",
+            "b-shop": "vectors",
+            "dev": "vectors",
+            "life": "vectors"
+          },
+          "heldOutTaus": {
+            "a-designer": 0.15,
+            "a-hoarder": 0.15,
+            "a-household": 0.15,
+            "a-oncall": 0.15,
+            "a-student": 0.15,
+            "b-academic": 0.15,
+            "b-expat": 0.15,
+            "b-messy": 0.15,
+            "b-move": 0.15,
+            "b-shop": 0.15,
+            "dev": 0.15,
+            "life": 0.15
+          },
+          "copyAgreesAtShippedTau": true
         }
       },
       "attach": {
@@ -1694,19 +2091,20 @@
       "cost": {
         "bytes": 8018932,
         "deflatedBytes": 6143187,
-        "parseMs": 10.770037000000002,
+        "parseMs": 16.251167000000123,
         "embedMs": {
-          "100": 7.545603000000028,
-          "500": 38.88255200000003
+          "100": 6.153872999999976,
+          "500": 36.68763999999999
         },
         "memory": {
-          "heap": 919944,
-          "arrayBuffers": 16037864
+          "heap": 919896,
+          "arrayBuffers": 8018932
         }
       },
       "controls": {}
     },
     {
+      "kind": "foldnex-word-table-result",
       "table": "blink-8M-int8@128",
       "source": {
         "model": "blink-8M-int8",
@@ -1715,6 +2113,38 @@
         "dim": 256
       },
       "dim": 128,
+      "fingerprint": {
+        "model": [
+          {
+            "file": "model.safetensors",
+            "sha256": "3d6747b061a4997f761821afeb3557432d4427bd7905390ebf2da58a1d31af36"
+          },
+          {
+            "file": "tokenizer.json",
+            "sha256": "37cd76732f3877bd1863b9dbc209984ebd70f8361e4e322f8d06426848e0ced1"
+          },
+          {
+            "file": "config.json",
+            "sha256": "62ab74f172a3f39c4810a3baa0c82513b68fa5fa4efdc53fa94a8285b28447f7"
+          }
+        ],
+        "code": {
+          "eval/frozen.mjs": "9131ddc147dc93930745627c5d1d30d135fb39f2ca420a1d710036fb45bb7624",
+          "eval/lib.mjs": "a56435e8f5039244d48c5fa9e7f297c5b814c045610affddb2a225f55cef1478",
+          "eval/local-cluster.mjs": "978b47482ec7f4ff2f7254b8cf8984774076bfc664762660797e1d493dd2093c",
+          "eval/local-upkeep.mjs": "9fc1d75f7f733997c679de2bab8d7e6a902db8a2c19a8f700840291d3c7d2b60",
+          "eval/scoring.mjs": "b2329d9dd188b2022d4c7ae8d1d82678af65796c98862f33836dcbf2aa258e00",
+          "eval/table-candidates.mjs": "3d585647ae5f88de50c51ec09d669364a02399ad42ef7acedb1707c5c95c1cc6",
+          "src/cache-engine.js": "5c47195240e6dd257779540ceaa59da1359e57b874c29c430203854efd5ec5ae",
+          "src/embedder.js": "075122efec1346ae52829d33426419989e59f54a01660a1fa2e45e313ad06f36",
+          "src/group-policy.js": "d73184cc44d494aee7d5332d827ef45f4f200ccd5b4790936f80ebd077182a2c",
+          "src/label-vocabulary.js": "b0faf33b16a7f96bd2806bf591f96dea46a4313f04f482e584e55e34962ce7ac",
+          "src/local-engine.js": "311c53b6b79ddea719c88a27035741918b22975812b544a4fe34974b592565b8",
+          "src/planner.js": "be3cad4334009bc32ea66630cab42aeb71e5bf92e90e483078c3846667e9406b",
+          "src/site-clusterer.js": "4263698646e3a69df57cd374ff47c0fe8494680a9eb3599a9f0fc1ea7ab1ec71"
+        },
+        "fixtures": "8ff34f0885273faa0ab8cf7d49a42a4ea75fb162e62bee22c0a462209c58e3ca"
+      },
       "protocol": {
         "windows": [
           "a-designer",
@@ -1730,7 +2160,6 @@
           "dev",
           "life"
         ],
-        "fixturesSha256": "8ff34f0885273faa0ab8cf7d49a42a4ea75fb162e62bee22c0a462209c58e3ca",
         "shares": [
           0.1,
           0.2,
@@ -1739,6 +2168,25 @@
         ],
         "seeds": 20,
         "tau": [
+          0.15,
+          0.2,
+          0.25,
+          0.3,
+          0.35,
+          0.4,
+          0.45,
+          0.5,
+          0.55,
+          0.6
+        ],
+        "wideTau": [
+          0.005,
+          0.01,
+          0.02,
+          0.03,
+          0.05,
+          0.075,
+          0.1,
           0.15,
           0.2,
           0.25,
@@ -1782,123 +2230,124 @@
             "maxShare": 0.5
           },
           "attach": {
-            "representation": "mean",
             "theta": 0.05
           }
         }
       },
       "cluster": {
-        "heldOut": {
-          "all": 0.40079784808523095,
-          "withoutPilot": 0.39415708353352186,
-          "withoutMixed": 0.4314815698091629,
-          "mixed": 0.24737923946557036,
-          "perWindow": {
-            "a-designer": 0.5084745762711864,
-            "a-hoarder": 0.31252517116391465,
-            "a-household": 0.22857142857142854,
-            "a-oncall": 0.4091520861372813,
-            "a-student": 0.368421052631579,
-            "b-academic": 0.580046403712297,
-            "b-expat": 0.2661870503597122,
-            "b-messy": 0.5446985446985447,
-            "b-move": 0.4672131147540983,
-            "b-shop": 0.2562814070351759,
-            "dev": 0.39181286549707606,
-            "life": 0.4761904761904762
+        "earlier": {
+          "heldOut": {
+            "all": 0.40079784808523095,
+            "withoutPilot": 0.39415708353352186,
+            "withoutMixed": 0.4314815698091629,
+            "mixed": 0.24737923946557036,
+            "perWindow": {
+              "a-designer": 0.5084745762711864,
+              "a-hoarder": 0.31252517116391465,
+              "a-household": 0.22857142857142854,
+              "a-oncall": 0.4091520861372813,
+              "a-student": 0.368421052631579,
+              "b-academic": 0.580046403712297,
+              "b-expat": 0.2661870503597122,
+              "b-messy": 0.5446985446985447,
+              "b-move": 0.4672131147540983,
+              "b-shop": 0.2562814070351759,
+              "dev": 0.39181286549707606,
+              "life": 0.4761904761904762
+            }
+          },
+          "inSample": {
+            "all": 0.40079784808523095,
+            "withoutPilot": 0.39415708353352186,
+            "withoutMixed": 0.4314815698091629,
+            "mixed": 0.24737923946557036,
+            "perWindow": {
+              "a-designer": 0.5084745762711864,
+              "a-hoarder": 0.31252517116391465,
+              "a-household": 0.22857142857142854,
+              "a-oncall": 0.4091520861372813,
+              "a-student": 0.368421052631579,
+              "b-academic": 0.580046403712297,
+              "b-expat": 0.2661870503597122,
+              "b-messy": 0.5446985446985447,
+              "b-move": 0.4672131147540983,
+              "b-shop": 0.2562814070351759,
+              "dev": 0.39181286549707606,
+              "life": 0.4761904761904762
+            },
+            "setting": "idf-wl1-t0.15"
+          },
+          "heldOutSettings": {
+            "a-designer": "idf-wl1-t0.15",
+            "a-hoarder": "idf-wl1-t0.15",
+            "a-household": "idf-wl1-t0.15",
+            "a-oncall": "idf-wl1-t0.15",
+            "a-student": "idf-wl1-t0.15",
+            "b-academic": "idf-wl1-t0.15",
+            "b-expat": "idf-wl1-t0.15",
+            "b-messy": "idf-wl1-t0.15",
+            "b-move": "idf-wl1-t0.15",
+            "b-shop": "idf-wl1-t0.15",
+            "dev": "idf-wl1-t0.15",
+            "life": "idf-wl1-t0.15"
           }
         },
-        "inSample": {
-          "all": 0.40079784808523095,
-          "withoutPilot": 0.39415708353352186,
-          "withoutMixed": 0.4314815698091629,
-          "mixed": 0.24737923946557036,
-          "perWindow": {
-            "a-designer": 0.5084745762711864,
-            "a-hoarder": 0.31252517116391465,
-            "a-household": 0.22857142857142854,
-            "a-oncall": 0.4091520861372813,
-            "a-student": 0.368421052631579,
-            "b-academic": 0.580046403712297,
-            "b-expat": 0.2661870503597122,
-            "b-messy": 0.5446985446985447,
-            "b-move": 0.4672131147540983,
-            "b-shop": 0.2562814070351759,
-            "dev": 0.39181286549707606,
-            "life": 0.4761904761904762
+        "wide": {
+          "heldOut": {
+            "all": 0.36620124636064233,
+            "withoutPilot": 0.3526411614640156,
+            "withoutMixed": 0.38996564773965675,
+            "mixed": 0.24737923946557036,
+            "perWindow": {
+              "a-designer": 0.39763779527559057,
+              "a-hoarder": 0.31252517116391465,
+              "a-household": 0.22857142857142854,
+              "a-oncall": 0.2793296089385475,
+              "a-student": 0.368421052631579,
+              "b-academic": 0.4936386768447838,
+              "b-expat": 0.2661870503597122,
+              "b-messy": 0.5446985446985447,
+              "b-move": 0.37912087912087916,
+              "b-shop": 0.2562814070351759,
+              "dev": 0.39181286549707606,
+              "life": 0.4761904761904762
+            }
           },
-          "setting": "idf-wl1-t0.15"
-        },
-        "heldOutSettings": {
-          "a-designer": "idf-wl1-t0.15",
-          "a-hoarder": "idf-wl1-t0.15",
-          "a-household": "idf-wl1-t0.15",
-          "a-oncall": "idf-wl1-t0.15",
-          "a-student": "idf-wl1-t0.15",
-          "b-academic": "idf-wl1-t0.15",
-          "b-expat": "idf-wl1-t0.15",
-          "b-messy": "idf-wl1-t0.15",
-          "b-move": "idf-wl1-t0.15",
-          "b-shop": "idf-wl1-t0.15",
-          "dev": "idf-wl1-t0.15",
-          "life": "idf-wl1-t0.15"
-        }
-      },
-      "productForm": {
-        "heldOut": {
-          "all": 0.40079784808523095,
-          "withoutPilot": 0.39415708353352186,
-          "withoutMixed": 0.4314815698091629,
-          "mixed": 0.24737923946557036,
-          "perWindow": {
-            "a-designer": 0.5084745762711864,
-            "a-hoarder": 0.31252517116391465,
-            "a-household": 0.22857142857142854,
-            "a-oncall": 0.4091520861372813,
-            "a-student": 0.368421052631579,
-            "b-academic": 0.580046403712297,
-            "b-expat": 0.2661870503597122,
-            "b-messy": 0.5446985446985447,
-            "b-move": 0.4672131147540983,
-            "b-shop": 0.2562814070351759,
-            "dev": 0.39181286549707606,
-            "life": 0.4761904761904762
+          "inSample": {
+            "all": 0.40079784808523095,
+            "withoutPilot": 0.39415708353352186,
+            "withoutMixed": 0.4314815698091629,
+            "mixed": 0.24737923946557036,
+            "perWindow": {
+              "a-designer": 0.5084745762711864,
+              "a-hoarder": 0.31252517116391465,
+              "a-household": 0.22857142857142854,
+              "a-oncall": 0.4091520861372813,
+              "a-student": 0.368421052631579,
+              "b-academic": 0.580046403712297,
+              "b-expat": 0.2661870503597122,
+              "b-messy": 0.5446985446985447,
+              "b-move": 0.4672131147540983,
+              "b-shop": 0.2562814070351759,
+              "dev": 0.39181286549707606,
+              "life": 0.4761904761904762
+            },
+            "setting": "idf-wl1-t0.15"
+          },
+          "heldOutSettings": {
+            "a-designer": "idf-ctr-wl1-t0.005",
+            "a-hoarder": "idf-wl1-t0.15",
+            "a-household": "idf-wl1-t0.15",
+            "a-oncall": "idf-ctr-wl1-t0.05",
+            "a-student": "idf-wl1-t0.15",
+            "b-academic": "idf-ctr-wl1-t0.075",
+            "b-expat": "idf-wl1-t0.15",
+            "b-messy": "idf-wl1-t0.15",
+            "b-move": "idf-ctr-wl1-t0.005",
+            "b-shop": "idf-wl1-t0.15",
+            "dev": "idf-wl1-t0.15",
+            "life": "idf-wl1-t0.15"
           }
-        },
-        "inSample": {
-          "all": 0.40079784808523095,
-          "withoutPilot": 0.39415708353352186,
-          "withoutMixed": 0.4314815698091629,
-          "mixed": 0.24737923946557036,
-          "perWindow": {
-            "a-designer": 0.5084745762711864,
-            "a-hoarder": 0.31252517116391465,
-            "a-household": 0.22857142857142854,
-            "a-oncall": 0.4091520861372813,
-            "a-student": 0.368421052631579,
-            "b-academic": 0.580046403712297,
-            "b-expat": 0.2661870503597122,
-            "b-messy": 0.5446985446985447,
-            "b-move": 0.4672131147540983,
-            "b-shop": 0.2562814070351759,
-            "dev": 0.39181286549707606,
-            "life": 0.4761904761904762
-          },
-          "setting": "idf-wl1-t0.15"
-        },
-        "heldOutSettings": {
-          "a-designer": "idf-wl1-t0.15",
-          "a-hoarder": "idf-wl1-t0.15",
-          "a-household": "idf-wl1-t0.15",
-          "a-oncall": "idf-wl1-t0.15",
-          "a-student": "idf-wl1-t0.15",
-          "b-academic": "idf-wl1-t0.15",
-          "b-expat": "idf-wl1-t0.15",
-          "b-messy": "idf-wl1-t0.15",
-          "b-move": "idf-wl1-t0.15",
-          "b-shop": "idf-wl1-t0.15",
-          "dev": "idf-wl1-t0.15",
-          "life": "idf-wl1-t0.15"
         }
       },
       "upkeep": {
@@ -2206,6 +2655,77 @@
             "channel": "vectors",
             "planLocallyAgrees": true
           }
+        },
+        "rechosen": {
+          "tasked": {
+            "all": 0.39867400051218294,
+            "withoutPilot": 0.3917000468803317,
+            "withoutMixed": 0.43022803058418885,
+            "mixed": 0.24090385015215376,
+            "perWindow": {
+              "a-designer": 0.5084745762711864,
+              "a-hoarder": 0.305701577031945,
+              "a-household": 0.21465968586387435,
+              "a-oncall": 0.41081081081081083,
+              "a-student": 0.36411609498680736,
+              "b-academic": 0.580046403712297,
+              "b-expat": 0.2671480144404332,
+              "b-messy": 0.5488565488565488,
+              "b-move": 0.46090534979423864,
+              "b-shop": 0.2562814070351759,
+              "dev": 0.3893805309734514,
+              "life": 0.47770700636942676
+            }
+          },
+          "all": {
+            "all": 0.376204221670378,
+            "withoutPilot": 0.36656580502449565,
+            "withoutMixed": 0.40681318166301955,
+            "mixed": 0.22315942170716999,
+            "perWindow": {
+              "a-designer": 0.5011933174224343,
+              "a-hoarder": 0.2897661939440399,
+              "a-household": 0.20448877805486285,
+              "a-oncall": 0.40371845949535196,
+              "a-student": 0.32242990654205606,
+              "b-academic": 0.5319148936170214,
+              "b-expat": 0.24183006535947713,
+              "b-messy": 0.5086705202312138,
+              "b-move": 0.4324324324324324,
+              "b-shop": 0.2292134831460674,
+              "dev": 0.38150289017341044,
+              "life": 0.4672897196261682
+            }
+          },
+          "channels": {
+            "a-designer": "vectors",
+            "a-hoarder": "vectors",
+            "a-household": "vectors",
+            "a-oncall": "vectors",
+            "a-student": "vectors",
+            "b-academic": "vectors",
+            "b-expat": "vectors",
+            "b-messy": "vectors",
+            "b-move": "vectors",
+            "b-shop": "vectors",
+            "dev": "vectors",
+            "life": "vectors"
+          },
+          "heldOutTaus": {
+            "a-designer": 0.15,
+            "a-hoarder": 0.15,
+            "a-household": 0.15,
+            "a-oncall": 0.15,
+            "a-student": 0.15,
+            "b-academic": 0.15,
+            "b-expat": 0.15,
+            "b-messy": 0.15,
+            "b-move": 0.15,
+            "b-shop": 0.15,
+            "dev": 0.15,
+            "life": 0.15
+          },
+          "copyAgreesAtShippedTau": true
         }
       },
       "attach": {
@@ -2401,19 +2921,20 @@
       "cost": {
         "bytes": 4178932,
         "deflatedBytes": 3752049,
-        "parseMs": 15.789996999999858,
+        "parseMs": 9.83268800000019,
         "embedMs": {
-          "100": 6.945950000000039,
-          "500": 37.553747000000044
+          "100": 6.121613000000025,
+          "500": 26.65535799999998
         },
         "memory": {
-          "heap": 915416,
-          "arrayBuffers": 8357864
+          "heap": 919464,
+          "arrayBuffers": 4178932
         }
       },
       "controls": {}
     },
     {
+      "kind": "foldnex-word-table-result",
       "table": "potion-base-8M",
       "source": {
         "model": "potion-base-8M",
@@ -2422,6 +2943,38 @@
         "dim": 256
       },
       "dim": 256,
+      "fingerprint": {
+        "model": [
+          {
+            "file": "model.safetensors",
+            "sha256": "f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2"
+          },
+          {
+            "file": "tokenizer.json",
+            "sha256": "e67e803f624fb4d67dea1c730d06e1067e1b14d830e2c2202569e3ef0f70bb50"
+          },
+          {
+            "file": "config.json",
+            "sha256": "2a6ac0e9aaa356a68a5688070db78fc3a464fefe85d2f06a1905ce3718687553"
+          }
+        ],
+        "code": {
+          "eval/frozen.mjs": "9131ddc147dc93930745627c5d1d30d135fb39f2ca420a1d710036fb45bb7624",
+          "eval/lib.mjs": "a56435e8f5039244d48c5fa9e7f297c5b814c045610affddb2a225f55cef1478",
+          "eval/local-cluster.mjs": "978b47482ec7f4ff2f7254b8cf8984774076bfc664762660797e1d493dd2093c",
+          "eval/local-upkeep.mjs": "9fc1d75f7f733997c679de2bab8d7e6a902db8a2c19a8f700840291d3c7d2b60",
+          "eval/scoring.mjs": "b2329d9dd188b2022d4c7ae8d1d82678af65796c98862f33836dcbf2aa258e00",
+          "eval/table-candidates.mjs": "3d585647ae5f88de50c51ec09d669364a02399ad42ef7acedb1707c5c95c1cc6",
+          "src/cache-engine.js": "5c47195240e6dd257779540ceaa59da1359e57b874c29c430203854efd5ec5ae",
+          "src/embedder.js": "075122efec1346ae52829d33426419989e59f54a01660a1fa2e45e313ad06f36",
+          "src/group-policy.js": "d73184cc44d494aee7d5332d827ef45f4f200ccd5b4790936f80ebd077182a2c",
+          "src/label-vocabulary.js": "b0faf33b16a7f96bd2806bf591f96dea46a4313f04f482e584e55e34962ce7ac",
+          "src/local-engine.js": "311c53b6b79ddea719c88a27035741918b22975812b544a4fe34974b592565b8",
+          "src/planner.js": "be3cad4334009bc32ea66630cab42aeb71e5bf92e90e483078c3846667e9406b",
+          "src/site-clusterer.js": "4263698646e3a69df57cd374ff47c0fe8494680a9eb3599a9f0fc1ea7ab1ec71"
+        },
+        "fixtures": "8ff34f0885273faa0ab8cf7d49a42a4ea75fb162e62bee22c0a462209c58e3ca"
+      },
       "protocol": {
         "windows": [
           "a-designer",
@@ -2437,7 +2990,6 @@
           "dev",
           "life"
         ],
-        "fixturesSha256": "8ff34f0885273faa0ab8cf7d49a42a4ea75fb162e62bee22c0a462209c58e3ca",
         "shares": [
           0.1,
           0.2,
@@ -2446,6 +2998,25 @@
         ],
         "seeds": 20,
         "tau": [
+          0.15,
+          0.2,
+          0.25,
+          0.3,
+          0.35,
+          0.4,
+          0.45,
+          0.5,
+          0.55,
+          0.6
+        ],
+        "wideTau": [
+          0.005,
+          0.01,
+          0.02,
+          0.03,
+          0.05,
+          0.075,
+          0.1,
           0.15,
           0.2,
           0.25,
@@ -2489,123 +3060,124 @@
             "maxShare": 0.5
           },
           "attach": {
-            "representation": "mean",
             "theta": 0.05
           }
         }
       },
       "cluster": {
-        "heldOut": {
-          "all": 0.41738236993797706,
-          "withoutPilot": 0.39367326977248923,
-          "withoutMixed": 0.4477620951268876,
-          "mixed": 0.2654837439934238,
-          "perWindow": {
-            "a-designer": 0.5188679245283019,
-            "a-hoarder": 0.3288466613882291,
-            "a-household": 0.2587883320867614,
-            "a-oncall": 0.32196162046908317,
-            "a-student": 0.4541062801932367,
-            "b-academic": 0.40441176470588236,
-            "b-expat": 0.2721791559000861,
-            "b-messy": 0.6378205128205129,
-            "b-move": 0.42424242424242425,
-            "b-shop": 0.3155080213903743,
-            "dev": 0.4797979797979798,
-            "life": 0.592057761732852
+        "earlier": {
+          "heldOut": {
+            "all": 0.41738236993797706,
+            "withoutPilot": 0.39367326977248923,
+            "withoutMixed": 0.4477620951268876,
+            "mixed": 0.2654837439934238,
+            "perWindow": {
+              "a-designer": 0.5188679245283019,
+              "a-hoarder": 0.3288466613882291,
+              "a-household": 0.2587883320867614,
+              "a-oncall": 0.32196162046908317,
+              "a-student": 0.4541062801932367,
+              "b-academic": 0.40441176470588236,
+              "b-expat": 0.2721791559000861,
+              "b-messy": 0.6378205128205129,
+              "b-move": 0.42424242424242425,
+              "b-shop": 0.3155080213903743,
+              "dev": 0.4797979797979798,
+              "life": 0.592057761732852
+            }
+          },
+          "inSample": {
+            "all": 0.41738236993797706,
+            "withoutPilot": 0.39367326977248923,
+            "withoutMixed": 0.4477620951268876,
+            "mixed": 0.2654837439934238,
+            "perWindow": {
+              "a-designer": 0.5188679245283019,
+              "a-hoarder": 0.3288466613882291,
+              "a-household": 0.2587883320867614,
+              "a-oncall": 0.32196162046908317,
+              "a-student": 0.4541062801932367,
+              "b-academic": 0.40441176470588236,
+              "b-expat": 0.2721791559000861,
+              "b-messy": 0.6378205128205129,
+              "b-move": 0.42424242424242425,
+              "b-shop": 0.3155080213903743,
+              "dev": 0.4797979797979798,
+              "life": 0.592057761732852
+            },
+            "setting": "raw-wl1-t0.2"
+          },
+          "heldOutSettings": {
+            "a-designer": "raw-wl1-t0.2",
+            "a-hoarder": "raw-wl1-t0.2",
+            "a-household": "raw-wl1-t0.2",
+            "a-oncall": "raw-wl1-t0.2",
+            "a-student": "raw-wl1-t0.2",
+            "b-academic": "raw-wl1-t0.2",
+            "b-expat": "raw-wl1-t0.2",
+            "b-messy": "raw-wl1-t0.2",
+            "b-move": "raw-wl1-t0.2",
+            "b-shop": "raw-wl1-t0.2",
+            "dev": "raw-wl1-t0.2",
+            "life": "raw-wl1-t0.2"
           }
         },
-        "inSample": {
-          "all": 0.41738236993797706,
-          "withoutPilot": 0.39367326977248923,
-          "withoutMixed": 0.4477620951268876,
-          "mixed": 0.2654837439934238,
-          "perWindow": {
-            "a-designer": 0.5188679245283019,
-            "a-hoarder": 0.3288466613882291,
-            "a-household": 0.2587883320867614,
-            "a-oncall": 0.32196162046908317,
-            "a-student": 0.4541062801932367,
-            "b-academic": 0.40441176470588236,
-            "b-expat": 0.2721791559000861,
-            "b-messy": 0.6378205128205129,
-            "b-move": 0.42424242424242425,
-            "b-shop": 0.3155080213903743,
-            "dev": 0.4797979797979798,
-            "life": 0.592057761732852
+        "wide": {
+          "heldOut": {
+            "all": 0.39450360790885336,
+            "withoutPilot": 0.3768594691222343,
+            "withoutMixed": 0.4196430810878293,
+            "mixed": 0.26880624201397385,
+            "perWindow": {
+              "a-designer": 0.5219399538106236,
+              "a-hoarder": 0.33153347732181426,
+              "a-household": 0.2935323383084577,
+              "a-oncall": 0.3237410071942446,
+              "a-student": 0.44655581947743467,
+              "b-academic": 0.3444730077120823,
+              "b-expat": 0.24408014571948994,
+              "b-messy": 0.6005917159763313,
+              "b-move": 0.3902439024390244,
+              "b-shop": 0.2719033232628399,
+              "dev": 0.45989304812834225,
+              "life": 0.5055555555555556
+            }
           },
-          "setting": "raw-wl1-t0.2"
-        },
-        "heldOutSettings": {
-          "a-designer": "raw-wl1-t0.2",
-          "a-hoarder": "raw-wl1-t0.2",
-          "a-household": "raw-wl1-t0.2",
-          "a-oncall": "raw-wl1-t0.2",
-          "a-student": "raw-wl1-t0.2",
-          "b-academic": "raw-wl1-t0.2",
-          "b-expat": "raw-wl1-t0.2",
-          "b-messy": "raw-wl1-t0.2",
-          "b-move": "raw-wl1-t0.2",
-          "b-shop": "raw-wl1-t0.2",
-          "dev": "raw-wl1-t0.2",
-          "life": "raw-wl1-t0.2"
-        }
-      },
-      "productForm": {
-        "heldOut": {
-          "all": 0.39589432566373306,
-          "withoutPilot": 0.3711671177289548,
-          "withoutMixed": 0.42217443514037106,
-          "mixed": 0.264493778280543,
-          "perWindow": {
-            "a-designer": 0.4729064039408867,
-            "a-hoarder": 0.25545750116117044,
-            "a-household": 0.27163461538461536,
-            "a-oncall": 0.3723404255319149,
-            "a-student": 0.43230403800475065,
-            "b-academic": 0.3380281690140845,
-            "b-expat": 0.2573529411764706,
-            "b-messy": 0.575139146567718,
-            "b-move": 0.47619047619047616,
-            "b-shop": 0.2603174603174603,
-            "dev": 0.4194528875379939,
-            "life": 0.6196078431372549
+          "inSample": {
+            "all": 0.4259750688074777,
+            "withoutPilot": 0.4076959007573902,
+            "withoutMixed": 0.45267115890611515,
+            "mixed": 0.2924946183142904,
+            "perWindow": {
+              "a-designer": 0.5219399538106236,
+              "a-hoarder": 0.35802469135802467,
+              "a-household": 0.3409090909090909,
+              "a-oncall": 0.43199999999999994,
+              "a-student": 0.5022026431718062,
+              "b-academic": 0.3786407766990291,
+              "b-expat": 0.24408014571948994,
+              "b-messy": 0.6005917159763313,
+              "b-move": 0.4266666666666667,
+              "b-shop": 0.2719033232628399,
+              "dev": 0.46796657381615603,
+              "life": 0.5667752442996743
+            },
+            "setting": "raw-ctr-wl1-t0.05"
+          },
+          "heldOutSettings": {
+            "a-designer": "raw-ctr-wl1-t0.05",
+            "a-hoarder": "raw-ctr-wl1-t0.03",
+            "a-household": "idf-ctr-wl1-t0.05",
+            "a-oncall": "idf-ctr-wl1-t0.05",
+            "a-student": "raw-ctr-wl1-t0.1",
+            "b-academic": "raw-ctr-wl1-t0.075",
+            "b-expat": "raw-ctr-wl1-t0.05",
+            "b-messy": "raw-ctr-wl1-t0.05",
+            "b-move": "raw-ctr-wl1-t0.03",
+            "b-shop": "raw-ctr-wl1-t0.05",
+            "dev": "idf-ctr-wl1-t0.05",
+            "life": "raw-ctr-wl1-t0.03"
           }
-        },
-        "inSample": {
-          "all": 0.4080975871868096,
-          "withoutPilot": 0.38517018985411194,
-          "withoutMixed": 0.4368183489680629,
-          "mixed": 0.264493778280543,
-          "perWindow": {
-            "a-designer": 0.4747474747474748,
-            "a-hoarder": 0.25545750116117044,
-            "a-household": 0.27163461538461536,
-            "a-oncall": 0.4202626641651032,
-            "a-student": 0.46760563380281683,
-            "b-academic": 0.3619489559164733,
-            "b-expat": 0.2573529411764706,
-            "b-messy": 0.5759368836291913,
-            "b-move": 0.5064377682403434,
-            "b-shop": 0.2603174603174603,
-            "dev": 0.4194528875379939,
-            "life": 0.6260162601626016
-          },
-          "setting": "idf-wl1-t0.25"
-        },
-        "heldOutSettings": {
-          "a-designer": "idf-wl1-t0.2",
-          "a-hoarder": "idf-wl1-t0.25",
-          "a-household": "idf-wl1-t0.25",
-          "a-oncall": "idf-wl1-t0.2",
-          "a-student": "idf-wl1-t0.2",
-          "b-academic": "idf-wl1-t0.2",
-          "b-expat": "idf-wl1-t0.25",
-          "b-messy": "idf-wl1-t0.2",
-          "b-move": "idf-wl1-t0.2",
-          "b-shop": "idf-wl1-t0.25",
-          "dev": "idf-wl1-t0.25",
-          "life": "idf-wl1-t0.2"
         }
       },
       "upkeep": {
@@ -2913,6 +3485,77 @@
             "channel": "vectors",
             "planLocallyAgrees": true
           }
+        },
+        "rechosen": {
+          "tasked": {
+            "all": 0.3894590963216835,
+            "withoutPilot": 0.36322393145903614,
+            "withoutMixed": 0.4207001750222362,
+            "mixed": 0.23325370281892022,
+            "perWindow": {
+              "a-designer": 0.4729064039408867,
+              "a-hoarder": 0.2538497433504433,
+              "a-household": 0.20496894409937888,
+              "a-oncall": 0.3723404255319149,
+              "a-student": 0.4285714285714286,
+              "b-academic": 0.3380281690140845,
+              "b-expat": 0.26153846153846155,
+              "b-messy": 0.575139146567718,
+              "b-move": 0.47011952191235057,
+              "b-shop": 0.25477707006369427,
+              "dev": 0.4222222222222222,
+              "life": 0.6190476190476191
+            }
+          },
+          "all": {
+            "all": 0.37213336587576856,
+            "withoutPilot": 0.34465527714616034,
+            "withoutMixed": 0.40361886258033397,
+            "mixed": 0.2147058823529412,
+            "perWindow": {
+              "a-designer": 0.46601941747572817,
+              "a-hoarder": 0.2479489516864175,
+              "a-household": 0.19411764705882353,
+              "a-oncall": 0.36726128016789084,
+              "a-student": 0.4063205417607223,
+              "b-academic": 0.31321370309951063,
+              "b-expat": 0.23529411764705882,
+              "b-messy": 0.5381944444444444,
+              "b-move": 0.4386617100371747,
+              "b-shop": 0.2395209580838323,
+              "dev": 0.4,
+              "life": 0.6190476190476191
+            }
+          },
+          "channels": {
+            "a-designer": "vectors",
+            "a-hoarder": "vectors",
+            "a-household": "words",
+            "a-oncall": "vectors",
+            "a-student": "vectors",
+            "b-academic": "vectors",
+            "b-expat": "words",
+            "b-messy": "vectors",
+            "b-move": "vectors",
+            "b-shop": "vectors",
+            "dev": "vectors",
+            "life": "vectors"
+          },
+          "heldOutTaus": {
+            "a-designer": 0.2,
+            "a-hoarder": 0.25,
+            "a-household": 0.2,
+            "a-oncall": 0.2,
+            "a-student": 0.2,
+            "b-academic": 0.2,
+            "b-expat": 0.2,
+            "b-messy": 0.2,
+            "b-move": 0.2,
+            "b-shop": 0.25,
+            "dev": 0.2,
+            "life": 0.2
+          },
+          "copyAgreesAtShippedTau": true
         }
       },
       "attach": {
@@ -3108,18 +3751,19 @@
       "cost": {
         "bytes": 7897192,
         "deflatedBytes": 6882665,
-        "parseMs": 13.490011999999979,
+        "parseMs": 10.311257999999953,
         "embedMs": {
-          "100": 10.44729099999995,
-          "500": 49.216182
+          "100": 7.289199000000053,
+          "500": 38.32637799999998
         },
         "memory": {
-          "heap": 919824,
-          "arrayBuffers": 15794384
+          "heap": 919536,
+          "arrayBuffers": 7897192
         }
       },
       "controls": {
-        "ablationMaxDifference": 0.02138236993797704
+        "ablationMaxDifference": 0.02138236993797704,
+        "ablationMaxWindowDifference": 0.06641176470588234
       }
     }
   ]
