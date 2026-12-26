@@ -9,6 +9,8 @@ Put each in its own folder under one models directory outside this repository, f
 and `config.json` (`huggingface-cli download minishlab/potion-base-4M --local-dir <dir>/potion-base-4M`).
 Model files never go into this repo.
 
+**The packaged table stays `potion-base-4M` (26 December 2026, `results/table-candidates.md`).** `blink-8M-int8` scored 0.456 against 0.424 with every setting chosen on the other windows, but the interval of that difference (-0.016 to +0.085) holds zero, one of the two mixed-language windows got worse, and with the thresholds that ship it scored 0.394 against 0.418. It would also add 2.4 MB to the download and 3.9 MB to what the worker holds. Cut to 128 dimensions it scored lower than the packaged table in both. (The array buffers in that report count each table twice: the bytes read and the copy that is parsed.)
+
 ## Data
 
 - `fixtures/*.mjs`: windows as `export const WINDOWS = {name: [[title, url, category, task|null], ...]}`. New files are picked up as they are.
