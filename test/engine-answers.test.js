@@ -386,6 +386,45 @@ for (const provider of ENGINES) {
   });
 }
 
+// OpenRouter answers HTTP 200 once a provider has accepted the request; a later
+// failure stands in the body (openrouter.ai/docs/api/reference/errors-and-debugging).
+const brokenOff = error => ({
+  ...chat('openrouter', {}, { prompt_tokens: 350, completion_tokens: 4, total_tokens: 354 }),
+  choices: [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'error', error }]
+});
+const typed = (code, message, type) => ({ code, message, metadata: { error_type: type } });
+const HTTP = status => `Provider returned HTTP ${status}`;
+
+for (const [what, body, code, detail] of [
+  ['a rate limit without choices', { id: 'gen-synthetic', error: typed(429, 'Rate limit exceeded', 'rate_limit_exceeded') }, 'quota', HTTP(429)],
+  ['a rate limit beside an empty choice', { ...brokenOff(undefined), error: typed(429, 'Rate limit exceeded', 'rate_limit_exceeded') }, 'quota', HTTP(429)],
+  ['a lost provider in the choice', brokenOff(typed(502, 'Provider disconnected mid-stream', 'provider_unavailable')), 'provider_error', HTTP(502)],
+  ['used-up credit', { error: typed(402, 'Insufficient credits', 'payment_required') }, 'quota', HTTP(402)],
+  ['a rejected key', { error: typed(401, 'Invalid credentials', 'authentication') }, 'auth', HTTP(401)],
+  ['a code written as text', { error: { code: '429', message: 'Rate limit exceeded' } }, 'quota', HTTP(429)],
+  ['a code that is no failed status', { error: { code: 200, message: 'Synthetic' } }, 'provider_error', 'Provider request failed'],
+  ['no code and no text', { error: {} }, 'provider_error', 'Provider request failed'],
+  ['a window the model declined', { error: typed(403, 'The model refused to respond', 'refusal') }, 'refusal', 'The provider declined this window'],
+  ['a window a filter declined', brokenOff(typed(403, 'Blocked', 'content_policy_violation')), 'refusal', 'The provider declined this window'],
+  ['the output limit', brokenOff(typed(400, 'Output limit reached', 'max_tokens_exceeded')), 'max_tokens', 'The answer was cut off at its output limit']
+]) {
+  test(`openrouter: ${what} in an HTTP 200 answer is reported as that failure`, async t => {
+    const requests = mockFetch(t, () => reply(body));
+    const error = await failureOf(plan(settingsFor('openrouter')));
+    assert.deepEqual(classifyProviderFailure(error), { code, detail });
+    assert.equal(requests.length, 1, 'not sent again');
+  });
+}
+
+test('openrouter: an error in an HTTP 200 answer does not carry the key, and a null error is none', async t => {
+  mockFetch(t, () => reply({ error: { code: 401, message: `Incorrect API key provided:\n${keyOf('openrouter')}` } }));
+  const error = await failureOf(plan(settingsFor('openrouter')));
+  assert.equal(error.message, 'OpenRouter API HTTP 401: Incorrect API key provided: [key]');
+
+  mockFetch(t, () => reply({ ...ANSWERS.openrouter.body, error: null }));
+  assert.deepEqual((await plan(settingsFor('openrouter'))).json, FOLDERS);
+});
+
 test('a scrap typed as the key is still reported as a wrong key', async t => {
   mockFetch(t, () => reply({ error: { code: 400, message: 'API key not valid. Please pass a valid API key.' } }, 400));
   const error = await failureOf(plan({ ...settingsFor('gemini_api'), geminiApiKey: 'key' }));
@@ -447,6 +486,21 @@ test('a saved model is kept, only an unsaved one gets the default, and every def
     assert.equal(engineSettings({ [name]: '' }, provider).model, DEFAULTS[provider], provider);
     assert.equal(engineSettings({ [name]: 'synthetic-saved-model' }, provider).model, 'synthetic-saved-model', provider);
     assert.equal(planModelUnknown(provider, DEFAULTS[provider]), false, provider);
+  }
+});
+
+test('Gemini: a saved 2.5 Flash or Pro is asked by its own name, with the level that its Gemini 3 replacement takes', async t => {
+  for (const [model, thinkingConfig, temperature] of [
+    ['gemini-2.5-flash', { thinkingLevel: 'LOW' }, undefined],
+    ['gemini-2.5-pro', { thinkingLevel: 'LOW' }, undefined],
+    ['gemini-2.5-flash-lite', { thinkingBudget: 512 }, 0]
+  ]) {
+    const requests = mockFetch(t, () => reply(ANSWERS.gemini_api.body));
+    const result = await plan({ ...settingsFor('gemini_api'), geminiModel: model });
+    assert.ok(requests[0].url.endsWith(`/models/${model}:generateContent`), model);
+    assert.deepEqual(requests[0].body.generationConfig.thinkingConfig, thinkingConfig, model);
+    assert.equal(requests[0].body.generationConfig.temperature, temperature, model);
+    assert.equal(result.meta.model, model);
   }
 });
 

@@ -729,6 +729,11 @@ test('Gemini thinking controls are version-aware', () => {
     getGeminiGenerationConfig('gemini-2.0-flash', { temperature: 0.2 }),
     { temperature: 0.2 }
   );
+  // Google answers these two names with a Gemini 3 model, which takes a level.
+  for (const model of ['gemini-2.5-flash', 'gemini-2.5-pro', 'models/gemini-2.5-pro']) {
+    assert.deepEqual(getGeminiGenerationConfig(model, { temperature: 0 }), { thinkingConfig: { thinkingLevel: 'LOW' } }, model);
+    assert.deepEqual(getGeminiGenerationConfig(model, {}, 'high'), { thinkingConfig: { thinkingLevel: 'HIGH' } }, model);
+  }
   // Gemini 4: a level, LOW unless saved, and no temperature.
   for (const model of ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium']) {
     assert.deepEqual(getGeminiGenerationConfig(model, { temperature: 0 }), { thinkingConfig: { thinkingLevel: 'LOW' } }, model);

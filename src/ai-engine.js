@@ -244,6 +244,14 @@ function isGeminiLegacyLowDefault(model) {
   return normalizedModelId(model) === 'gemini-flash-lite-latest';
 }
 
+/**
+ * Google answers these two names with a Gemini 3 model since 1 December 2026
+ * (gemini-3.5-flash-lite and gemini-3.8-flash). gemini-2.5-flash-lite is still itself.
+ */
+function isGeminiRoutedToGemini3(model) {
+  return /^gemini-2\.5-(?:flash|pro)$/.test(normalizedModelId(model));
+}
+
 function getGeminiReasoningEffortOptions(model) {
   const modelId = normalizedModelId(model);
   if (/-image(?:-|$)/.test(modelId)) return [];
@@ -570,8 +578,8 @@ export function getCompatibleRequestControls(provider, model, savedReasoningEffo
 export function getGeminiGenerationConfig(model, config = {}, savedReasoningEffort) {
   const modelId = normalizedModelId(model);
   const generationConfig = { ...config };
-  // Gemini 3 and later take a level and no sampling settings; 2.5 takes a budget.
-  const takesLevel = /^gemini-(?:[34](?:[.-]|$)|helium(?:-|$))/.test(modelId);
+  // Gemini 3 and later take a level and no sampling settings; 2.5 Flash-Lite takes a budget.
+  const takesLevel = /^gemini-(?:[34](?:[.-]|$)|helium(?:-|$))/.test(modelId) || isGeminiRoutedToGemini3(modelId);
   const reasoningEffort = getEffectiveReasoningEffort('gemini_api', modelId, savedReasoningEffort);
   if (!reasoningEffort) return generationConfig;
   if (takesLevel) {
@@ -996,10 +1004,14 @@ async function readApiError(response, key = '') {
   } catch {
     detail = response.statusText || '';
   }
+  return { detail: safeErrorDetail(detail, key), param };
+}
+
+/** A provider's error text on one line, cut short and without the key. */
+function safeErrorDetail(text, key) {
   // A mistyped scrap of a key is no secret, and removing it would garble the words the failure is read from.
-  if (key.length >= 8) detail = detail.replaceAll(key, '[key]');
-  const compact = String(detail).replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240);
-  return { detail: compact || 'Request failed', param };
+  const detail = key.length >= 8 ? text.replaceAll(key, '[key]') : text;
+  return detail.replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240) || 'Request failed';
 }
 
 async function getSafeApiError(response, key) {
@@ -1411,6 +1423,26 @@ async function requestGeminiJson(request, { system, user, geminiSchema, outputBu
   };
 }
 
+/**
+ * OpenRouter sends HTTP 200 as soon as a provider accepts the request. What
+ * fails after that stands in the body, at the top (often without `choices`) or
+ * in the choice, with the HTTP status it would have had as its code. Null when
+ * the answer holds no error.
+ */
+function openRouterBodyFailure(data, name, key) {
+  const failure = data?.error || data?.choices?.[0]?.error;
+  if (!failure) return null;
+  // A declined window has code 403 and an answer that reached its output limit 400: their type tells them apart.
+  const type = failure.metadata?.error_type;
+  if (type === 'refusal' || type === 'content_policy_violation') return incompleteAnswerError(name, 'refusal');
+  if (type === 'max_tokens_exceeded') return incompleteAnswerError(name, 'max_tokens');
+  const detail = safeErrorDetail(typeof failure.message === 'string' ? failure.message : '', key);
+  const status = Number(failure.code);
+  return status >= 400 && status <= 599
+    ? httpFailure('openrouter', status, `${name} API HTTP ${status}: ${detail}`)
+    : new Error(`${name} API error: ${detail}`);
+}
+
 function rejectsResponseFormat(error) {
   return error?.status === 400 && /response_format|json_schema/i.test(`${error.param || ''} ${error.message || ''}`);
 }
@@ -1425,10 +1457,11 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
   const endpoint = `${baseUrl}/chat/completions`;
   const usesOpenAIReasoning = provider === 'openai' && isOpenAIReasoningModel(model);
   const reasoningEffort = getEffectiveReasoningEffort(provider, model, effort);
-  // Only OpenAI models with Structured Outputs get a strict schema. Groq's
-  // strict endpoint can reject a recoverable answer with HTTP 400
-  // (failed_generation), and other compatible servers differ in schema
-  // support, so they use JSON mode and Foldnex validates ids and keys locally.
+  // Only OpenAI models with Structured Outputs get a strict schema. Groq holds
+  // the answer to a strict schema for some models, its default here among them,
+  // but Foldnex has not measured plans made that way, and other compatible
+  // servers differ in schema support. They all use JSON mode, and Foldnex
+  // validates ids and keys locally.
   const strict = !jsonMode && provider === 'openai' && Boolean(jsonSchema) && supportsOpenAIStructuredOutputs(model, baseUrl);
   const payload = {
     model,
@@ -1484,6 +1517,8 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
     beforeSend: () => requireHostAccess(provider, endpoint)
   });
 
+  const bodyFailure = provider === 'openrouter' ? openRouterBodyFailure(data, config.name, apiKey) : null;
+  if (bodyFailure) throw bodyFailure;
   const choice = data?.choices?.[0];
   if (choice?.finish_reason === 'content_filter' || choice?.message?.refusal) throw incompleteAnswerError(config.name, 'refusal');
   if (choice?.finish_reason === 'length') throw incompleteAnswerError(config.name, 'max_tokens');
