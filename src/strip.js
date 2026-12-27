@@ -263,9 +263,11 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
       const color = from[1] !== to[1] && shown.color === from[1] ? to[1] : shown.color;
       if (title !== shown.title || color !== shown.color) {
         try {
-          await markProgrammaticGroupUpdate(liveId, title, { incognito, color, shownTitle: shown.title });
           await edit(async () => {
-            if (await isHere(liveId)) await chrome.tabGroups.update(liveId, { title, color });
+            // Recorded only for an update that is made: a record left over would hide the person's own rename.
+            if (!await isHere(liveId)) return;
+            await markProgrammaticGroupUpdate(liveId, title, { incognito, color, shownTitle: shown.title });
+            await chrome.tabGroups.update(liveId, { title, color });
           });
         } catch (error) {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);

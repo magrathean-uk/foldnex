@@ -6,6 +6,7 @@ import test from 'node:test';
 import { ExactResultCache, LearningCache, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, executeTabGrouping, getPlanOffer, mergeGroupsByName, ungroupAllTabs } from '../src/grouper.js';
 import { describeResult } from '../src/result-text.js';
+import { placeUpkeepOnStrip } from '../src/strip.js';
 
 import { installBrowser, installProvider, makeTabs, OPENAI, topicFolders, waitFor } from './plan-harness.js';
 
@@ -315,6 +316,30 @@ test('a new tab does not follow its group into another window while upkeep reads
     }
   }
 }));
+
+test("a rule's new colour is neither given to nor recorded for a group that left the window", async () => {
+  for (const moves of [false, true]) {
+    const { tabs, groups, session } = groupedPair(844);
+    await chrome.tabGroups.update(41, { title: 'Acme', color: 'blue' });
+    tabs[2].groupId = 43;
+    const ruled = tabs.slice(0, 2);
+    const { query } = chrome.tabGroups;
+    let reads = 0;
+    chrome.tabGroups.query = async details => {
+      const found = await query(details);
+      if (moves && reads++ === 0) {
+        for (const tab of ruled) tab.windowId = 845;
+        groups.get(41).windowId = 845;
+      }
+      return found;
+    };
+    await placeUpkeepOnStrip([{ name: 'Acme', color: 'red', kind: 'rule', locked: true, tabIds: ruled.map(tab => tab.id) }], [], 844, {
+      placements: ruled.map(tab => [tab.id, 41, 'address', 'title']), updates: [{ from: ['Acme', 'blue'], to: ['Acme', 'red'] }]
+    });
+    assert.equal(groups.get(41).color, moves ? 'blue' : 'red');
+    assert.equal(Object.keys(session).some(key => key.includes('expected') && key.endsWith('41')), !moves);
+  }
+});
 
 test('a By site category cleanup that Chrome refuses entirely keeps the stored model plan', { timeout: 20000 }, async () => {
   const W = 810;
