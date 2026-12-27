@@ -101,53 +101,54 @@ export async function attachNewTab(tabId, { settings = null, signal = null, wind
   const { locked } = await buildLockedGroups(windowTabs, { incognito: false });
   const claimOf = id => locked.find(group => (group.tabIds || []).includes(id)) || null;
   const claim = claimOf(tab.id);
-  const membersOf = group => windowTabs.filter(item => item.groupId === group.id).map(item => item.id);
-  const share = (group, test) => membersOf(group).filter(test).length;
-  const mostly = (group, test) => share(group, test) * 2 > membersOf(group).length;
   // Review Later is known by its name or as the tab group the stored plan made
   // it. Without that group, it is the one that mostly holds the plan's review
   // tabs: a few of them sorted into another group do not make that one a queue.
   const record = await WindowPlanStore.get(tab.windowId).catch(() => null);
   const reviewIds = new Set([...(record?.groups || []), ...(record?.applied?.groups || [])]
     .filter(group => group?.kind === 'review').flatMap(group => group.tabIds || []));
-  const reviewIsLive = chromeGroups.some(group => group.id === record?.reviewGroupId);
-  const isReview = group => lowerName(group.title) === lowerName(REVIEW_GROUP_NAME)
-    || (reviewIsLive ? group.id === record.reviewGroupId : mostly(group, id => reviewIds.has(id)));
 
   // A live group is a rule's, Socials' or an ordinary group by what more than
   // half of its members are, never by its title. An even split says nothing,
   // and such a group is left alone.
-  let target = null;
-  if (claim) {
-    // A rule or Socials owns the tab: the one group that is mostly that
-    // owner's, unless another group holds more of the owner's tabs.
-    const owned = id => claimOf(id) === claim;
-    const most = Math.max(0, ...chromeGroups.map(group => share(group, owned)));
-    const holding = chromeGroups.filter(group => mostly(group, owned) && share(group, owned) === most);
-    target = holding.length === 1 ? holding[0] : null;
-  } else {
+  const chooseTarget = (liveGroups, liveTabs) => {
+    const membersOf = group => liveTabs.filter(item => item.groupId === group.id).map(item => item.id);
+    const share = (group, test) => membersOf(group).filter(test).length;
+    const mostly = (group, test) => share(group, test) * 2 > membersOf(group).length;
+    const reviewIsLive = liveGroups.some(group => group.id === record?.reviewGroupId);
+    const isReview = group => lowerName(group.title) === lowerName(REVIEW_GROUP_NAME)
+      || (reviewIsLive ? group.id === record.reviewGroupId : mostly(group, id => reviewIds.has(id)));
+    if (claim) {
+      // A rule or Socials owns the tab: the one group that is mostly that
+      // owner's, unless another group holds more of the owner's tabs.
+      const owned = id => claimOf(id) === claim;
+      const most = Math.max(0, ...liveGroups.map(group => share(group, owned)));
+      const holding = liveGroups.filter(group => mostly(group, owned) && share(group, owned) === most);
+      return holding.length === 1 ? holding[0] : null;
+    }
     const free = id => claimOf(id) === null;
-    const candidates = chromeGroups.filter(group => mostly(group, free) && !isReview(group));
+    const candidates = liveGroups.filter(group => mostly(group, free) && !isReview(group));
     const groups = candidates.map(group => ({ tabIds: membersOf(group).filter(free) }));
-    const { placed } = attachTabs(groups, [tab], new Map(windowTabs.map(item => [item.id, item])));
-    if (placed.has(tab.id)) target = candidates[placed.get(tab.id)];
-  }
+    const { placed } = attachTabs(groups, [tab], new Map(liveTabs.map(item => [item.id, item])));
+    return placed.has(tab.id) ? candidates[placed.get(tab.id)] : null;
+  };
+  const target = chooseTarget(chromeGroups, windowTabs);
   if (!target) return { placed: false, reason: 'no_match' };
 
   // Recheck everything the decision rested on, immediately before the move:
-  // consent first, then the target group with its name and its pages, the
-  // tab's window, group, pin and page, and the classifier's lifecycle. Nothing
-  // is awaited between the last check and the move, so any change before it
-  // leaves the tab alone.
-  const groupLook = (groups, tabs) => JSON.stringify([
-    groups.filter(group => group.id === target.id).map(group => group.title || ''),
-    tabs.filter(item => item.groupId === target.id).map(item => [item.id, item.url, item.title])
-  ]);
+  // consent first, then the choice of the group on the window as it now is,
+  // the tab's window, group, pin and page, and the classifier's lifecycle.
+  // Nothing is awaited between the last check and the move. Another tab that
+  // joins the group meanwhile, or a new unread count in it, changes nothing.
   const now = await loadGroupingSettings();
-  const liveGroups = await chrome.tabGroups.query({ windowId: tab.windowId }).catch(() => []);
+  const shownGroups = await chrome.tabGroups.query({ windowId: tab.windowId }).catch(() => []);
   const liveTabs = getGroupableTabs(await chrome.tabs.query({ windowId: tab.windowId }).catch(() => []));
   const current = await chrome.tabs.get(tab.id).catch(() => null);
-  if (groupLook(liveGroups, liveTabs) !== groupLook(chromeGroups, windowTabs)) return { placed: false, reason: 'moved' };
+  const liveGroups = shownGroups.filter(group => liveTabs.some(item => item.groupId === group.id));
+  // Whose a page is was read for the pages the window had then.
+  const readFor = new Map(windowTabs.map(item => [item.id, item.url]));
+  if (liveTabs.some(item => item.groupId === target.id && item.url !== readFor.get(item.id))
+    || chooseTarget(liveGroups, liveTabs)?.id !== target.id) return { placed: false, reason: 'moved' };
   if (!now.autoGroupNewTabs || getRunScope(now).groupingStrategy !== 'task') return { placed: false, reason: 'off' };
   if (!current || current.windowId !== tab.windowId || current.pinned || current.incognito
     || (current.groupId ?? NO_GROUP) !== NO_GROUP || inSplitView(current) || current.status !== 'complete'

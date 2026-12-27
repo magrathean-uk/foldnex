@@ -437,8 +437,8 @@ test('an attach refused because its group changed is tried once more, and joins 
       const { query } = chrome.tabGroups;
       let reads = 0;
       chrome.tabGroups.query = async details => {
-        // The person renames the group once the decision is made.
-        if (++reads === 2) browser.groups[0].title = 'Programming';
+        // A page of the group moves on once the decision is made.
+        if (++reads === 2) tabs[0].url = 'https://www.dev-site-0.com/next';
         return query(details);
       };
     }
@@ -452,6 +452,31 @@ test('an attach refused because its group changed is tried once more, and joins 
   await sleep(40);
   assert.deepEqual(results, ['moved', 'placed']);
   assert.deepEqual(browser.calls.group, [{ groupId: 81, tabIds: [fresh.id] }]);
+});
+
+test('new tabs that load together all join their group, also while a title in it keeps changing', async () => {
+  const W = 191;
+  const tabs = makeTopicTabs(W, W * 100, { dev: 9 });
+  tabs.slice(0, 3).forEach(item => { item.groupId = 81; });
+  const fresh = tabs.slice(3);
+  const browser = installBrowser(tabs, { sync: { autoGroupNewTabs: true, groupingStrategy: 'task' }, chromeGroups: [{ id: 81, windowId: W, title: 'Coding' }] });
+  const { query } = chrome.tabGroups;
+  const { title } = tabs[0];
+  let reads = 0;
+  chrome.tabGroups.query = async details => {
+    tabs[0].title = `(${++reads}) ${title}`;
+    await sleep(1);
+    return query(details);
+  };
+  const { classifier, tracker } = recordingClassifier({ attach: attachNewTab, retryMs: 10_000 });
+  try {
+    for (const item of fresh) await tracker.markNew(item.id, { windowId: W });
+    await Promise.all(fresh.map(item => classifier.noteTabUpdated(item.id, { status: 'complete' }, { ...item }, { autoGroup: true })));
+    assert.deepEqual(browser.calls.group.map(call => call.tabIds[0]).sort(), fresh.map(item => item.id), 'at the first try');
+    assert.ok(browser.calls.group.every(call => call.groupId === 81));
+  } finally {
+    classifier.pause();
+  }
 });
 
 /** One new tab whose first load is being recorded; `during` runs while the write to session storage is held. */
