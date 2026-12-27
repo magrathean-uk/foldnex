@@ -1674,7 +1674,11 @@ function connectionErrorMessage(error, provider, operation = 'Grouping test') {
       : 'The provider could not be reached. Check the network connection.';
   }
   if (Object.hasOwn(CONNECTION_ERRORS, code)) return CONNECTION_ERRORS[code];
-  if (status === 403) return 'This account cannot access the selected model.';
+  if (status === 403) {
+    // Google also answers 403 for a blocked or leaked key and for a project with a billing or verification problem.
+    return provider === 'gemini_api' ? 'Google refused access. Check the key, its permissions and the account\'s billing.'
+      : 'This account cannot access the selected model.';
+  }
   if (status === 404) return 'Model or endpoint not found. Check the model name and address.';
   return status ? `Provider returned HTTP ${status}.` : `${operation} failed. Check the model and provider status.`;
 }

@@ -465,13 +465,14 @@ test('Settings names a failure as a cleanup does: a bad Gemini key, used-up cred
   const cases = [
     ['deepseek', failure(402, 'HTTP 402: synthetic'), /credit of your provider account is used up/],
     ['openai', failure(403, 'HTTP 403: synthetic'), /^This account cannot access the selected model\.$/],
+    ['gemini_api', failure(403, 'HTTP 403: synthetic'), /^Google refused access\. Check the key, its permissions and the account's billing\.$/],
     ['openai', new TypeError('Failed to fetch'), /^The provider could not be reached/],
     ['openai', Object.assign(new Error('synthetic'), { code: 'permission' }), /^Allow access to api\.openai\.com first/],
     ['ollama', failure(403, 'HTTP 403: synthetic', { code: 'origin' }), /^Ollama refused the extension\. Start it with OLLAMA_ORIGINS=chrome-extension:\/\/\* and try again\.$/],
     ['ollama', new TypeError('Failed to fetch'), /^Ollama could not be reached.*OLLAMA_ORIGINS/]
   ];
   for (const [provider, catalogError, words] of cases) {
-    const options = await openOptions({ sync: { provider }, catalogError, storedLocal: { [`${provider}ApiKey`]: 'synthetic-key' } });
+    const options = await openOptions({ sync: { provider }, catalogError, storedLocal: { [`${provider === 'gemini_api' ? 'gemini' : provider}ApiKey`]: 'synthetic-key' } });
     assert.match(options.byId('compatibleModelsStatus').textContent, words, provider);
   }
 });
