@@ -9,6 +9,7 @@ import { attachNewTab, createBackgroundClassifier, createNewTabTracker } from '.
 import {
   installBrowser, installCloudFetch, installWorkerEvents, keyForTitle, makeArea, makeTopicTabs, sendMessage, sleep, waitFor
 } from './background-harness.js';
+import { controlTimers } from './plan-harness.js';
 
 function recordingClassifier({ tracker = createNewTabTracker(), ...options } = {}) {
   const attached = [];
@@ -520,6 +521,7 @@ const QUIET_ENGINES = [
 for (const [label, saved, click] of QUIET_ENGINES) {
   test(`the worker sends and prepares nothing in the background on ${label}`, async () => {
     const W = 226;
+    const time = controlTimers();
     const tabs = makeTopicTabs(W, 22600, { food: 3, travel: 3 });
     const { sync, session, local } = installBrowser(tabs, { sync: { groupingStrategy: 'task', autoGroupNewTabs: true, ...saved } });
     session.foldnex_session_started_v1 = true;
@@ -552,11 +554,12 @@ for (const [label, saved, click] of QUIET_ENGINES) {
         assert.equal(Object.hasOwn(result.result, 'provisionalTabs'), false);
         assert.equal(Object.hasOwn(result.result, 'provisionalInBackground'), false);
       }
-      await sleep(1800);
+      await time.advance(5000);
       assert.deepEqual(fetches, []);
       assert.equal(promptApi, 0);
       assert.equal(Object.keys(local).some(key => /label/i.test(key)), false, 'no label is stored');
     } finally {
+      time.restore();
       globalThis.fetch = original;
       delete globalThis.LanguageModel;
       // The worker's pending work must not reach later tests.

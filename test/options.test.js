@@ -29,6 +29,7 @@ const scrollLog = [];
 
 class FakeElement {
   static created = 0;
+  static walks = 0;
   constructor(tag, attributes = {}) {
     FakeElement.created++;
     this.tagName = tag.toUpperCase();
@@ -113,6 +114,19 @@ class FakeElement {
       .every(([, name, value]) => String(this[name] ?? this.getAttribute(name)) === value);
   }
   querySelectorAll(selector) { return this.descendants().filter(element => element.matches(selector)); }
+  /**
+   * The element of the page with this ID, as document.getElementById finds it. One walk of the page notes every
+   * ID; an element counts for as long as it stands in the page under its ID, else the page is walked again.
+   */
+  byId(id) {
+    const inPage = node => node === this || Boolean(node?._up?.children.includes(node) && inPage(node._up));
+    const found = this._byId?.get(id);
+    if (found?.id === id && inPage(found)) return found;
+    FakeElement.walks++;
+    // The first element with an ID is the one that counts.
+    this._byId = new Map(this.descendants().reverse().filter(item => item.id).map(item => [item.id, item]));
+    return this._byId.get(id) || null;
+  }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
 }
 
@@ -233,7 +247,7 @@ async function openOptions({
     },
     document: {
       visibilityState: 'hidden',
-      getElementById: id => root.descendants().find(element => element.id === id) || null,
+      getElementById: id => root.byId(id),
       querySelectorAll: selector => root.querySelectorAll(selector),
       querySelector: selector => root.querySelector(selector),
       createElement: tag => new FakeElement(tag),
@@ -308,6 +322,20 @@ test('records of removed engines and pipelines are not explained, and only their
   await options.updateRun({ ...older, provider: 'openai', source: 'cloud', model: 'gpt-6', promptTokens: 1200, completionTokens: 25, reasoningTokens: 15, reasoningEffort: 'low' });
   assert.equal(options.byId('diagEngine').textContent, 'OpenAI · gpt-6');
   assert.deepEqual(read(), ['Older record: details not shown', '1,200 in · 25 out · 0 cached', 'Low', '15']);
+});
+
+test('the stand-in page is walked once for its IDs, and never gives an element that has left it', async () => {
+  const { byId } = await openOptions();
+  const list = byId('rulesNoticeList');
+  const walks = FakeElement.walks;
+  for (let i = 0; i < 100; i++) assert.equal(byId('rulesNoticeList'), list);
+  assert.equal(FakeElement.walks, walks);
+  assert.equal(byId('addedLater'), null);
+  const added = new FakeElement('span', { id: 'addedLater' });
+  list.append(added);
+  assert.equal(byId('addedLater'), added);
+  list.textContent = '';
+  assert.equal(byId('addedLater'), null);
 });
 
 test('minor 2: diagnostics show a plan run as a model run', async () => {
@@ -3312,7 +3340,7 @@ test('the page loads as the module Chrome runs, together with the real settings 
   const asked = [];
   const stands = {
     document: {
-      getElementById: id => root.descendants().find(element => element.id === id) || null,
+      getElementById: id => root.byId(id),
       querySelectorAll: selector => root.querySelectorAll(selector),
       querySelector: selector => root.querySelector(selector),
       createElement: tag => new FakeElement(tag),
