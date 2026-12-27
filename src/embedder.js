@@ -158,30 +158,24 @@ export function tokenIds(table, text, memo = null) {
 /** Piece ids of one word, or null when it is unknown (too long or no match). */
 function wordPieces(table, word) {
   const { continuingSubwordPrefix: prefix, maxInputCharsPerWord: maxChars } = table.settings;
-  {
-    // WordPiece counts and slices characters (code points), not UTF-16 units.
-    const chars = Array.from(word);
-    if (chars.length > Math.min(maxChars, MAX_WORD_CHARS)) return null;
-    const pieces = [];
-    let start = 0;
-    let matched = true;
-    while (start < chars.length) {
-      let end = chars.length;
-      let id;
-      while (start < end) {
-        id = table.vocab.get((start > 0 ? prefix : '') + chars.slice(start, end).join(''));
-        if (id !== undefined) break;
-        end--;
-      }
-      if (id === undefined) {
-        matched = false;
-        break;
-      }
-      pieces.push(id);
-      start = end;
+  // WordPiece counts and slices characters (code points), not UTF-16 units.
+  const chars = Array.from(word);
+  if (chars.length > Math.min(maxChars, MAX_WORD_CHARS)) return null;
+  const pieces = [];
+  let start = 0;
+  while (start < chars.length) {
+    let end = chars.length;
+    let id;
+    while (start < end) {
+      id = table.vocab.get((start > 0 ? prefix : '') + chars.slice(start, end).join(''));
+      if (id !== undefined) break;
+      end--;
     }
-    return matched ? pieces : null;
+    if (id === undefined) return null;
+    pieces.push(id);
+    start = end;
   }
+  return pieces;
 }
 
 // --- url words and the window embedding --------------------------------------
