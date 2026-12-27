@@ -761,11 +761,13 @@ export class LearningCache {
    * that name. An entry without a known colour takes the one already in use.
    * `options.replaces` names the stored records, as getStoredRules returned them,
    * whose place the entry takes. Two older records can share one pattern, so the
-   * pattern does not say which of them is meant. `undo` in the result is what
-   * restoreRules needs to take a write back.
+   * pattern does not say which of them is meant. When it is given, also empty,
+   * no other record is replaced: if one it names has changed or gone, or an entry
+   * meets one it does not name, nothing is written and `conflict` is true.
+   * `undo` in the result is what restoreRules needs to take a write back.
    */
   static async applyRules(entries, options = {}) {
-    const result = { added: 0, updated: 0, invalid: 0, reserved: 0, repeated: 0, unprocessed: 0, total: 0, stale: false };
+    const result = { added: 0, updated: 0, invalid: 0, reserved: 0, repeated: 0, unprocessed: 0, total: 0, stale: false, conflict: false };
     const list = Array.isArray(entries) ? entries : [];
     const origin = await writeOrigin(options);
     await serializeWrite(async () => {
@@ -785,7 +787,8 @@ export class LearningCache {
       const places = [];
       for (const record of options.replaces || []) {
         const place = next.findIndex((rule, index) => !places.includes(index) && recordText(rule) === recordText(record));
-        if (place >= 0) places.push(place);
+        if (place < 0) { result.conflict = true; return; }
+        places.push(place);
       }
       // The first record named keeps its place when several have the new pattern.
       for (const place of [...places].reverse()) {
@@ -806,6 +809,10 @@ export class LearningCache {
 
         const index = indexByKey.get(rule.pattern);
         const previous = index === undefined ? null : next[index];
+        if (previous && options.replaces && !replaced.has(previous)) {
+          Object.assign(result, { added: 0, updated: 0, invalid: 0, reserved: 0, repeated: 0, unprocessed: 0, conflict: true });
+          return;
+        }
         if (previous === null && next.length - replaced.size >= this.MAX_RULES) { result.unprocessed++; continue; }
 
         const confidence = typeof entry.confidence === 'number' && entry.confidence >= 0 && entry.confidence <= 1
@@ -832,6 +839,8 @@ export class LearningCache {
         };
         if (previous) {
           next[index] = record;
+          // Its slot is taken again, so it no longer counts as free.
+          replaced.delete(previous);
           result.updated++;
         } else {
           indexByKey.set(rule.pattern, next.length);

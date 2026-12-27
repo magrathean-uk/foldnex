@@ -155,3 +155,16 @@ test('a rule cannot send tabs to Review Later, and an import counts why', async 
   assert.deepEqual([result.added, result.invalid, result.reserved], [1, 2, 1]);
   assert.equal(local[KEY][0].category, 'Review Later', 'a rule saved earlier stays as it is');
 });
+
+test('a write that names the records it replaces touches no other one, and an updated record frees no slot', async () => {
+  const local = installStorage(stored(MAX));
+  const [first, second] = await LearningCache.getStoredRules();
+  const other = await LearningCache.applyRules([entry('fresh'), { pattern: second.pattern, category: 'Other' }], { replaces: [first] });
+  assert.deepEqual([other.conflict, other.added, other.updated], [true, 0, 0]);
+  const gone = await LearningCache.applyRules([entry('fresh')], { replaces: [{ ...first, category: 'Before' }] });
+  assert.equal(gone.conflict, true);
+  assert.deepEqual(local[KEY], stored(MAX));
+
+  const full = await LearningCache.applyRules([{ pattern: first.pattern, category: 'Changed' }, entry('fresh')], { replaces: [first] });
+  assert.deepEqual([full.conflict, full.updated, full.unprocessed, local[KEY].length], [false, 1, 1, MAX]);
+});

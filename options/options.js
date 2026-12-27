@@ -317,7 +317,7 @@ function describeRuleChange(saved, entry, name) {
 /**
  * Sort the entries of a rules file by what they would do to the saved rules:
  * `fresh` can go in at once (applyRules refuses and counts the invalid ones),
- * `differing` would replace a rule, and the rest changes nothing.
+ * `differing` would replace a rule (`saved`), and the rest changes nothing.
  */
 function compareImport(entries, stored) {
   const saved = new Map(stored.map(rule => [ruleKey(rule), rule]));
@@ -337,7 +337,7 @@ function compareImport(entries, stored) {
       const recolours = !joins && knownColour(entry.color) !== (current.color || 'blue');
       const taken = group && !recolours ? { ...entry, color: group } : entry;
       const changes = describeRuleChange(current, joins ? taken : entry, rule.category);
-      if (changes) plan.differing.push({ entry: taken, pattern: rule.pattern, changes });
+      if (changes) plan.differing.push({ entry: taken, original: entry, saved: current, pattern: rule.pattern, changes });
       else plan.same++;
       continue;
     }
@@ -2185,6 +2185,8 @@ const addRuleStatus = document.getElementById('addRuleStatus');
 /** The stored rule as it was when its edit began, or null when the form adds a rule. */
 let editingRule = null;
 let ruleSaving = false;
+/** What the open replace question is about: the stored records it names and the reset generation they were read at. */
+let replaceQuestion = null;
 // Until the person chooses a colour, the form shows the one the named group already has.
 let colourChosen = false;
 const ruleScopeInputs = document.querySelectorAll('input[name="ruleScope"]');
@@ -2200,6 +2202,7 @@ function typedPattern() {
 }
 
 function hideReplacePrompt() {
+  replaceQuestion = null;
   ruleReplace?.classList.add('hidden');
   if (ruleReplaceText) ruleReplaceText.textContent = '';
 }
@@ -2271,12 +2274,12 @@ function startRuleEdit(rule) {
   newRulePattern.scrollIntoView?.({ block: 'center' });
 }
 
-async function saveRuleForm(confirmedReplace = false) {
+async function saveRuleForm(confirmed = null) {
   // Enter can be pressed again while the first save is still running.
   if (ruleSaving) return;
   ruleSaving = true;
   try {
-    await saveRule(confirmedReplace);
+    await saveRule(confirmed);
   } catch {
     if (addRuleStatus) setOutcome(addRuleStatus, 'Rule not saved: Chrome could not store it. Try again.', true);
   } finally {
@@ -2284,7 +2287,8 @@ async function saveRuleForm(confirmedReplace = false) {
   }
 }
 
-async function saveRule(confirmedReplace) {
+/** `confirmed` is the replace question the person said yes to; it covers the records as they were shown and no others. */
+async function saveRule(confirmed) {
   const rawPattern = typedPattern();
   const rawCategory = newRuleCategory.value.trim();
   const formColour = newRuleColor.value;
@@ -2309,7 +2313,7 @@ async function saveRule(confirmedReplace) {
     return;
   }
 
-  const stored = await LearningCache.getStoredRules();
+  const { stored, epoch } = await LearningCache.readStored();
   // A colour that nobody chose must not change the group's other rules.
   const color = (keepsColour && LearningCache.groupColour(stored, category)) || formColour;
   const current = editing && findRecord(stored, editing);
@@ -2326,18 +2330,22 @@ async function saveRule(confirmedReplace) {
     questions.push(`This rule was changed elsewhere while you edited it: it now sends tabs to “${current.category}” (${current.color || 'blue'}). Replace that with “${category}” (${color})?`);
   }
   if (clash) questions.push(`A rule for “${clash.pattern}” already sends tabs to “${clash.category}”. Replace it with “${category}”?`);
-  if (questions.length && !confirmedReplace) {
+  const replaces = [current, clash].filter(Boolean);
+  if (questions.length && !(confirmed?.epoch === epoch && LearningCache.sameRules(confirmed.replaces, replaces))) {
+    replaceQuestion = { replaces, epoch };
     ruleReplaceText.textContent = questions.join(' ');
     ruleReplace.classList.remove('hidden');
     return;
   }
 
   const result = await LearningCache.applyRules([{ pattern: rawPattern, category: rawCategory, color }],
-    { replaces: [current, clash].filter(Boolean) });
+    { replaces, epoch: confirmed?.epoch ?? epoch });
   if (result.stale) {
     showToast('Rules were cleared while saving, so nothing was saved.', 'error');
     return;
   }
+  // A record changed elsewhere since it was read: look again, and ask again where one would be replaced.
+  if (result.conflict) return saveRule(null);
   if (result.unprocessed) {
     if (addRuleStatus) setOutcome(addRuleStatus, `Rule not saved: the limit of ${LearningCache.MAX_RULES} rules is full. Remove a rule first, or edit an existing pattern.`, true);
     await loadLearnedRules();
@@ -2354,9 +2362,9 @@ async function saveRule(confirmedReplace) {
 // Enter in a field submits the form as Add rule does; the page itself never reloads.
 document.getElementById('ruleForm').addEventListener('submit', event => {
   event.preventDefault();
-  return saveRuleForm(false);
+  return saveRuleForm();
 });
-document.getElementById('btnConfirmReplace')?.addEventListener('click', () => saveRuleForm(true));
+document.getElementById('btnConfirmReplace')?.addEventListener('click', () => saveRuleForm(replaceQuestion));
 document.getElementById('btnKeepExisting')?.addEventListener('click', hideReplacePrompt);
 btnCancelRuleEdit.addEventListener('click', () => {
   resetRuleForm();
@@ -2426,13 +2434,19 @@ btnExportRules.addEventListener('click', async () => {
 async function importRules(entries) {
   const { stored, epoch } = await LearningCache.readStored();
   const { fresh, differing, ...counts } = compareImport(entries, stored);
-  const result = await LearningCache.applyRules(fresh, { epoch });
-  if (result.stale) {
-    showRulesNotice('Import stopped: rules were cleared while importing. Nothing was saved.', 'error');
+  const result = await LearningCache.applyRules(fresh, { epoch, replaces: [] });
+  if (result.stale || result.conflict) {
+    showRulesNotice(result.stale ? 'Import stopped: rules were cleared while importing. Nothing was saved.'
+      : 'Import stopped: rules changed elsewhere while importing. Nothing was saved. Import the file again.', 'error');
     await loadLearnedRules();
     return;
   }
   const undo = result.undo ?? null;
+  // The new rules may have given older rules of their group one colour: that is no change made elsewhere.
+  for (const item of undo ? differing : []) {
+    const place = undo.before.findIndex(rule => LearningCache.sameRules([rule], [item.saved]));
+    if (place >= 0) item.saved = undo.after[place];
+  }
   if (undo) await ExactResultCache.clear();
   await loadLearnedRules();
   Object.assign(result, counts, countAlteredRules(fresh));
@@ -2444,9 +2458,27 @@ async function importRules(entries) {
     showRulesNotice(summary, type, { undo });
     return;
   }
+  askAboutDiffering({ differing, summary, type, epoch }, undo);
+}
+
+/** Ask whether the differing rules of a file may replace the saved ones; `news` says first what happened to an earlier answer. */
+function askAboutDiffering(choice, undo, news = '') {
+  const { differing, summary } = choice;
   const question = differing.length === 1 ? '1 rule in the file differs from yours. Keep yours or use the file?'
     : `${plural(differing.length, 'rule')} in the file differ from yours. Keep yours or use the file?`;
-  showRulesNotice(`${summary} ${question}`, 'warning', { undo, choice: { differing, summary, type, epoch } });
+  showRulesNotice(`${summary}${news} ${question}`, 'warning', { undo, choice });
+}
+
+/** Rules that an import would replace changed elsewhere after the question: nothing was written, so ask about what is saved now. */
+async function askAgainAboutImport({ differing, summary, type }, undo) {
+  const { stored, epoch } = await LearningCache.readStored();
+  // A rule that is gone was removed on purpose, so the file does not bring it back.
+  const plan = compareImport(differing.map(item => item.original), stored);
+  let news = ' Rules changed elsewhere meanwhile, so nothing was replaced.';
+  if (plan.fresh.length) news += ` ${plural(plan.fresh.length, 'rule')} removed meanwhile, not added again.`;
+  await loadLearnedRules();
+  if (plan.differing.length) askAboutDiffering({ differing: plan.differing, summary, type, epoch }, undo, news);
+  else showRulesNotice(`${summary}${news}`, 'warning', { undo });
 }
 
 btnKeepMine.addEventListener('click', () => {
@@ -2458,15 +2490,20 @@ btnKeepMine.addEventListener('click', () => {
 
 btnUseFile.addEventListener('click', async () => {
   if (!importChoice) return;
-  const { summary, type, differing, epoch } = importChoice;
+  const choice = importChoice;
+  const { summary, type, differing, epoch } = choice;
   const undo = rulesUndo;
   clearRulesNotice();
   try {
     const entries = differing.map(item => item.entry);
-    const result = await LearningCache.applyRules(entries, { epoch });
+    const result = await LearningCache.applyRules(entries, { epoch, replaces: differing.map(item => item.saved) });
     if (result.stale) {
       showRulesNotice('Rules were cleared meanwhile, so nothing was replaced.', 'error');
       await loadLearnedRules();
+      return;
+    }
+    if (result.conflict) {
+      await askAgainAboutImport(choice, undo);
       return;
     }
     await ExactResultCache.clear();
