@@ -72,8 +72,8 @@ function parseJson(text) {
 }
 
 const outputLimit = (tabs, { thinking }) => planOutputBudget(tabs.length) + (thinking === 'adaptive' ? 8000 : 0);
-/** What stays reserved after these requests: `bound` when one left no usage, so its cost is not known. */
-const unknownCost = (requests, bound) => (requests.some(r => !(r.input_tokens > 0 && r.output_tokens > 0)) ? bound : 0);
+/** What stays reserved beside the cost already counted: the rest of `bound` when a request left part of its usage out. */
+const unknownCost = (requests, bound, counted) => (requests.some(r => !(r.input_tokens > 0 && r.output_tokens > 0)) ? Math.max(0, bound - counted) : 0);
 
 async function runPlan(tabs, options) {
   const maxTokens = outputLimit(tabs, options);
@@ -182,7 +182,7 @@ async function main() {
       const thinkingTokens = result.requests.reduce((sum, r) => sum + (r.thinking_tokens || 0), 0);
       const cost = costOf(options.prices, input, output);
       spent += cost;
-      reserved += unknownCost(result.requests, bound);
+      reserved += unknownCost(result.requests, bound, cost);
       const unit = {
         window: name, repeat, tabs: tabs.length, failed: result.failed, wall_ms: wall,
         input_tokens: input, output_tokens: output, thinking_tokens: thinkingTokens, cost_usd: cost,
@@ -326,7 +326,7 @@ async function runMatrix(options) {
       const thinkingTokens = result.requests.reduce((sum, r) => sum + (r.thinking_tokens || 0), 0);
       const cost = costOf(PRICES[setting.model], input, output);
       spent += cost;
-      reserved += unknownCost(result.requests, bound);
+      reserved += unknownCost(result.requests, bound, cost);
       costBySetting.set(setting.id, costBySetting.get(setting.id) + cost);
       const { text, ...request } = result.requests[0];
       const unit = makeUnit({

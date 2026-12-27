@@ -131,4 +131,11 @@ test('a provider run checks its limit before the first window and keeps room for
   const unknown = evaluate('run-provider.mjs', [...plan, '--max-cost', '0.02']);
   assert.deepEqual(unknown.limits, [1048]);
   assert.deepEqual([unknown.runs[0].cost_usd, unknown.runs[0].reserved_usd, unknown.runs[0].stopped_early], [0, 0.01048, true]);
+
+  // A stream that ends before it gives its output: the input is counted once, not again in the reservation.
+  const half = evaluate('run-provider.mjs', ['--price-in', '10', '--price-out', '0', '--repeats', '1', '--max-cost', '1'], { usage: { input_tokens: 900 } });
+  const { cost_usd: cost, reserved_usd: reserved } = half.runs[0];
+  const whole = evaluate('run-provider.mjs', ['--price-in', '10', '--price-out', '0', '--repeats', '1', '--max-cost', '1']).runs[0].reserved_usd;
+  assert.equal(cost, 0.009);
+  assert.ok(Math.abs(cost + reserved - whole) < 1e-9, `${cost} + ${reserved} is not ${whole}`);
 });
