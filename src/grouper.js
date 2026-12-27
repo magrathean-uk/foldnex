@@ -570,7 +570,7 @@ async function openWindow(windowId, settings, budgetMs, { fresh, onPhase, pendin
   onPhase?.({ phase: 'duplicates', incognito });
   // One editor, so one wait for a tab drag, for everything this click changes.
   const edit = createStripEditor();
-  const { closed, refused } = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId, edit);
+  const { closed, refused, unknown = 0 } = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId, edit);
   pending.duplicatesClosed = closed;
   const budget = createClickBudget(budgetMs);
   trace.mark('duplicates_closed', { closed });
@@ -595,7 +595,8 @@ async function openWindow(windowId, settings, budgetMs, { fresh, onPhase, pendin
     onPhase,
     pending,
     duplicateTabsClosed: closed,
-    duplicateTabsRefused: refused
+    duplicateTabsRefused: refused,
+    duplicateTabsUnknown: unknown
   };
 }
 
@@ -620,6 +621,7 @@ async function leaveStrip(run, details = {}) {
     totalTabs: run.tabs.length,
     duplicateTabsClosed,
     duplicateTabsRefused,
+    ...(run.duplicateTabsUnknown > 0 && { duplicateTabsUnknown: run.duplicateTabsUnknown }),
     outcome: duplicateTabsClosed > 0 ? 'complete' : 'unchanged',
     ...details
   };
@@ -1134,6 +1136,7 @@ async function finishRun(run, plan, placed) {
     totalTabs: run.tabs.length,
     duplicateTabsClosed: run.duplicateTabsClosed,
     duplicateTabsRefused: run.duplicateTabsRefused,
+    ...(run.duplicateTabsUnknown > 0 && { duplicateTabsUnknown: run.duplicateTabsUnknown }),
     strategy: groupingStrategy,
     provider,
     source: plan.source,

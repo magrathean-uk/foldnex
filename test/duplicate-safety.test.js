@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { eliminateDuplicateTabs, executeTabGrouping } from '../src/grouper.js';
+import { describeResult } from '../src/result-text.js';
 
 import { installBrowser, makeTabs } from './plan-harness.js';
 
@@ -283,8 +284,8 @@ test('a copy that cannot be read after its close is not counted as closed, and n
     // [name, whether the close works, the failures of `get` and of the list of all windows, the result, the tabs left]
     ['open, one failed read', false, [failed], [], { closed: 0, refused: 1 }, [1, 2, 3]],
     ['open, a short drag', false, [dragged, dragged], [], { closed: 0, refused: 1 }, [1, 2, 3]],
-    ['open, no read works', false, [failed], [failed], { closed: 0, refused: 0 }, [1, 2, 3]],
-    ['closed, no read works', true, [failed], [failed], { closed: 0, refused: 0 }, [1, 3]],
+    ['open, no read works', false, [failed], [failed], { closed: 0, refused: 0, unknown: 1 }, [1, 2, 3]],
+    ['closed, no read works', true, [failed], [failed], { closed: 0, refused: 0, unknown: 1 }, [1, 3]],
     ['closed, one failed read', true, [failed], [], { closed: 2, refused: 0 }, [1]],
     ['closed, a short drag', true, [dragged, dragged], [dragged], { closed: 2, refused: 0 }, [1]]
   ];
@@ -314,6 +315,24 @@ test('a copy that moved to another window during its close is still open, not cl
   chrome.tabs.get = async () => { chrome.tabs.get = get; throw new Error('Temporary failure'); };
   assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 1 });
   assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+});
+
+test('a cleanup says of how many copies it does not know whether they closed', async () => {
+  for (const [windowId, count] of [[764, 2], [765, 5]]) {
+    const tabs = makeTabs(windowId, windowId * 100, { count });
+    // Two copies of one page, and in the larger window three tabs to group.
+    Object.assign(tabs[1], { url: tabs[0].url, title: tabs[0].title });
+    installBrowser(tabs);
+    const { query } = chrome.tabs;
+    Object.assign(chrome.tabs, {
+      async get() { throw new Error('Temporary failure'); },
+      async query(filter) { if (filter.windowId === undefined) throw new Error('Temporary failure'); return query(filter); }
+    });
+    const result = await executeTabGrouping(windowId, { provider: 'offline', groupingStrategy: 'task' });
+    assert.deepEqual([result.duplicateTabsClosed, result.duplicateTabsRefused, result.duplicateTabsUnknown], [0, 0, 1]);
+    assert.match(describeResult('cleanup', { ...result, expectedClosures: 1 }).text,
+      /Closed no duplicate tabs \(1 expected; Chrome did not say whether 1 more closed\)\./);
+  }
 });
 
 /** The fixture with copy 1 inactive, and tabs.group as in Chrome: a tab that joins a group moves beside it. */

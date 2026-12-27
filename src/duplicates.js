@@ -93,8 +93,9 @@ export function findDuplicateTabs(tabs) {
  * survivor in no tab group first joins the group of the copy that closes, and
  * leaves it again when that copy stays open. `closed` counts the copies that
  * are gone, `refused` those still open because Chrome refused (a "Leave site?"
- * dialog, a tab being dragged). A copy that cannot be read after its close is
- * in neither count. `edit` is the operation's createStripEditor().
+ * dialog, a tab being dragged). `unknown` counts the copies that could not be
+ * read after their close, and is given only when there are any. `edit` is the
+ * operation's createStripEditor().
  */
 export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripEditor()) {
   const incognito = Boolean(tabs.find(tab => tab.windowId === windowId)?.incognito);
@@ -147,6 +148,7 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
 
   let closed = 0;
   let refused = 0;
+  let unknown = 0;
   for (const { survivor, closing } of findDuplicateTabs(tabs.filter(inWindow))) {
     let joined = false;
     for (const candidate of closing) {
@@ -183,11 +185,12 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
           continue;
         }
         if (open) refused++;
+        else unknown++;
       }
       if (joinedGroup !== null) await leaveGroup(survivor.id, candidate.id, joinedGroup);
       // After a refused or unknown close the other copies of this page are left alone too.
       if (proven) break;
     }
   }
-  return { closed, refused };
+  return { closed, refused, ...(unknown > 0 && { unknown }) };
 }

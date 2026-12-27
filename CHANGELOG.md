@@ -7,6 +7,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 - New Anthropic setups default to Claude Sonnet 5.6 at low effort instead of Claude Opus 5.5. Measured on 26 December 2026 through Foldnex's own request code, it scored 0.90 on the twelve evaluation windows against 0.82 for Claude Sonnet 5.5 with thinking off, at about 1.5 US cents per window against 1.1. It always thinks, so it answers later: 4.8 seconds at the median against 2.4. In 5 of 24 requests, 3 of them on windows of 54 to 66 tabs, the answer came after a click stops waiting (1 of 24 with Sonnet 5.5): the tabs are then grouped on this device and the plan is offered with **Apply**. A saved model is not changed.
 - Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras are fully supported engines and stand with OpenAI and Anthropic, in name order, in Settings and in the popup. Saved choices and keys are kept. When several engines have a saved key and neither the current engine nor OpenAI does, **Cloud AI** now takes the first of them by name.
 - New setups start with current, stable models: Google Gemini 3.5 Flash-Lite instead of a moving name, Grok 4.7 instead of 4.6, GPT-OSS 120B on Groq instead of a model that Groq calls a preview, and Gemini 3.5 Flash-Lite instead of 2.5 on OpenRouter. A saved model is not changed.
+- When Chrome briefly cannot say whether a duplicate tab has closed, the cleanup no longer counts it as closed, and it closes no further copy of that page.
 - Gemini 4 models and Gemini Helium are asked for little thinking, as the Gemini 3 models are. Before, they thought at their own high default, which could outlast the 30-second limit.
 - Claude Sonnet 5.6 can fall back to another Claude model on a refusal, as Sonnet 5.5 does.
 - The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.
@@ -15,7 +16,6 @@ This changelog summarises source changes. A version entry does not establish Chr
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
-- When Chrome briefly cannot say whether a duplicate tab has closed, the cleanup no longer counts it as closed, and it closes no further copy of that page.
 
 ## 2026.12.2
 
