@@ -405,3 +405,19 @@ test('planner, transferNames set match: exactly half of the smaller side is not 
   const out = transferNames(groups, memory, { fingerprintById, userMatch: 'set' });
   assert.deepEqual(out.map(group => group.name), ['Coding']);
 });
+
+test('a tie uses the pending sites and vocabulary order but only a majority overrules a model', () => {
+  const tabs = [
+    { id: 1, title: 'Flights', pendingUrl: 'https://booking.com/one' },
+    { id: 2, title: 'Recipes', pendingUrl: 'https://github.com/example/repo' },
+    { id: 3, title: 'Cedar' },
+    { id: 4, title: 'Linen' }
+  ];
+  const vectors = new Map([[1, Float32Array.of(1)], [2, Float32Array.of(1)]]);
+  const [offline] = planLocally(tabs, { vectors }).groups;
+  const [repaired] = enforcePlan({ folders: [{ name: 'Misc', ids: [0, 1] }] }, tabs).groups;
+  assert.equal(offline.name, 'Coding');
+  assert.equal(offline.dominant, 'dev');
+  assert.equal(repaired.name, 'Coding');
+  assert.equal(repaired.dominant, null);
+});

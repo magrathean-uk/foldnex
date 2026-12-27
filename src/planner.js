@@ -73,7 +73,7 @@ const SITE_CATEGORY_BY_NAME = new Map([
 // Small helpers
 // ---------------------------------------------------------------------------
 
-function tabUrl(tab) {
+export function tabUrl(tab) {
   return String(tab?.url || tab?.pendingUrl || '');
 }
 
@@ -91,7 +91,7 @@ function codePointLength(value) {
   return [...value].length;
 }
 
-function clampName(name, limit = GROUP_NAME_LIMIT) {
+export function clampName(name, limit = GROUP_NAME_LIMIT) {
   const chars = [...String(name || '').trim()];
   return chars.length <= limit ? chars.join('') : chars.slice(0, limit).join('').trim();
 }
@@ -104,18 +104,18 @@ function titleCaseWord(word) {
   return first.toLocaleUpperCase() + rest.join('');
 }
 
-/** Most frequent key in a count map; ties go by vocabulary order. */
-function topCategory(counts) {
-  let best = null;
-  let bestCount = 0;
-  for (const key of CATEGORY_KEYS) {
-    const count = counts.get(key) || 0;
-    if (count > bestCount) {
-      best = key;
-      bestCount = count;
+/** The most frequent key of a count map, ties by `order`: {key, count}. */
+export function mostFrequent(counts, order) {
+  let key = null;
+  let count = 0;
+  for (const candidate of order) {
+    const value = counts.get(candidate) || 0;
+    if (value > count) {
+      key = candidate;
+      count = value;
     }
   }
-  return best;
+  return { key, count };
 }
 
 export function isLockedGroup(group) {
@@ -299,7 +299,22 @@ export function categoryFromTitle(title) {
     const key = TITLE_LEXICON.get(word.toLocaleLowerCase());
     if (key) hits.set(key, (hits.get(key) || 0) + 1);
   }
-  return topCategory(hits);
+  return mostFrequent(hits, CATEGORY_KEYS).key;
+}
+
+/** The leading category, how many tabs support it, and how many do so by site alone. */
+export function leadingCategory(tabs) {
+  const counts = new Map();
+  const fromSite = new Map();
+  for (const tab of tabs) {
+    // The site taxonomy, then title words: what a tab says about itself.
+    const site = categoryFromSite(tabUrl(tab));
+    const key = site || categoryFromTitle(tab?.title);
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+    if (site) fromSite.set(site, (fromSite.get(site) || 0) + 1);
+  }
+  const { key, count } = mostFrequent(counts, CATEGORY_KEYS);
+  return { key, count, fromSite: fromSite.get(key) || 0 };
 }
 
 // ---------------------------------------------------------------------------
@@ -634,13 +649,7 @@ function sharedWordName(tabs) {
  * category of more than half is dominant, which can refuse a model name.
  */
 function localFolderIdentity(tabs, tabsById) {
-  const counts = new Map();
-  for (const tab of tabs) {
-    const key = categoryFromSite(tabUrl(tab)) || categoryFromTitle(tab?.title);
-    if (key) counts.set(key, (counts.get(key) || 0) + 1);
-  }
-  const top = topCategory(counts);
-  const covered = counts.get(top) || 0;
+  const { key: top, count: covered } = leadingCategory(tabs);
   if (top && covered * 2 >= tabs.length) {
     const category = CATEGORY_BY_KEY.get(top);
     return { name: category.name, color: category.color, dominant: covered * 2 > tabs.length ? top : null };
