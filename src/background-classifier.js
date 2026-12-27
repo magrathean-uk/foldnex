@@ -77,17 +77,18 @@ function hasOwnTitle(tab) {
 const lowerName = value => String(value || '').toLocaleLowerCase();
 
 /**
- * Attach one new tab to an existing group in its window.
+ * Attach one new tab to an existing group in its window. With `windowId`, only
+ * while the tab is still in that window: the person put it into another one.
  * @returns {Promise<{placed: boolean, groupId?: number, reason?: string}>}
  */
-export async function attachNewTab(tabId, { settings = null, signal = null } = {}) {
+export async function attachNewTab(tabId, { settings = null, signal = null, windowId = null } = {}) {
   const resolved = settings || await loadGroupingSettings();
   if (!resolved.autoGroupNewTabs) return { placed: false, reason: 'off' };
   // By site category groups by address on a click; Auto-group stays with By task.
   if (getRunScope(resolved).groupingStrategy !== 'task') return { placed: false, reason: 'site' };
 
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab || tab.incognito || tab.pinned || !hasOwnTitle(tab)) return { placed: false, reason: 'tab' };
+  if (!tab || tab.incognito || tab.pinned || !hasOwnTitle(tab) || tab.windowId !== (windowId ?? tab.windowId)) return { placed: false, reason: 'tab' };
   if ((tab.groupId ?? NO_GROUP) !== NO_GROUP) return { placed: false, reason: 'grouped' };
   // Chrome keeps both halves of a split view in one group, so the tab beside
   // this one would move as well.
@@ -134,13 +135,19 @@ export async function attachNewTab(tabId, { settings = null, signal = null } = {
   if (!target) return { placed: false, reason: 'no_match' };
 
   // Recheck everything the decision rested on, immediately before the move:
-  // the target group first, then consent, the tab's window, group, pin and
-  // page, and the classifier's lifecycle. Nothing is awaited between the last
-  // check and the move, so any change before it leaves the tab alone.
-  const live = await chrome.tabGroups.query({ windowId: tab.windowId }).catch(() => []);
-  if (!live.some(group => group.id === target.id)) return { placed: false, reason: 'moved' };
+  // consent first, then the target group with its name and its pages, the
+  // tab's window, group, pin and page, and the classifier's lifecycle. Nothing
+  // is awaited between the last check and the move, so any change before it
+  // leaves the tab alone.
+  const groupLook = (groups, tabs) => JSON.stringify([
+    groups.filter(group => group.id === target.id).map(group => group.title || ''),
+    tabs.filter(item => item.groupId === target.id).map(item => [item.id, item.url, item.title])
+  ]);
   const now = await loadGroupingSettings();
+  const liveGroups = await chrome.tabGroups.query({ windowId: tab.windowId }).catch(() => []);
+  const liveTabs = getGroupableTabs(await chrome.tabs.query({ windowId: tab.windowId }).catch(() => []));
   const current = await chrome.tabs.get(tab.id).catch(() => null);
+  if (groupLook(liveGroups, liveTabs) !== groupLook(chromeGroups, windowTabs)) return { placed: false, reason: 'moved' };
   if (!now.autoGroupNewTabs || getRunScope(now).groupingStrategy !== 'task') return { placed: false, reason: 'off' };
   if (!current || current.windowId !== tab.windowId || current.pinned || current.incognito
     || (current.groupId ?? NO_GROUP) !== NO_GROUP || inSplitView(current) || current.status !== 'complete'
@@ -396,19 +403,19 @@ export function createBackgroundClassifier({
         continue;
       }
       if (candidate && !changedWindow(candidate, tab) && tab?.status === 'complete' && hasOwnTitle(tab)
-        && (tab.groupId ?? NO_GROUP) === NO_GROUP) startAttach(tabId, { again: true });
+        && (tab.groupId ?? NO_GROUP) === NO_GROUP) startAttach(tabId, candidate, { again: true });
     }
   }
 
-  /** Attach a tab, registered until it settles. */
-  function startAttach(tabId, { again = false } = {}) {
+  /** Attach a candidate in the window it opened in, registered until it settles. */
+  function startAttach(tabId, { windowId }, { again = false } = {}) {
     const controller = new AbortController();
     const admitted = pauses;
     const work = { controller, done: null };
     work.done = (async () => {
       let lost = false;
       try {
-        const result = await attach(tabId, { signal: controller.signal });
+        const result = await attach(tabId, { signal: controller.signal, windowId });
         if (result?.placed) await tracker.markGrouped([tabId]);
         lost = result?.reason === 'moved' || result?.reason === 'cancelled';
       } catch (error) {
@@ -526,7 +533,10 @@ export function createBackgroundClassifier({
       if (candidate.loadedAt === null) {
         pausedBeforeLoad.set(tabId, pausedMs());
         await tracker.markLoaded(tabId, now());
-        if (version !== configuration) return;
+        // Meanwhile the person can have placed the tab or taken it out of a
+        // group, or it has gone on to another page, which has its own events.
+        const still = await tracker.candidate(tabId);
+        if (version !== configuration || !still || still.loadedAt === null) return;
       }
       // Auto-group: a new tab with its title joins an existing group on this
       // device, on every engine and with no request. Not during a cleanup,
@@ -539,7 +549,7 @@ export function createBackgroundClassifier({
           if (!paused() && !attaches.has(tabId)) retrySoon();
           return;
         }
-        await startAttach(tabId);
+        await startAttach(tabId, candidate);
       }
     },
     async noteTabRemoved(tabId) {

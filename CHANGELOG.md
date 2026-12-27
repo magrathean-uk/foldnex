@@ -15,6 +15,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
+- **Auto-group new tabs** checks a group again just before a new tab joins it. Before, a tab could join a group whose name or pages had just changed, or a group in the window that you had just moved the tab to.
 
 ## 2026.12.2
 
