@@ -4,7 +4,7 @@
  */
 
 import { executeTabGrouping, ungroupAllTabs } from './src/grouper.js';
-import { applyPlanOffer, cancelPlanWork, getPlanOffer } from './src/late-plan.js';
+import { applyPlanOffer, getPlanOffer, stopWindowWork } from './src/late-plan.js';
 import { scrubRunRecordNames } from './src/run-record.js';
 import { forgetStrip } from './src/window-memory.js';
 import {
@@ -507,8 +507,8 @@ chrome.tabGroups.onRemoved.addListener((group) => {
 });
 
 chrome.windows.onRemoved.addListener((windowId) => {
-  // A late plan for a closed window is dropped, never stored or announced.
-  cancelPlanWork(windowId);
+  // The request of a closed window is not sent or is stopped, and its late plan is never stored or announced.
+  stopWindowWork(windowId);
   operations.forgetWindow(windowId);
   WindowPlanStore.remove(windowId).catch(err => {
     console.warn('[Foldnex] Failed to clear a closed window plan:', err);

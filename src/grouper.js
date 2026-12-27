@@ -19,7 +19,7 @@ import { createTrace, noopTrace } from './debug-trace.js';
 import { eliminateDuplicateTabs } from './duplicates.js';
 import { embedWindow, loadTable, urlWords } from './embedder.js';
 import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from './group-policy.js';
-import { cancelPlanWork, getPlanOffer, latePlans, offerState, planBinding, readWindowTabs } from './late-plan.js';
+import { cancelPlanWork, getPlanOffer, latePlans, offerState, planBinding, readWindowTabs, watchWindow } from './late-plan.js';
 import { attachTabs, planLocally } from './local-engine.js';
 import { buildLockedGroups, ownerChanges, ownersKey, readOwners } from './locked-groups.js';
 import { enforcePlan, ensureUniqueNames, isLockedGroup, isReviewGroup, REVIEW_GROUP_NAME, transferNames } from './planner.js';
@@ -238,7 +238,9 @@ function planUpkeep(base, groupableTabs, locked, { fingerprints, memory, applied
  * Nothing here sends label, naming or consolidation requests or leaves tabs
  * provisional. `latePlan.setBaseline(membership)` must be called once the local
  * result is on the strip, because the offer waits for it, and
- * `latePlan.setRecorded(timestamp)` once the run record is written.
+ * `latePlan.setRecorded(timestamp)` once the run record is written. `signal`
+ * aborts when the window closes: no request goes out after that, one in flight
+ * is aborted, and the signal's reason is thrown.
  */
 export async function groupByPlan(groupableTabs, locked, settings, {
   budget = null,
@@ -251,9 +253,11 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   binding = null,
   onPlanOffer = null,
   onPlanFailed = null,
-  onPhase = null
+  onPhase = null,
+  signal = null
 } = {}) {
   const origin = epoch ?? await readResetEpoch();
+  signal?.throwIfAborted();
   const clickBudget = budget || createClickBudget(PLAN_CLICK_BUDGET_MS);
   const lockedGroups = (locked || []).filter(group => (group.tabIds || []).length > 0);
   const lockedIds = new Set(lockedGroups.flatMap(group => group.tabIds));
@@ -270,6 +274,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   let raced = null;
   // A request may land late, unless its late work is cancelled (cancelPlanWork).
   const requestAbort = new AbortController();
+  signal?.addEventListener('abort', () => requestAbort.abort(signal.reason), { once: true });
   // When the request went out and when it failed: a failed run records the
   // time from dispatch to failure (a few ms when it never left the browser,
   // the full round trip for an HTTP error).
@@ -309,6 +314,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   const enforce = json => enforcePlan(json, pool, { locked: lockedGroups, tabsById, memory, fingerprintById });
 
   const outcome = raced ? await raced : { state: 'skipped' };
+  signal?.throwIfAborted();
   // The local result, with the table when it is ready in time: it may wait for
   // the table until the apply reserve. The stand-in for a late plan has no time
   // left and takes the table only if it has already loaded.
@@ -398,6 +404,8 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   trace.mark('plan_deadline', { tabs: pool.length });
   qualityFlags.push('plan_timeout');
   const lateBase = await localBase();
+  // From here on the late plan's own entry stops the request.
+  signal?.throwIfAborted();
   let latePlan = null;
   if (Number.isInteger(windowId) && binding) {
     // `membership` is the strip the offer must find. A repeated click replaces
@@ -519,6 +527,7 @@ export async function executeTabGrouping(windowId, settings, { budgetMs = null, 
     if (pending.duplicatesClosed > 0 && err && typeof err === 'object') err.duplicateTabsClosed = pending.duplicatesClosed;
     throw err;
   } finally {
+    pending.watch?.end();
     // Whatever threw after the deadline, the late plan is settled: no window stays pending.
     pending.latePlan?.setBaseline(null);
     pending.latePlan?.setRecorded(null);
@@ -533,6 +542,7 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
   onPhase?.({ phase: 'planning' });
   const run = await readRunFacts(opened);
   const plan = run.groupingStrategy === 'site' ? await planBySite(run) : await planByTask(run, { onPlanOffer, onPlanFailed });
+  run.signal.throwIfAborted();
   if (plan.waiting) return leaveStrip(run, plan.waiting);
 
   run.trace.mark('groups_ready', { groups: plan.groups.length, source: plan.source });
@@ -561,6 +571,7 @@ async function openWindow(windowId, settings, budgetMs, { fresh, onPhase, pendin
   if (!allTabs || allTabs.length === 0) return null;
 
   const resolvedWindowId = allTabs[0].windowId;
+  pending.watch = watchWindow(resolvedWindowId);
   const incognito = Boolean(allTabs[0].incognito);
   // Enforce single window & matching incognito boundary
   const boundedTabs = allTabs.filter(t => t.windowId === resolvedWindowId && Boolean(t.incognito) === incognito);
@@ -594,6 +605,7 @@ async function openWindow(windowId, settings, budgetMs, { fresh, onPhase, pendin
     remember: createRemember(),
     onPhase,
     pending,
+    signal: pending.watch.signal,
     duplicateTabsClosed: closed,
     duplicateTabsRefused: refused
   };
@@ -879,7 +891,8 @@ async function planAnew(run, binding, { onPlanOffer, onPlanFailed }) {
     windowId: run.windowId,
     incognito: run.incognito,
     provider: run.provider,
-    epoch: run.epoch
+    epoch: run.epoch,
+    signal: run.signal
   };
   const outcome = planEngine
     ? await groupByPlan(tabs, locked, settings, { ...options, cacheScope, binding, onPlanOffer, onPlanFailed, onPhase })

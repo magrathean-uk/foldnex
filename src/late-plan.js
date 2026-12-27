@@ -21,9 +21,8 @@ import {
 export const latePlans = new Map();
 
 /**
- * Stop pending plan work for a window (closed, ungrouped, or superseded by an
- * applied plan): a request not yet dispatched is not sent, and one in flight
- * is aborted and offers nothing.
+ * Stop a window's late plan (window closed or ungrouped, or superseded by an
+ * applied plan): the request still in flight is aborted and offers nothing.
  */
 export function cancelPlanWork(windowId) {
   const entry = latePlans.get(windowId);
@@ -32,6 +31,28 @@ export function cancelPlanWork(windowId) {
     entry.abort?.();
   }
   latePlans.delete(windowId);
+}
+
+// The cleanups that are running, each with its window and the controller that stops it.
+const runningClicks = new Set();
+
+/**
+ * Watch the window of a cleanup until `end`: `signal` aborts when the window
+ * closes. This covers the time before a request is late, when latePlans does
+ * not know it yet.
+ */
+export function watchWindow(windowId) {
+  const click = { windowId, controller: new AbortController() };
+  runningClicks.add(click);
+  return { signal: click.controller.signal, end: () => runningClicks.delete(click) };
+}
+
+/** A window closed: stop the cleanup running in it, before or after its request goes out, and its late plan. */
+export function stopWindowWork(windowId) {
+  for (const click of runningClicks) {
+    if (click.windowId === windowId) click.controller.abort(Object.assign(new Error('The window was closed'), { code: 'window-closed' }));
+  }
+  cancelPlanWork(windowId);
 }
 
 function sameMembership(a, b) {
