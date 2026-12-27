@@ -247,6 +247,75 @@ test('Ungroup waits out a short drag and leaves a tab that left the window alone
   assert.ok(!asked.flat().includes(away.id));
 });
 
+/** Two windows, the first with every tab in one group; `move` takes its first tab to a group of the second. */
+function groupedPair(W) {
+  const tabs = [...makeTabs(W, W * 100, { count: 3 }), ...makeTabs(W + 1, (W + 1) * 100, { count: 2 })];
+  tabs.forEach(tab => { tab.groupId = tab.windowId === W ? 41 : 42; });
+  const browser = installBrowser(tabs);
+  return { ...browser, tabs, move: () => Object.assign(tabs[0], { windowId: W + 1, groupId: 42 }) };
+}
+
+test('Ungroup leaves a tab alone that goes to another window before the first try or after a refused one', () => quiet(async () => {
+  // Nothing moves: the control.
+  const still = groupedPair(834);
+  const control = await ungroupAllTabs(834);
+  assert.deepEqual([control.outcome, control.ungroupedCount, control.skipped], ['complete', 3, 0]);
+  assert.deepEqual(still.tabs.map(tab => tab.groupId), [-1, -1, -1, 42, 42]);
+
+  // While the waiting offer of the window is cleared.
+  const early = groupedPair(836);
+  const { remove } = chrome.storage.session;
+  chrome.storage.session.remove = async keys => { early.move(); return remove(keys); };
+  const first = await ungroupAllTabs(836);
+  assert.deepEqual([first.outcome, first.ungroupedCount, first.skipped, first.failed], ['complete', 2, 1, 0]);
+  assert.deepEqual(early.tabs.map(tab => tab.groupId), [42, -1, -1, 42, 42]);
+
+  // While Chrome refuses all tabs at once, for a reason other than a drag.
+  const late = groupedPair(838);
+  const { ungroup } = chrome.tabs;
+  chrome.tabs.ungroup = async ids => {
+    if (!Array.isArray(ids)) return ungroup(ids);
+    late.move();
+    throw new Error('Refused');
+  };
+  const second = await ungroupAllTabs(838);
+  assert.deepEqual([second.outcome, second.ungroupedCount, second.skipped, second.failed], ['complete', 2, 1, 0]);
+  assert.deepEqual(late.tabs.map(tab => tab.groupId), [42, -1, -1, 42, 42]);
+}));
+
+test('a new tab does not follow its group into another window while upkeep reads the tab', () => quiet(async () => {
+  for (const moves of [false, true]) {
+    const W = moves ? 842 : 840;
+    const tabs = makeTabs(W, W * 100, { count: 20 });
+    const browser = installBrowser(tabs);
+    const provider = installProvider();
+    try {
+      await executeTabGrouping(W, OPENAI);
+      const travel = tabs[2].groupId;
+      const mates = tabs.filter(tab => tab.groupId === travel);
+      const late = addTab(tabs, W * 100 + 50, 'Kyoto hotel deals in winter');
+      const { get } = chrome.tabs;
+      chrome.tabs.get = async id => {
+        const tab = await get(id);
+        if (moves && id === late.id) {
+          for (const mate of mates) mate.windowId = W + 1;
+          browser.groups.get(travel).windowId = W + 1;
+        }
+        return tab;
+      };
+      const result = await executeTabGrouping(W, OPENAI);
+      assert.equal(result.source, 'plan-upkeep');
+      assert.equal(late.windowId, W);
+      assert.equal(late.groupId, moves ? -1 : travel);
+      assert.deepEqual([result.upkeepAttached, result.upkeepFailed], moves ? [0, 1] : [1, 0], 'what Chrome shows is what is reported');
+      assert.ok(mates.every(mate => mate.windowId === (moves ? W + 1 : W) && mate.groupId === travel));
+      assert.equal(tabs.filter(tab => tab.windowId === W + 1).length, moves ? mates.length : 0);
+    } finally {
+      provider.restore();
+    }
+  }
+}));
+
 test('a By site category cleanup that Chrome refuses entirely keeps the stored model plan', { timeout: 20000 }, async () => {
   const W = 810;
   const tabs = makeTabs(W, 81000);

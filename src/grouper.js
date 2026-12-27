@@ -1192,19 +1192,14 @@ export async function ungroupAllTabs(windowId) {
     });
 
     const edit = createStripEditor();
-    // After a wait, a tab that left this window or its group is not touched.
     let pending = groupedTabIds;
-    const readPending = async () => {
-      const stillGrouped = new Set((await chrome.tabs.query({ windowId }))
-        .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
-        .map(t => t.id));
-      pending = groupedTabIds.filter(id => stillGrouped.has(id));
-    };
 
     // Try batch ungrouping first
     try {
-      await edit(async recheck => {
-        if (recheck) await readPending();
+      await edit(async () => {
+        // Read every time: a tab can have left this window or its group since, and is then not touched.
+        const stillGrouped = new Set((await chrome.tabs.query({ windowId })).filter(inTabGroup).map(t => t.id));
+        pending = groupedTabIds.filter(id => stillGrouped.has(id));
         if (pending.length > 0) await chrome.tabs.ungroup(pending);
       });
       return done(pending.length, groupedTabIds.length - pending.length, 0, 0);
@@ -1213,9 +1208,9 @@ export async function ungroupAllTabs(windowId) {
       let skipped = 0;
       for (const tabId of pending) {
         try {
-          await edit(async recheck => {
-            if (recheck) await readPending();
-            if (pending.includes(tabId)) await chrome.tabs.ungroup(tabId);
+          await edit(async () => {
+            const tab = await chrome.tabs.get(tabId);
+            if (tab.windowId === windowId && inTabGroup(tab)) await chrome.tabs.ungroup(tabId);
           });
         } catch { /* Counted from the live strip below */ }
       }

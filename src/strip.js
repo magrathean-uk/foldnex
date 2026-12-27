@@ -249,6 +249,8 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
   const inPlace = tab => (ungrouped(tab) ? ungrouped(liveById.get(tab.id)) : tab.groupId === liveById.get(tab.id).groupId);
   const stillThere = async (ids, unread = () => null) => (await Promise.all(ids.map(id => chrome.tabs.get(id).catch(unread))))
     .filter(tab => tab && tab.windowId === windowId && !tab.pinned && inPlace(tab)).map(tab => tab.id);
+  /** Whether a live group is still in this window, read just before it is changed: a change to one that left would reach another window. */
+  const isHere = async id => (await chrome.tabGroups.query({ windowId })).some(item => item.id === id);
   for (const [index, group] of groups.entries()) {
     const liveId = liveFor.get(index);
     const update = ours.has(liveId) && isLockedGroup(group) && updates.find(({ to }) => sameName(to[0], group.name));
@@ -262,7 +264,9 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
       if (title !== shown.title || color !== shown.color) {
         try {
           await markProgrammaticGroupUpdate(liveId, title, { incognito, color, shownTitle: shown.title });
-          await edit(() => chrome.tabGroups.update(liveId, { title, color }));
+          await edit(async () => {
+            if (await isHere(liveId)) await chrome.tabGroups.update(liveId, { title, color });
+          });
         } catch (error) {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);
           stale.push(...group.tabIds);
@@ -278,13 +282,10 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
     if (Number.isInteger(liveId)) {
       let joining = ids;
       const join = async recheck => {
-        if (recheck) {
-          // The user may have placed a tab, or moved the group to another window, meanwhile.
-          joining = await stillThere(ids, goneUnlessDragged);
-          if (joining.length === 0) return;
-          const here = await chrome.tabGroups.query({ windowId });
-          if (!here.some(item => item.id === liveId)) throw new Error('The group is no longer in this window');
-        }
+        // The user may have placed a tab, or moved the group to another window, meanwhile.
+        if (recheck) joining = await stillThere(ids, goneUnlessDragged);
+        if (joining.length === 0) return;
+        if (!await isHere(liveId)) throw new Error('The group is no longer in this window');
         await chrome.tabs.group({ groupId: liveId, tabIds: joining });
       };
       try {
