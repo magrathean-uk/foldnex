@@ -189,28 +189,26 @@ function similarityMatrix(tabs, vectors, wordsOnly = new Set()) {
 // ---------------------------------------------------------------------------
 
 /**
- * Average-linkage merges on similarity S (n*n, overwritten) while the best pair is at
- * least tau, with a nearest-neighbour cache per cluster (the form measured in
- * eval/local-cluster.mjs). Returns clusters {members, cohesion} ordered by first
- * member: members as a sorted index array, cohesion as the mean similarity of
- * their pairs (0 for a single tab).
+ * Average-linkage merges on the similarity matrix (n*n, overwritten) while the best pair is at
+ * least tau, with the best later neighbour cached for each cluster. Returns
+ * clusters {members, cohesion} ordered by first member. Members are sorted
+ * indices and cohesion is their mean pair similarity (0 for a single tab).
  */
-function averageLinkage(S, n, tau) {
-  // S is the caller's own freshly built matrix and is not read again: merge in
-  // place instead of holding a second n*n copy.
-  const sim = S;
-  const active = new Uint8Array(n).fill(1);
+function averageLinkage(sim, n, tau) {
+  // Merge in the caller's fresh matrix. A cluster of size zero has been merged away.
   const size = new Float64Array(n).fill(1);
   // Sum of the pair similarities inside each cluster.
   const within = new Float64Array(n);
   const best = new Float64Array(n);
   const bestJ = new Int32Array(n);
   const parent = Int32Array.from({ length: n }, (_, index) => index);
+  // Similarity is symmetric. Keep a pair only in its earlier row. Scanning
+  // rows and columns in order still breaks ties by first member, then second.
   const rescan = i => {
     best[i] = -Infinity;
     bestJ[i] = -1;
-    for (let j = 0; j < n; j++) {
-      if (j === i || !active[j]) continue;
+    for (let j = i + 1; j < n; j++) {
+      if (!size[j]) continue;
       if (sim[i * n + j] > best[i]) {
         best[i] = sim[i * n + j];
         bestJ[i] = j;
@@ -219,30 +217,35 @@ function averageLinkage(S, n, tau) {
   };
   for (let i = 0; i < n; i++) rescan(i);
   for (let step = 0; step < n - 1; step++) {
-    let i = -1;
-    for (let k = 0; k < n; k++) if (active[k] && bestJ[k] >= 0 && (i < 0 || best[k] > best[i])) i = k;
-    // Heights never increase, so the first merge below tau ends the run.
-    if (i < 0 || best[i] < tau) break;
-    const j = bestJ[i];
-    const a = Math.min(i, j);
-    const b = Math.max(i, j);
+    let a = -1;
+    for (let k = 0; k < n; k++) {
+      if (size[k] && best[k] >= tau && (a < 0 || best[k] > best[a])) a = k;
+    }
+    if (a < 0) break;
+    const b = bestJ[a];
     parent[b] = a;
     const total = size[a] + size[b];
     for (let k = 0; k < n; k++) {
-      if (!active[k] || k === a || k === b) continue;
+      if (!size[k] || k === a || k === b) continue;
       const value = (size[a] * sim[a * n + k] + size[b] * sim[b * n + k]) / total;
       sim[a * n + k] = value;
       sim[k * n + a] = value;
     }
-    within[a] += within[b] + size[a] * size[b] * best[i];
+    within[a] += within[b] + size[a] * size[b] * best[a];
     size[a] = total;
-    active[b] = 0;
+    size[b] = 0;
     rescan(a);
-    for (let k = 0; k < n; k++) {
-      if (!active[k] || k === a) continue;
-      if (bestJ[k] === a || bestJ[k] === b) rescan(k);
-      else if (sim[k * n + a] > best[k] || (sim[k * n + a] === best[k] && a < bestJ[k])) {
-        best[k] = sim[k * n + a];
+    // Only earlier rows can lose b, and only rows before a can gain a.
+    for (let k = 0; k < b; k++) {
+      if (!size[k] || k === a) continue;
+      if (bestJ[k] === a || bestJ[k] === b) {
+        rescan(k);
+        continue;
+      }
+      if (k > a) continue;
+      const value = sim[k * n + a];
+      if (value > best[k] || (value === best[k] && a < bestJ[k])) {
+        best[k] = value;
         bestJ[k] = a;
       }
     }

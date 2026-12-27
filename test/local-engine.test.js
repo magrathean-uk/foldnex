@@ -616,3 +616,20 @@ test('attach works on the planner\'s title words, which include a code host\'s r
   assert.deepEqual([...placed], [[3, 0]]);
   assert.deepEqual(unplaced, [4]);
 });
+
+test('equal best pairs merge in first-member order, including after a merge', () => {
+  const tabs = ['Maple', 'Cedar', 'Rowan', 'Elm', 'Pine', 'Beech'].map((title, i) => tab(i + 1, title));
+  // The first two vectors coincide. Their cluster then ties for the third
+  // and fourth, which point away from each other and cannot both join it.
+  const vectors = new Map([
+    [1, Float32Array.of(1, 0, 0, 0)],
+    [2, Float32Array.of(1, 0, 0, 0)],
+    [3, Float32Array.of(0.5, Math.sqrt(0.75), 0, 0)],
+    [4, Float32Array.of(0.5, -Math.sqrt(0.75), 0, 0)],
+    [5, Float32Array.of(0, 0, 1, 0)],
+    [6, Float32Array.of(0, 0, 0, 1)]
+  ]);
+  assert.deepEqual(clusterTabs(tabs, { vectors }).groups, [{ tabIds: [1, 2, 3] }]);
+  const swapped = [tabs[0], tabs[1], tabs[3], tabs[2], tabs[4], tabs[5]];
+  assert.deepEqual(clusterTabs(swapped, { vectors }).groups, [{ tabIds: [1, 2, 4] }]);
+});
