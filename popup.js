@@ -232,6 +232,8 @@ function setButtonRunning(running) {
 
 // What the offer strip last knew: the verified offer, or a failed lookup.
 let lastOffer = null;
+// A late grouping was announced, but could not be looked up yet.
+let offerUnchecked = false;
 
 /** "just now", "2 minutes ago": how long ago a late grouping was found or an operation ended. */
 function ageOf(createdAt, now = Date.now()) {
@@ -249,6 +251,7 @@ function ageOf(createdAt, now = Date.now()) {
 function showPlanOffer(visible, { offer = undefined, failed = false } = {}) {
   if (offer !== undefined) lastOffer = offer;
   if (!visible) lastOffer = null;
+  if (!failed) offerUnchecked = false;
   const known = Number(lastOffer?.groups);
   planOffer.classList.toggle('hidden', !visible);
   btnApplyPlan.classList.toggle('hidden', failed);
@@ -293,7 +296,8 @@ async function withProposedGroups(windowId, offer) {
 
 /**
  * Ask the background whether a verified late plan is waiting for this window;
- * true when shown. A lookup that failed is shown as a failure, not as no offer.
+ * true when shown. A lookup that failed is shown as a failure, not as no offer,
+ * and returns null.
  */
 async function refreshPlanOffer(windowId) {
   if (!Number.isInteger(windowId) || popupIncognito) return false;
@@ -301,7 +305,7 @@ async function refreshPlanOffer(windowId) {
   if (windowId !== popupWindowId || popupIncognito) return false;
   if (response === null || response?.ok === false) {
     showPlanOffer(true, { offer: null, failed: true });
-    return false;
+    return null;
   }
   const offer = response?.offer ? await withProposedGroups(windowId, response.offer) : null;
   if (windowId !== popupWindowId || popupIncognito) return false;
@@ -322,14 +326,22 @@ async function fillOfferDetails(windowId) {
 /**
  * A late plan for this window was announced or failed: the verified lookup
  * decides what shows. A status promising the plan is replaced either way; a
- * failure says why when the worker knows (`code`, `httpStatus`).
+ * failure says why when the worker knows (`code`, `httpStatus`). An announced
+ * plan that cannot be looked up has not failed: Check again settles it.
  */
-async function settlePlan(windowId, { code = null, httpStatus = null } = {}) {
+async function settlePlan(windowId, { type = '', code = null, httpStatus = null } = {}) {
   const offered = await refreshPlanOffer(windowId);
   if (planPendingWindowId !== windowId) return;
   planPendingWindowId = null;
+  if (offered === null && type === 'PLAN_OFFER_READY') {
+    offerUnchecked = true;
+    showStatus('The model has answered, but its grouping could not be checked. Use Check again below.', 'warning');
+  } else showSettledPlan(offered, { code, httpStatus });
+}
+
+function showSettledPlan(offered, failure = {}) {
   if (offered) showStatus('The late grouping is ready below.', 'success');
-  else showLateFailure({ code, httpStatus });
+  else showLateFailure(failure);
 }
 
 function showLateFailure(failure, options) {
@@ -1438,8 +1450,10 @@ btnKeepPlan.addEventListener('click', async () => {
   }
 });
 
-btnRetryOffer.addEventListener('click', () => {
-  refreshPlanOffer(popupWindowId).catch(() => {});
+btnRetryOffer.addEventListener('click', async () => {
+  const announced = offerUnchecked;
+  const offered = await refreshPlanOffer(popupWindowId).catch(() => null);
+  if (announced && offered !== null) showSettledPlan(offered);
 });
 
 // A late plan that lands or fails while the popup is open: re-read it through

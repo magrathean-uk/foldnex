@@ -45,6 +45,14 @@ test('a grouping that Chrome took in part names what is missing instead of repea
     '2 groups placed. 1 group has no name yet. Apply again to finish.');
 });
 
+test('Apply is promised again only while the late grouping still waits', () => {
+  const refused = { success: false, reason: 'failed', outcome: 'failed', groupsCreated: 0, groupsAttempted: 3, groupsFailed: 3 };
+  assert.deepEqual(describeResult('apply', { ...refused, offerKept: true }),
+    { type: 'error', text: 'Chrome refused the late grouping, so it was not applied. You can apply it again.' });
+  assert.deepEqual(describeResult('apply', { ...refused, offerKept: false }),
+    { type: 'error', text: 'Chrome refused the late grouping, so it was not applied. It no longer waits. Run a cleanup again.' });
+});
+
 test('closures are set beside the number announced before the click', () => {
   const closed = (duplicateTabsClosed, expectedClosures, duplicateTabsRefused = 0) => describeResult('cleanup',
     { outcome: 'complete', groupsCreated: 1, source: 'local', duplicateTabsClosed, duplicateTabsRefused, expectedClosures });
