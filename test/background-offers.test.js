@@ -117,6 +117,58 @@ test('direct toolbar mode opens the popup only for the window with a verified la
   }
 });
 
+test('a tab event looks up the offer of its own window only, and a changed setting looks up every one', async () => {
+  const W = 243;
+  const OTHER = 244;
+  const tabs = [...makeTopicTabs(W, 24300, { food: 3, travel: 3 }), ...makeTopicTabs(OTHER, 24400, { food: 3, travel: 3 })];
+  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud', oneClickIconMode: true, groupingStrategy: 'task' } });
+  session.foldnex_session_started_v1 = true;
+  await chrome.storage.local.set({ openaiApiKey: 'test-only' });
+  const listeners = installWorkerEvents();
+  const toolbar = recordToolbar();
+  chrome.action.setPopup = async () => {};
+  chrome.runtime.sendMessage = async () => {};
+  const textOf = id => toolbar.shown.get(id)?.text;
+  try {
+    await storeFittingOffer(W);
+    await storeFittingOffer(OTHER);
+    await import('../background.js?offer-scope');
+    assert.ok(await waitFor(() => textOf(24300) === 'PLAN' && textOf(24400) === 'PLAN'));
+    await sleep(50);
+    const reads = [];
+    const { get } = chrome.storage.session;
+    chrome.storage.session.get = async keys => { reads.push(...[].concat(keys)); return get(keys); };
+    const looked = () => [W, OTHER].filter(id => reads.includes(PlanOfferStore.keyFor(id)));
+
+    // The window is as it was, so the offer stays.
+    await listeners.tabUpdated(24301, { title: 'Bread, again' }, { ...tabs[1], title: 'Bread, again' });
+    await sleep(300);
+    assert.deepEqual(looked(), [W]);
+    assert.deepEqual([textOf(24300), textOf(24400)], ['PLAN', 'PLAN']);
+
+    // A tab that joins a group makes the offer of its window stale.
+    reads.length = 0;
+    tabs[7].groupId = 5;
+    await listeners.tabUpdated(24401, { groupId: 5 }, { ...tabs[7] });
+    assert.ok(await waitFor(() => textOf(24400) === ''));
+    assert.deepEqual(looked(), [OTHER]);
+    assert.equal(await PlanOfferStore.get(OTHER), null);
+    assert.equal(textOf(24300), 'PLAN');
+
+    tabs[7].groupId = -1;
+    await storeFittingOffer(OTHER);
+    assert.equal((await sendMessage(listeners, { type: 'GET_PLAN_OFFER', windowId: OTHER })).ok, true);
+    assert.ok(await waitFor(() => textOf(24400) === 'PLAN'));
+    await sleep(50);
+    reads.length = 0;
+    listeners.storageChanged({ openaiModel: { newValue: 'gpt-6' } }, 'sync');
+    await sleep(100);
+    assert.deepEqual(looked(), [W, OTHER]);
+  } finally {
+    sync.groupingStrategy = 'site';
+  }
+});
+
 test('a failed offer lookup is reported as a failure, never as no offer, and a dismissal waits for a running operation', async () => {
   const W = 242;
   const tabs = makeTopicTabs(W, 24200, { food: 3 });

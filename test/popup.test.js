@@ -1992,6 +1992,49 @@ test('with nothing to close or group the button is off, says so once, and comes 
   assert.equal(copies.byId('btnGroupTabs').disabled, false);
 });
 
+test('the list of groups follows a tab that changes groups, from one read of the tabs, and another window costs none', async () => {
+  const windowTabs = [1, 2, 3].map(id => syntheticTab(id, `https://example.test/${id}`, { active: id === 1, groupId: id === 3 ? 8 : 7 }));
+  const groups = [{ id: 7, windowId: 1, title: 'Bread', color: 'blue' }, { id: 8, windowId: 1, title: 'Hiking', color: 'green' }];
+  const popup = await openPopup({ windowTabs, groups });
+  const rows = () => popup.byId('groupList').children.map(row => row.children.slice(1, 3).map(part => part.textContent).join(' '));
+  assert.deepEqual(rows(), ['Bread 2', 'Hiking 1']);
+  const count = { tabs: 0, groups: 0 };
+  for (const [area, name] of [[chrome.tabs, 'tabs'], [chrome.tabGroups, 'groups']]) {
+    const { query } = area;
+    area.query = async details => { count[name]++; return query(details); };
+  }
+
+  popup.fireTab('onUpdated', 9, { groupId: 5 }, { id: 9, windowId: 2 });
+  await sleep(250);
+  assert.deepEqual(count, { tabs: 0, groups: 0 });
+
+  windowTabs[1].groupId = 8;
+  popup.fireTab('onUpdated', 2, { groupId: 8 }, { id: 2, windowId: 1 });
+  popup.fireTab('onUpdated', 2, { title: 'Two' }, { id: 2, windowId: 1 });
+  await until(() => rows()[0] === 'Bread 1');
+  assert.deepEqual(rows(), ['Bread 1', 'Hiking 2']);
+  assert.deepEqual(count, { tabs: 1, groups: 1 });
+
+  // A tab that closes takes its group with it.
+  windowTabs.splice(0, 1);
+  windowTabs[0].active = true;
+  popup.fireTab('onRemoved', 1, { windowId: 1 });
+  await until(() => rows().length === 1);
+  assert.deepEqual(rows(), ['Hiking 2']);
+  assert.match(popup.byId('groupSummary').textContent, /^1 group now · 2 tabs$/);
+});
+
+test('a changed rule makes the popup read nothing, and a new last cleanup still shows', async () => {
+  const popup = await openPopup({ local: { foldnex_last_run: { timestamp: Date.now() - 3 * 3600_000, groupsCreated: 2, source: 'local' } } });
+  assert.match(popup.byId('statLastGrouped').textContent, /3 h ago/);
+  const before = popup.reads.length;
+  await chrome.storage.local.set({ foldnex_learned_rules: [] });
+  await sleep(20);
+  assert.equal(popup.reads.length, before);
+  await chrome.storage.local.set({ foldnex_last_run: { timestamp: Date.now(), groupsCreated: 3, source: 'local' } });
+  await until(() => /just now/.test(popup.byId('statLastGrouped').textContent));
+});
+
 test('the register opens from its summary and keeps the user\'s choice when it refreshes', async () => {
   const { tabs, groups } = syntheticGroups(10);
   const popup = await openPopup({ windowTabs: tabs, groups, groupingResult: { source: 'offline', groupsCreated: 10, windowId: 1 } });
