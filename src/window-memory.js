@@ -131,13 +131,12 @@ let stripWrites = Promise.resolve();
 
 /**
  * Replace a window's remembered strip with what `read` returns when its turn
- * comes, forget it when that is null, or leave it when that is undefined. A
- * failure only costs the memory, never the cleanup.
+ * comes, or forget it when that is null. A failure only costs the memory, never
+ * the cleanup.
  */
 function writeStrip(windowId, read) {
   stripWrites = stripWrites.then(async () => {
     const record = await read();
-    if (record === undefined) return;
     const strips = await readStrips();
     const others = strips.filter(item => item?.windowId !== windowId);
     if (!record && others.length === strips.length) return;
@@ -154,14 +153,14 @@ export function forgetStrip(windowId) {
 }
 
 /** Remember which group each tab is in now. `byHand`: the person arranged it, so it is kept again. */
-function rememberStrip(windowId, key, epoch, { byHand = false } = {}) {
-  return writeStrip(windowId, async () => {
-    const tabs = await chrome.tabs.query({ windowId }).catch(() => null);
-    if (!tabs || tabs.some(tab => tab.incognito)) return undefined;
-    // The window has closed meanwhile.
-    if (tabs.length === 0) return null;
-    return { windowId, g: epoch, key, byHand, membership: readMembership(getGroupableTabs(tabs)) };
-  });
+async function rememberStrip(windowId, key, epoch, { byHand = false } = {}) {
+  const readTabs = () => chrome.tabs.query({ windowId }).catch(() => null);
+  // Read before waiting for a turn: a tab moved after that was moved by the person.
+  const tabs = await readTabs();
+  if (!tabs || tabs.some(tab => tab.incognito)) return;
+  const record = { windowId, g: epoch, key, byHand, membership: readMembership(getGroupableTabs(tabs)) };
+  // Nothing is kept of a window that has closed meanwhile.
+  await writeStrip(windowId, async () => ((await readTabs())?.length === 0 ? null : record));
 }
 
 /**

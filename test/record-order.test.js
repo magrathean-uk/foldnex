@@ -94,6 +94,22 @@ test('two windows that close together are both forgotten, also while a cleanup r
   }
 });
 
+test('a tab moved by hand while the strip waits for its turn is not taken for the cleanup\'s own placing', async () => {
+  const session = {};
+  const tab = { id: 41, windowId: 4, groupId: 7, incognito: false, url: 'https://page.example/' };
+  globalThis.chrome = {
+    storage: { session: slowArea(session) },
+    tabs: { async query({ windowId }) { return windowId === 4 ? [{ ...tab }] : []; } }
+  };
+  const { forgetStrip, storeResult } = await import('../src/window-memory.js?strip-turn');
+  const turn = forgetStrip(9);
+  const stored = storeResult(4, { strip: { key: 'key-4' } }, { epoch: 0, remember: async write => write() });
+  await sleep(1);
+  tab.groupId = 8;
+  await Promise.all([turn, stored]);
+  assert.deepEqual(session.foldnex_strips_v1[0].membership, [[41, 7]]);
+});
+
 /** A tracker over this session storage; `run` starts and ends a cleanup of a window at a time. */
 function makeTracker(store, clock) {
   const area = slowArea(store);
