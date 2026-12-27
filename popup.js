@@ -413,7 +413,8 @@ function coalesced(name, task, queued) {
  */
 async function refreshTabCount({ quiet = false } = {}) {
   const revision = ++scanRevision;
-  // This read covers every tab event before it.
+  // This read covers every tab event before it, unless it fails.
+  const due = rescanTimer !== null;
   clearTimeout(rescanTimer);
   rescanTimer = null;
   if (!quiet) setReady('scan', 'pending');
@@ -439,6 +440,7 @@ async function refreshTabCount({ quiet = false } = {}) {
     setReady('scan', 'ok');
     return tabs;
   } catch (err) {
+    if (due) windowTabsChanged(popupWindowId);
     if (revision !== scanRevision) return null;
     windowFacts = null;
     tabCountLabel.textContent = 'Tabs unavailable';
@@ -708,14 +710,14 @@ function setRegisterOpen(open) {
   groupList.classList.toggle('hidden', !open);
 }
 
-/** `readTabs` are the window's tabs if the caller has just read them. */
+/** `readTabs` are tabs the caller has just read, used if they are this window's: the popup page can be moved to another one. */
 async function renderGroupRegister(windowId, readTabs = null) {
   if (!Number.isInteger(windowId) || !chrome.tabGroups?.query) return;
   const revision = ++registerRevision;
   try {
     const [groups, tabs] = await Promise.all([
       chrome.tabGroups.query({ windowId }),
-      readTabs || chrome.tabs.query({ windowId })
+      readTabs?.every(tab => tab.windowId === windowId) ? readTabs : chrome.tabs.query({ windowId })
     ]);
     if (revision !== registerRevision) return;
     const counts = new Map();

@@ -13,9 +13,9 @@ This changelog summarises source changes. A version entry does not establish Chr
 - A key that a provider repeats in an error message is removed from that message.
 - When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
+- The list of groups in an open popup follows tabs that join, leave or change a group, and a tab event makes Foldnex look again only at the late grouping of its own window.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
-- The list of groups in an open popup follows tabs that join, leave or change a group, and a tab event makes Foldnex look again only at the late grouping of its own window.
 
 ## 2026.12.2
 
