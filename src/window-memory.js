@@ -125,28 +125,43 @@ async function readStrips() {
   return Array.isArray(stored) ? stored : [];
 }
 
-/** Replace a window's remembered strip, or forget it with null. A failure only costs the memory, never the cleanup. */
-async function writeStrip(windowId, record) {
-  try {
+// All windows share one list, which only the worker changes: the changes take
+// turns, so windows that close together do not bring each other's entry back.
+let stripWrites = Promise.resolve();
+
+/**
+ * Replace a window's remembered strip with what `read` returns when its turn
+ * comes, forget it when that is null, or leave it when that is undefined. A
+ * failure only costs the memory, never the cleanup.
+ */
+function writeStrip(windowId, read) {
+  stripWrites = stripWrites.then(async () => {
+    const record = await read();
+    if (record === undefined) return;
     const strips = await readStrips();
     const others = strips.filter(item => item?.windowId !== windowId);
     if (!record && others.length === strips.length) return;
     await chrome.storage.session?.set({ [STRIPS_KEY]: [...(record ? [record] : []), ...others].slice(0, STRIPS_LIMIT) });
-  } catch (err) {
+  }).catch(err => {
     console.warn('[Foldnex] Could not remember how the tab groups were left:', err?.message);
-  }
+  });
+  return stripWrites;
 }
 
 /** Called before Foldnex changes the strip (until it has finished, a difference is not the person's) and for a closed window. */
 export function forgetStrip(windowId) {
-  return writeStrip(windowId, null);
+  return writeStrip(windowId, () => null);
 }
 
 /** Remember which group each tab is in now. `byHand`: the person arranged it, so it is kept again. */
-async function rememberStrip(windowId, key, epoch, { byHand = false } = {}) {
-  const tabs = await chrome.tabs.query({ windowId }).catch(() => null);
-  if (!tabs || tabs.some(tab => tab.incognito)) return;
-  await writeStrip(windowId, { windowId, g: epoch, key, byHand, membership: readMembership(getGroupableTabs(tabs)) });
+function rememberStrip(windowId, key, epoch, { byHand = false } = {}) {
+  return writeStrip(windowId, async () => {
+    const tabs = await chrome.tabs.query({ windowId }).catch(() => null);
+    if (!tabs || tabs.some(tab => tab.incognito)) return undefined;
+    // The window has closed meanwhile.
+    if (tabs.length === 0) return null;
+    return { windowId, g: epoch, key, byHand, membership: readMembership(getGroupableTabs(tabs)) };
+  });
 }
 
 /**
