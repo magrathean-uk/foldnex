@@ -21,12 +21,10 @@ export function writeSummary(dir) {
     const sent = run.units.find(unit => unit.requests?.[0])?.requests[0].sent || {};
     const setting = `${run.thinking}${run.effort ? ` / effort ${run.effort}` : ''}`;
     const key = `${run.model}\u0000${run.mode}\u0000${setting}\u0000${sent.note || ''}`;
-    if (!groups.has(key)) groups.set(key, { model: run.model, mode: run.mode, setting, note: sent.note || '', units: [], stability: [], cost: 0, files: 0 });
+    if (!groups.has(key)) groups.set(key, { model: run.model, mode: run.mode, setting, note: sent.note || '', units: [], stability: [] });
     const group = groups.get(key);
     group.units.push(...run.units);
     group.stability.push(...(run.stability || []).map(item => item.f1));
-    group.cost += run.cost_usd || 0;
-    group.files += 1;
   }
   const rows = [...groups.values()].sort((a, b) => a.model.localeCompare(b.model) || a.mode.localeCompare(b.mode) || a.setting.localeCompare(b.setting));
   const lines = [
