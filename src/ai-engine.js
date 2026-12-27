@@ -869,16 +869,6 @@ export function buildPlanUser(tabs) {
 
 /** The plan answer schema, {"folders":[{"name","ids"}]}; constant for every window size. */
 export function planJsonSchema() {
-  return consolidateJsonSchema();
-}
-
-/** The same plan answer schema in Gemini's responseSchema form. */
-export function planGeminiSchema() {
-  return consolidateGeminiSchema();
-}
-
-// Arrays are fine for cloud models; the no-array rule applied to on-device decoding only.
-function consolidateJsonSchema() {
   return {
     type: 'object',
     properties: {
@@ -900,7 +890,8 @@ function consolidateJsonSchema() {
   };
 }
 
-function consolidateGeminiSchema() {
+/** The same plan answer schema in Gemini's responseSchema form. */
+export function planGeminiSchema() {
   return {
     type: 'OBJECT',
     properties: {
@@ -1364,7 +1355,7 @@ function rejectsGeminiSchema(error) {
   return error?.status === 400 && /response_?schema/i.test(`${error.param || ''} ${error.message || ''}`);
 }
 
-async function requestGeminiJson(request, { system, user, geminiSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+async function requestGeminiJson(request, { system, user, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
   const { apiKey, model } = request;
   if (!apiKey) throw new Error('Gemini API key is not configured');
 
@@ -1372,7 +1363,7 @@ async function requestGeminiJson(request, { system, user, geminiSchema, outputBu
   const reasoningEffort = getEffectiveReasoningEffort('gemini_api', model, effort);
   const generationConfig = getGeminiGenerationConfig(model, {
     responseMimeType: 'application/json',
-    ...(geminiSchema && !jsonMode ? { responseSchema: geminiSchema } : {}),
+    ...(!jsonMode ? { responseSchema: planGeminiSchema() } : {}),
     maxOutputTokens: outputBudget,
     temperature: 0
   }, effort);
@@ -1447,7 +1438,7 @@ function rejectsResponseFormat(error) {
   return error?.status === 400 && /response_format|json_schema/i.test(`${error.param || ''} ${error.message || ''}`);
 }
 
-async function requestCompatibleJson(request, { system, user, schemaName, jsonSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+async function requestCompatibleJson(request, { system, user, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
   const { provider, config, apiKey, model, baseUrl, priority, keepAlive } = request;
   if (!apiKey && !config.keyOptional) throw new Error(`${config.name} API key is not configured`);
   if (provider === 'openai' && isOpenAIResponsesOnlyModel(model)) {
@@ -1462,12 +1453,12 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
   // but Foldnex has not measured plans made that way, and other compatible
   // servers differ in schema support. They all use JSON mode, and Foldnex
   // validates ids and keys locally.
-  const strict = !jsonMode && provider === 'openai' && Boolean(jsonSchema) && supportsOpenAIStructuredOutputs(model, baseUrl);
+  const strict = !jsonMode && provider === 'openai' && supportsOpenAIStructuredOutputs(model, baseUrl);
   const payload = {
     model,
     ...getCompatibleRequestControls(provider, model, effort),
     response_format: strict
-      ? { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: jsonSchema } }
+      ? { type: 'json_schema', json_schema: { name: 'tab_folders', strict: true, schema: planJsonSchema() } }
       : { type: 'json_object' },
     messages: [
       { role: usesOpenAIReasoning ? 'developer' : 'system', content: system },
@@ -1647,10 +1638,11 @@ export function buildAnthropicBody({ model, system, user, jsonSchema = null, max
   return body;
 }
 
-async function requestAnthropicJson(request, { system, user, jsonSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+async function requestAnthropicJson(request, { system, user, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
   const { provider, config, apiKey, model, baseUrl } = request;
   if (!apiKey) throw new Error(`${config.name} API key is not configured`);
   const reasoningEffort = getEffectiveReasoningEffort(provider, model, effort);
+  const jsonSchema = jsonMode ? null : planJsonSchema();
   const body = buildAnthropicBody({ model, system, user, jsonSchema, maxTokens: outputBudget, reasoningEffort, jsonMode });
   const headers = anthropicHeaders(apiKey, { fallback: Boolean(body.fallbacks), json: true });
 
@@ -1726,20 +1718,8 @@ export const PLAN_REQUEST_TIMEOUT_MS = 30000;
  * `json` is null when the answer is not parseable JSON.
  * @returns {Promise<{json: any, usage: object|null, model: string, provider: string, reasoningEffort: string|null, latencyMs: number}>}
  */
-async function requestProviderJson(settings, {
-  system,
-  user,
-  schemaName = 'foldnex_answer',
-  jsonSchema = null,
-  geminiSchema = null,
-  outputBudget,
-  reasoningEffort = null,
-  jsonMode = false,
-  signal = null,
-  recordUsage = true,
-  onDispatch = null
-} = {}) {
-  if (!Number.isFinite(outputBudget)) throw new TypeError('A provider request needs an exact output budget');
+async function requestProviderJson(settings, { signal, onDispatch, ...plan }) {
+  if (!Number.isFinite(plan.outputBudget)) throw new TypeError('A provider request needs an exact output budget');
   const request = resolveProviderRequest(settings);
   const startedAt = performance.now();
   // The owner counts one dispatch for one plan; the usage ledger records each
@@ -1753,7 +1733,7 @@ async function requestProviderJson(settings, {
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(new Error(`Provider request timed out after ${PLAN_REQUEST_TIMEOUT_MS / 1000}s`)), PLAN_REQUEST_TIMEOUT_MS);
   const options = {
-    system, user, schemaName, jsonSchema, geminiSchema, outputBudget, reasoningEffort, jsonMode, recordUsage,
+    ...plan,
     signal: anySignal([timeout.signal, signal]),
     onDispatch: dispatch
   };
@@ -1844,9 +1824,6 @@ export async function planWindowWithCloud(pool, limit, settings, { signal = null
     response = await requestProviderJson(settings, {
       system: buildPlanSystem(folders),
       user: buildPlanUser(tabs),
-      schemaName: 'tab_folders',
-      jsonSchema: planJsonSchema(),
-      geminiSchema: planGeminiSchema(),
       outputBudget: planRequestBudget(tabs.length, reasoningEffort, planModelUnknown(provider, model)),
       reasoningEffort,
       jsonMode,

@@ -239,3 +239,17 @@ test('Ollama gets keep_alive from the unload setting; other providers do not', a
     fetchMock.restore();
   }
 });
+
+test('plan schemas keep integer folder ids and each provider’s object rules', () => {
+  const strict = planJsonSchema();
+  const gemini = planGeminiSchema();
+  for (const schema of [strict, gemini]) {
+    assert.deepEqual(schema.required, ['folders']);
+    const folder = schema.properties.folders.items;
+    assert.deepEqual(folder.required, ['name', 'ids']);
+    assert.equal(folder.properties.ids.items.type, schema === strict ? 'integer' : 'INTEGER');
+  }
+  assert.equal(strict.additionalProperties, false);
+  assert.equal(strict.properties.folders.items.additionalProperties, false);
+  assert.deepEqual(gemini.properties.folders.items.propertyOrdering, ['name', 'ids']);
+});
