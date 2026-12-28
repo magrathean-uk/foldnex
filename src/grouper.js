@@ -1174,14 +1174,14 @@ export async function ungroupAllTabs(windowId) {
       await forgetStrip(windowId);
       await PlanOfferStore.remove(windowId);
     }
-    const groupedTabIds = tabs
-      .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
-      .map(t => t.id);
+    const groupedTabs = tabs
+      .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE);
+    const groupedTabIds = groupedTabs.map(t => t.id);
 
     if (groupedTabIds.length === 0) {
       return { ungroupedCount: 0, attempted: 0, skipped: 0, failed: 0, remainingGroups: 0, outcome: 'unchanged' };
     }
-    const groupCount = new Set(tabs.filter(t => groupedTabIds.includes(t.id)).map(t => t.groupId)).size;
+    const groupCount = new Set(groupedTabs.map(t => t.groupId)).size;
     const done = (ungrouped, skipped, failed, remainingGroups) => ({
       ungroupedCount: ungrouped,
       attempted: groupedTabIds.length,

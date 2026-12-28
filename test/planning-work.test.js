@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { clusterTabs } from '../src/local-engine.js';
-import { applyPlanOffer, executeTabGrouping, getPlanOffer } from '../src/grouper.js';
+import { fingerprintTab, tabSetSignature } from '../src/cache-engine.js';
+import { clusterTabs, planLocally } from '../src/local-engine.js';
+import { applyPlanOffer, executeTabGrouping, getPlanOffer, ungroupAllTabs } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, membership, OPENAI, waitFor } from './plan-harness.js';
 
@@ -146,4 +147,98 @@ test('a late plan keeps its local result, and Apply stays the user\'s decision',
   } finally {
     provider.restore();
   }
+});
+
+/** How often `work` calls `object[name]`. */
+async function callsOf(object, name, work) {
+  const original = object[name];
+  let calls = 0;
+  object[name] = function (...args) { calls++; return original.apply(this, args); };
+  try {
+    return { value: await work(), calls };
+  } finally {
+    object[name] = original;
+  }
+}
+
+const digestsOf = work => callsOf(Object.getPrototypeOf(crypto.subtle), 'digest', work);
+
+test('a cleanup digests the title and address of a tab once for each use, at 100 and at 1,000 tabs', async () => {
+  for (const count of [100, 1000]) {
+    const windowId = 660 + count;
+    installBrowser(windowOf(count, windowId));
+    const local = await digestsOf(() => executeTabGrouping(windowId, OFFLINE));
+    assert.equal(local.value.source, 'offline');
+    // For the remembered strip and the exact result.
+    assert.ok(local.calls >= 2 * count && local.calls <= 2 * count + 5, `offline: ${local.calls} for ${count} tabs`);
+
+    installBrowser(windowOf(count, windowId));
+    const provider = installProvider();
+    try {
+      for (const source of ['cloud-plan', 'exact-cache']) {
+        const { calls, value } = await digestsOf(() => executeTabGrouping(windowId, OPENAI));
+        assert.equal(value.source, source);
+        // The late plan's address, and the address and title of a placement, are digests of their own.
+        assert.ok(calls <= 5 * count + 10, `${source}: ${calls} for ${count} tabs`);
+      }
+    } finally {
+      provider.restore();
+    }
+  }
+});
+
+test('another title or address of the same tab is digested anew', async () => {
+  const [tab] = windowOf(1, 671);
+  const read = async item => [await fingerprintTab(item), await tabSetSignature([item]), await tabSetSignature([item], { titles: true })];
+  const seen = [];
+  const same = async () => {
+    const values = await read(tab);
+    assert.deepEqual(values, await read({ ...tab }), 'as for a tab read afresh');
+    seen.push(values);
+  };
+  await same();
+  tab.title = 'Sourdough starter hydration';
+  await same();
+  tab.url = 'https://www.other.example/page';
+  await same();
+  tab.pendingUrl = 'https://www.next.example/page';
+  await same();
+  const [first, titled, moved, leaving] = seen;
+  assert.deepEqual(titled.map((value, index) => value === first[index]), [false, true, false], 'the address alone does not count titles');
+  assert.ok(moved.every((value, index) => value !== titled[index]));
+  assert.deepEqual(leaving.map((value, index) => value === moved[index]), [true, false, false]);
+});
+
+test('a local plan reads the words of each title once, with the groups that clustering gives', async () => {
+  for (const count of [100, 1000]) {
+    const tabs = windowOf(count, 680);
+    const cluster = await callsOf(Intl.Segmenter.prototype, 'segment', () => clusterTabs(tabs));
+    assert.equal(cluster.calls, count);
+    const plan = await callsOf(Intl.Segmenter.prototype, 'segment', () => planLocally(tabs));
+    // Once for its tokens, and at most once more for the category in a group's name.
+    assert.ok(plan.calls <= 2 * count, `${plan.calls} for ${count} tabs`);
+    const members = groups => groups.map(group => group.tabIds.join()).sort();
+    assert.deepEqual(members(plan.value.groups.filter(group => group.kind === 'folder')), members(cluster.value.groups));
+  }
+});
+
+test('Ungroup counts the groups in one pass, also for the answer when the last read fails', async t => {
+  t.mock.method(console, 'warn', () => {});
+  const count = 1000;
+  const tabs = windowOf(count, 690);
+  installBrowser(tabs);
+  tabs.forEach((tab, index) => { tab.groupId = index % 10 === 9 ? -1 : 100 + index % 7; });
+  const { calls, value } = await callsOf(Array.prototype, 'includes', () => ungroupAllTabs(690));
+  assert.deepEqual([value.ungroupedCount, value.remainingGroups, value.outcome], [900, 0, 'complete']);
+  assert.ok(calls < 20, `${calls} searches of the tab list`);
+
+  const few = windowOf(6, 691);
+  installBrowser(few);
+  few.forEach((tab, index) => { tab.groupId = [100, 100, 101, 102, 102, -1][index]; });
+  chrome.tabs.ungroup = async () => {
+    chrome.tabs.query = async () => { throw new Error('Synthetic read failure'); };
+    throw new Error('Synthetic refusal');
+  };
+  const failed = await ungroupAllTabs(691);
+  assert.deepEqual([failed.attempted, failed.failed, failed.remainingGroups, failed.outcome], [5, 5, 3, 'failed']);
 });

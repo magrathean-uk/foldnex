@@ -93,6 +93,15 @@ function isBeyondTable(tab) {
   return letters.filter(letter => !/\p{Script=Latin}/u.test(letter)).length * 2 > letters.length;
 }
 
+/** titleTokenDetails for one plan, which reads the tokens of each of its tabs several times. */
+function tokenReader() {
+  const known = new Map();
+  return tab => {
+    if (!known.has(tab)) known.set(tab, titleTokenDetails(tab));
+    return known.get(tab);
+  };
+}
+
 function lookup(tabsById, id) {
   if (!tabsById) return null;
   if (tabsById instanceof Map) return tabsById.get(id) ?? null;
@@ -133,10 +142,11 @@ function normOf(set, idf) {
  * title tokens, plus the vector cosine when `vectors` is given. A tab without
  * a vector contributes word overlap only. A tab in `wordsOnly` is compared on
  * words alone, scaled so that the vector threshold is the title-word one for it.
+ * `detailsOf` is the plan's tokenReader(), here and below.
  */
-function similarityMatrix(tabs, vectors, wordsOnly = new Set()) {
+function similarityMatrix(tabs, vectors, detailsOf, wordsOnly = new Set()) {
   const n = tabs.length;
-  const sets = tabs.map(tab => titleTokenDetails(tab).tokens);
+  const sets = tabs.map(tab => detailsOf(tab).tokens);
   const idf = idfOver(sets);
   const norms = sets.map(set => normOf(set, idf));
   // Posting lists let each pair sum only its shared tokens, in the order of
@@ -275,7 +285,7 @@ function averageLinkage(S, n, tau) {
  * for a given tab order.
  */
 export function clusterTabs(tabs, { vectors = null, limit = MAX_GROUPS } = {}) {
-  const { groups, unassigned, channel } = clusterWindow(tabs, vectors, limit);
+  const { groups, unassigned, channel } = clusterWindow(tabs, vectors, limit, tokenReader());
   return { groups, unassigned, channel };
 }
 
@@ -283,8 +293,8 @@ export function clusterTabs(tabs, { vectors = null, limit = MAX_GROUPS } = {}) {
  * What a cluster is about, as text that neither the strip order nor a number in
  * a title changes: its title words and sites, sorted.
  */
-function subjectKey(tabs) {
-  return [...new Set(tabs.flatMap(tab => [...titleTokenDetails(tab).tokens, siteKeyForUrl(tabUrl(tab))]))].sort().join(' ');
+function subjectKey(tabs, detailsOf) {
+  return [...new Set(tabs.flatMap(tab => [...detailsOf(tab).tokens, siteKeyForUrl(tabUrl(tab))]))].sort().join(' ');
 }
 
 /**
@@ -292,10 +302,10 @@ function subjectKey(tabs) {
  * service that Foldnex knows by name, such as GitHub or Google Docs, holds many
  * people's work and is no subject by itself.
  */
-function sharesSubject(tabs) {
+function sharesSubject(tabs, detailsOf) {
   const counts = new Map();
   for (const tab of tabs) {
-    const keys = [...titleTokenDetails(tab).tokens].map(token => `word:${token}`);
+    const keys = [...detailsOf(tab).tokens].map(token => `word:${token}`);
     const url = tabUrl(tab);
     const site = siteKeyForUrl(url);
     if (site && !describeSite(url).known) keys.push(`site:${site}`);
@@ -313,7 +323,7 @@ function sharesSubject(tabs) {
  * then the oversize rule decides for all tabs. Which of several clusters of one
  * size are cut does not depend on the strip order, because a cleanup changes it.
  */
-function clusterWindow(tabs, vectors, limit) {
+function clusterWindow(tabs, vectors, limit, detailsOf) {
   const list = Array.isArray(tabs) ? tabs : [];
   const n = list.length;
   if (n === 0) return { groups: [], unassigned: [], dropped: 0, channel: 'words' };
@@ -322,25 +332,25 @@ function clusterWindow(tabs, vectors, limit) {
   if (useVectors && n >= 2) {
     const beyond = list.filter(isBeyondTable);
     const wordsOnly = new Set(beyond.length * 2 <= n ? beyond : []);
-    clusters = averageLinkage(similarityMatrix(list, vectors, wordsOnly), n, LOCAL_SETTINGS.vectors.tau);
+    clusters = averageLinkage(similarityMatrix(list, vectors, detailsOf, wordsOnly), n, LOCAL_SETTINGS.vectors.tau);
     const largest = clusters.map(cluster => cluster.members).reduce((a, b) => (b.length > a.length ? b : a));
     if (largest.length > n * LOCAL_SETTINGS.vectors.maxShare) {
-      const words = averageLinkage(similarityMatrix(list, null), n, LOCAL_SETTINGS.words.tau);
+      const words = averageLinkage(similarityMatrix(list, null, detailsOf), n, LOCAL_SETTINGS.words.tau);
       const alone = new Set(words.filter(cluster => cluster.members.length < 2).flatMap(cluster => cluster.members));
       const scattered = largest.filter(index => alone.has(index)).length * 2 > largest.length;
-      if (!scattered || !sharesSubject(largest.map(index => list[index]))) {
+      if (!scattered || !sharesSubject(largest.map(index => list[index]), detailsOf)) {
         useVectors = false;
         clusters = words;
       }
     }
   }
-  if (!clusters) clusters = n < 2 ? [{ members: [0], cohesion: 0 }] : averageLinkage(similarityMatrix(list, null), n, LOCAL_SETTINGS.words.tau);
+  if (!clusters) clusters = n < 2 ? [{ members: [0], cohesion: 0 }] : averageLinkage(similarityMatrix(list, null, detailsOf), n, LOCAL_SETTINGS.words.tau);
 
   const kept = clusters.filter(cluster => cluster.members.length >= 2)
     // Rounded, because another strip order adds the same numbers in another order.
     .map(({ members, cohesion }) => ({ tabIds: members.map(index => list[index].id), members, cohesion: Math.round(cohesion * 1e6) }));
   const cap = Math.max(1, Math.floor(Number(limit) || MAX_GROUPS));
-  const subjectOf = item => (item.subject ??= subjectKey(item.members.map(index => list[index])));
+  const subjectOf = item => (item.subject ??= subjectKey(item.members.map(index => list[index]), detailsOf));
   const groups = keepLargest(kept, cap, n, (x, y) => y.cohesion - x.cohesion
     || (subjectOf(x) < subjectOf(y) ? -1 : subjectOf(x) > subjectOf(y) ? 1 : 0)).map(({ tabIds }) => ({ tabIds }));
   const assigned = new Set(groups.flatMap(group => group.tabIds));
@@ -593,8 +603,9 @@ export function planLocally(pool, {
   const byId = tabsById || new Map(rows.map(tab => [tab.id, tab]));
   const limit = Math.max(1, MAX_GROUPS - lockedGroups.length);
 
-  const clustered = clusterWindow(rows, vectors, limit);
-  const detailsById = new Map(rows.map(tab => [tab.id, titleTokenDetails(tab)]));
+  const detailsOf = tokenReader();
+  const clustered = clusterWindow(rows, vectors, limit, detailsOf);
+  const detailsById = new Map(rows.map(tab => [tab.id, detailsOf(tab)]));
   const idf = idfOver([...detailsById.values()].map(details => details.tokens));
   const rowById = new Map(rows.map(tab => [tab.id, tab]));
   const brands = brandCoverage(rows);
