@@ -163,14 +163,14 @@ async function callsOf(object, name, work) {
 
 const digestsOf = work => callsOf(Object.getPrototypeOf(crypto.subtle), 'digest', work);
 
-test('a cleanup digests the title and address of a tab once for each use, at 100 and at 1,000 tabs', async () => {
+test('a cleanup digests the same text of a tab once, at 100 and at 1,000 tabs', async () => {
   for (const count of [100, 1000]) {
     const windowId = 660 + count;
     installBrowser(windowOf(count, windowId));
     const local = await digestsOf(() => executeTabGrouping(windowId, OFFLINE));
     assert.equal(local.value.source, 'offline');
-    // For the remembered strip and the exact result.
-    assert.ok(local.calls >= 2 * count && local.calls <= 2 * count + 5, `offline: ${local.calls} for ${count} tabs`);
+    // The remembered strip and the exact result use one digest of title and address.
+    assert.ok(local.calls <= count + 5, `offline: ${local.calls} for ${count} tabs`);
 
     installBrowser(windowOf(count, windowId));
     const provider = installProvider();
@@ -178,8 +178,8 @@ test('a cleanup digests the title and address of a tab once for each use, at 100
       for (const source of ['cloud-plan', 'exact-cache']) {
         const { calls, value } = await digestsOf(() => executeTabGrouping(windowId, OPENAI));
         assert.equal(value.source, source);
-        // The late plan's address, and the address and title of a placement, are digests of their own.
-        assert.ok(calls <= 5 * count + 10, `${source}: ${calls} for ${count} tabs`);
+        // The address of a late plan, and the address and the title of a placement, are other texts.
+        assert.ok(calls <= 4 * count + 10, `${source}: ${calls} for ${count} tabs`);
       }
     } finally {
       provider.restore();
@@ -209,7 +209,7 @@ test('another title or address of the same tab is digested anew', async () => {
   assert.deepEqual(leaving.map((value, index) => value === moved[index]), [true, false, false]);
 });
 
-test('a local plan reads the words of each title once, with the groups that clustering gives', async () => {
+test('a local plan makes the title words of each tab once, with the groups that clustering gives', async () => {
   for (const count of [100, 1000]) {
     const tabs = windowOf(count, 680);
     const cluster = await callsOf(Intl.Segmenter.prototype, 'segment', () => clusterTabs(tabs));
