@@ -90,7 +90,7 @@ With **Auto-group new tabs** on (Behaviour, By task, any engine), a tab you open
 
 In **Rules**, add a URL pattern, group name and colour. A pattern is a hostname followed by an optional path, such as `example.org/projects/*`. Choose whether it covers **This site only** or **This site and everything below it**: the second is written `*.example.org/projects/*` and covers `example.org` and every host below it, such as `docs.example.org`. Endings that unrelated sites share, such as `co.uk` or `github.io`, are refused there. In the path `*` stands for any text; it is the only wildcard, and other punctuation is literal. Paths can be typed as the address bar shows them, including letters such as ö. Patterns ignore capitals and allow up to 200 characters.
 
-Rules come first and their tabs are not sent to a model. Where two rules match a tab, the one for the exact site wins, then the longer pattern, then the one saved last. Rules with the same group name share one colour. A rule's name and colour win over a rename on the tab strip, so change them in the rule. **Review Later** cannot be a rule's group.
+Rules come first and their tabs are not sent to a model. Where two rules match a tab, the one for the exact site wins, then the longer pattern, then the one saved last. Rules with the same group name share one colour and one group, also when the names differ in upper and lower case. A rule's name and colour win over a rename on the tab strip, so change them in the rule. **Review Later** cannot be a rule's group.
 
 **Edit** changes a rule and **Remove** deletes it; **Undo** in the notice brings it back. The list marks a rule **Inactive**, with the reason, when it can never match.
 

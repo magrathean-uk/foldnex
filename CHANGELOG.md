@@ -10,6 +10,8 @@ This changelog summarises source changes. A version entry does not establish Chr
 - Gemini 4 models and Gemini Helium are asked for little thinking, as the Gemini 3 models are. Before, they thought at their own high default, which could outlast the 30-second limit.
 - Claude Sonnet 5.6 can fall back to another Claude model on a refusal, as Sonnet 5.5 does.
 - The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.
+- Rules whose group names differ only in upper and lower case make one group, spelled as in the rule saved last. Before, each spelling took one of the ten places.
+- A late grouping that you apply takes the colour and spelling that your rules have at that moment.
 - A key that a provider repeats in an error message is removed from that message.
 - When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { LearningCache } from '../src/cache-engine.js';
+import { buildLockedGroups, ownerChanges } from '../src/locked-groups.js';
 
 const KEY = LearningCache.STORAGE_KEY;
 
@@ -271,4 +272,46 @@ test('describing many rules of one host prepares each rule a fixed number of tim
     LearningCache.buildDomainIndex = build;
   }
   assert.ok(builds <= 2 * (records.length + 1), `${builds} index builds`);
+});
+
+test('rules whose names differ only in case make one group, as the rule saved last spells and colours it', async () => {
+  installStorage([
+    rule('a.example/*', 'work', { color: 'red', updatedAt: 1 }), rule('b.example/*', 'Work', { color: 'cyan', updatedAt: 3 }),
+    rule('c.example/*', 'WORK', { color: 'green', updatedAt: 2 }), rule('d.example/*', 'Home', { color: 'pink', updatedAt: 4 })
+  ]);
+  const open = ['a', 'c', 'd', 'b'].map((host, id) => ({ id, url: `https://${host}.example/page` }));
+  const { matchedGroups, matchedTabIds } = await LearningCache.classifyExplicit(open);
+  assert.deepEqual(matchedGroups.map(group => [group.name, group.color, group.tabs.map(tab => tab.id)]), [['Work', 'cyan', [0, 1, 3]], ['Home', 'pink', [2]]]);
+  assert.equal(matchedTabIds.size, 4);
+  assert.equal((await buildLockedGroups(open)).locked.length, 2, 'two slots');
+});
+
+test('a classification reads the names of the rules once, however many groups they make, with the colours of before', async () => {
+  const COLOURS = ['blue', 'red', 'green', 'no colour'];
+  // One rule per host, with names that repeat in other spellings and times that tie.
+  const rules = Array.from({ length: 120 }, (_, i) => rule(`site-${i}.example/*`, `${i % 3 ? 'Group' : 'GROUP'} ${i % 40}`, { color: COLOURS[(i * 7) % 4], updatedAt: i % 5 }));
+  for (const name of new Set(rules.map(item => item.category))) {
+    // The colour of the rule saved last with a known colour, the later one on a tie.
+    const colour = rules.filter(item => item.category.toLowerCase() === name.toLowerCase() && item.color !== 'no colour')
+      .reduce((newest, item) => (!newest || item.updatedAt >= newest.updatedAt ? item : newest), null)?.color ?? null;
+    assert.equal(LearningCache.groupColour(rules, name), colour, name);
+  }
+  installStorage(rules);
+  const { groupLooks } = LearningCache;
+  let scans = 0;
+  LearningCache.groupLooks = list => { scans++; return groupLooks.call(LearningCache, list); };
+  try {
+    const { matchedGroups } = await LearningCache.classifyExplicit(rules.map((_, id) => ({ id, url: `https://site-${id}.example/` })));
+    assert.equal(matchedGroups.length, 40);
+    assert.equal(scans, 1);
+    for (const group of matchedGroups) assert.equal(group.color, groupLooks(rules).get(group.name.toLowerCase()).color || 'blue');
+  } finally {
+    LearningCache.groupLooks = groupLooks;
+  }
+});
+
+test('two earlier rule groups that are one now: the tabs of the second move, the first follows the name', () => {
+  const { moves, updates } = ownerChanges([['work', 'red', [1, 2]], ['Work', 'red', [3]]], [['Work', 'cyan', [1, 2, 3]]], new Set([1, 2, 3]), new Set([1, 2, 3]));
+  assert.deepEqual([...moves], [[3, null]]);
+  assert.deepEqual(updates, [{ from: ['work', 'red', [1, 2]], to: ['Work', 'cyan', [1, 2, 3]] }]);
 });

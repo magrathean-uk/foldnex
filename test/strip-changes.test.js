@@ -185,6 +185,44 @@ test('a late plan survives a title that changes by itself, and not a tab that op
   }
 });
 
+test('a late plan takes the colour and spelling that a rule has when it is applied, in one group for two spellings', async () => {
+  const W = 807;
+  const tabs = makeTabs(W, 80700);
+  const browser = installBrowser(tabs);
+  let release;
+  const provider = installProvider({ gate: new Promise(resolve => { release = resolve; }) });
+  const ruled = tabs.slice(0, 3);
+  const saveRules = looks => {
+    browser.local[LearningCache.STORAGE_KEY] = ruled.map((tab, index) => ({
+      pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category: looks[index][0], color: looks[index][1],
+      source: 'manual_rule', confidence: 1, userOverride: true, updatedAt: 1000 + index
+    }));
+  };
+  try {
+    await LearningCache.ensureSchema();
+    saveRules([['acme', 'blue'], ['Acme', 'blue'], ['ACME', 'blue']]);
+    const click = await executeTabGrouping(W, OPENAI, { budgetMs: 700 });
+    assert.equal(click.source, 'plan-pending');
+    assert.equal(new Set(ruled.map(tab => tab.groupId)).size, 1, 'one slot');
+    assert.equal(titleOf(browser, ruled[0]), 'ACME');
+
+    saveRules([['acme', 'red'], ['ACME', 'red'], ['Acme', 'red']]);
+    release();
+    assert.ok(await waitFor(async () => Boolean(await getPlanOffer(W, { verify: true, settings: OPENAI }))), 'the plan still fits');
+    const applied = await applyPlanOffer(W, OPENAI);
+    assert.equal(applied.success, true);
+    assert.deepEqual(applied.groups.filter(group => group.kind === 'rule').map(group => [group.name, group.color, group.tabIds]), [['Acme', 'red', ruled.map(tab => tab.id)]]);
+    const shown = browser.groups.get(ruled[0].groupId);
+    assert.deepEqual([shown.title, shown.color], ['Acme', 'red']);
+    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'exact-cache', 'the result is stored with the same rules');
+    assert.deepEqual([shown.title, shown.color], ['Acme', 'red']);
+    assert.equal(provider.requests.length, 1);
+  } finally {
+    release();
+    provider.restore();
+  }
+});
+
 test('a cleanup waits out a short drag, and leaves out a tab that closed or was pinned meanwhile', async () => {
   const W = 806;
   const tabs = makeTabs(W, 80600);
