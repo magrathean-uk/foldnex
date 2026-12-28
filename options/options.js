@@ -1317,6 +1317,8 @@ async function reconcileChoice(revision, { unrecorded = false } = {}) {
   const stored = await readEngineChoice().catch(() => null);
   if (revision !== choiceRevision) return;
   if (!stored) {
+    // Try again can then still tell it from an engine chosen on another computer.
+    if (unrecorded) unnotedEngine = resolveProvider(savedChoice.provider);
     savedChoice = {};
     savedProvider = DEFAULT_PROVIDER;
     engineKnown = false;
@@ -1385,7 +1387,7 @@ function renderEngineTags() {
   }
 }
 
-/** Finish a draft: the engine becomes active once a key for it is saved. Resolves to whether cleanups here use it. */
+/** Finish a draft: the engine becomes active once a key for it is saved. True when its record of this computer is missing, so that cleanups here do not use it. */
 async function activatePendingProvider(provider) {
   const choice = noteChoice(provider);
   let unrecorded = false;
@@ -1401,8 +1403,9 @@ async function activatePendingProvider(provider) {
   pendingDirectChoice = false;
   renderPendingNote();
   renderOnDeviceSettings();
-  if (unrecorded) await reconcileChoice(choice, { unrecorded });
-  return engineKnown && savedProvider === provider;
+  if (!unrecorded) return false;
+  await reconcileChoice(choice, { unrecorded });
+  return choice === choiceRevision && !(engineKnown && savedProvider === provider);
 }
 
 /**
@@ -1892,8 +1895,7 @@ btnSaveCompatible.addEventListener('click', async () => {
     await saveDraft(draft);
     const granted = await access;
     const activates = pendingCloudProvider === provider && draft.hasAuth;
-    const active = activates && await activatePendingProvider(provider);
-    const unnoted = activates && !active;
+    const unnoted = activates && await activatePendingProvider(provider);
     if (unnoted) showToast(describeUnnoted(name), 'error');
     else if (granted) showToast(activates ? `${name} saved and selected.` : `${name} settings saved.`);
     else showToast(hostAccessDenied(provider), 'error');

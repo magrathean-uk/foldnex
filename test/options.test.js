@@ -1939,6 +1939,7 @@ test('a refused record and a refused read leave the engine unknown until Try aga
   assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
   assert.deepEqual(checkedEngines(options), ['offline']);
   assert.equal(options.byId('readFailure').classList.contains('hidden'), true);
+  assert.match(options.byId('engineNoticeText').textContent, /^Groq is saved for By task, but Chrome did not store/);
 });
 
 test('a key saved for an engine whose record is refused is not reported as the active engine', async () => {
