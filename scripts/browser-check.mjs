@@ -152,6 +152,24 @@ async function main() {
       return { sessionId, targetId: target.targetId, evaluate, shot };
     };
 
+    // In forced colours Chrome paints no tint or shadow, though it still reports the
+    // tint as the computed colour. So the choice must have the system's own highlight.
+    const forceColours = async (page) => {
+      const media = value => browser.send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value }] }, page.sessionId);
+      await media('active');
+      await sleep(300);
+      const unclear = await page.evaluate(`
+        const probe = document.body.appendChild(document.createElement('i'));
+        probe.style.background = 'Highlight';
+        const highlight = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        const inputs = [...document.querySelectorAll('.strategy-choice input')];
+        if (!inputs.some(input => input.checked)) return ['nothing is selected'];
+        return inputs.filter(input => input.checked !== (getComputedStyle(input.nextElementSibling).backgroundColor === highlight))
+          .map(input => input.name + ' ' + input.value);`);
+      return { unclear, restore: () => media('') };
+    };
+
     const extension = `chrome-extension://${EXTENSION_ID}`;
     const workerTarget = await until('the service worker', async () => (await targets()).find(t => t.type === 'service_worker' && t.url === `${extension}/background.js`));
     const worker = await attach(workerTarget, 'worker');
@@ -184,6 +202,9 @@ async function main() {
     const size = await popup.evaluate('return { width: document.documentElement.clientWidth, height: innerHeight, window: innerWidth, overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }');
     check(`the popup is ${POPUP_WIDTH} pixels wide`, size.width === POPUP_WIDTH && !size.overflow, JSON.stringify(size));
     await popup.shot('popup-before.png');
+    const forcedPopup = await forceColours(popup);
+    check('the popup shows the selected strategy in forced colours', forcedPopup.unclear.length === 0, forcedPopup.unclear.join(', '));
+    await forcedPopup.restore();
 
     await press(popup, mainButton, 'the main button');
     const ready = () => popup.evaluate(`const b = ${mainButton}; return Boolean(b && !b.disabled);`);
@@ -220,6 +241,14 @@ async function main() {
       check(`Settings fits in ${width} pixels`, await options.evaluate('return document.documentElement.scrollWidth <= innerWidth'));
       await options.shot(`settings-${width}.png`);
     }
+    const forcedSettings = await forceColours(options);
+    check('Settings shows the selected strategy and rule scope in forced colours', forcedSettings.unclear.length === 0, forcedSettings.unclear.join(', '));
+    for (const tab of ['learning', 'behavior']) {
+      await options.evaluate(`document.querySelector('.nav-item[data-tab="${tab}"]').click()`);
+      await sleep(200);
+      await options.shot(`settings-${tab}-forced-colours.png`);
+    }
+    await forcedSettings.restore();
 
     check('nothing was requested from the network', requests.length === 0, requests.join('; '));
     check('no error in the worker or a page', problems.length === 0, problems.join('\n     '));

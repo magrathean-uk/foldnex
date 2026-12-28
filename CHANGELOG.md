@@ -14,6 +14,9 @@ This changelog summarises source changes. A version entry does not establish Chr
 - When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.
+- In forced colours (high contrast), the selected strategy and the selected cover of a rule are filled, in the popup and in Settings. Before, nothing showed which one was chosen.
+- **Rules** also finds overlaps between patterns that meet only on some pages, such as `docs.example/*/edit` and `docs.example/team/*`, or a site and a nearer site below it. The list, Settings and the guide say which rule wins: the exact site, then the nearer site, then the longer pattern.
+- When Chrome refuses to clear or export the rules, Settings says so. Before, nothing happened.
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
 
 ## 2026.12.2

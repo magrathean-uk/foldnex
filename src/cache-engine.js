@@ -478,6 +478,45 @@ function ruleCovers(rule, page) {
   });
 }
 
+/** The paths a compiled rule covers, as globs in the matcher's letter case. */
+function pathGlobs(rule) {
+  const page = rule.prefix.slice(rule._base.length);
+  return page.includes('*') && !rule._pageRegex ? [page] : [page, `${page}/*`];
+}
+
+/** Texts that two globs may both match; a caller tests them with the matcher. */
+function sharedTexts(first, second) {
+  const a = first.split('*');
+  const b = second.split('*');
+  if (a.length === 1 || b.length === 1) return [first, second].filter(glob => !glob.includes('*'));
+  // Between its first and last wildcard each glob takes any text, so the two
+  // meet whenever their beginnings agree and their endings agree.
+  const longer = (x, y) => (x.length > y.length ? x : y);
+  const start = longer(a[0], b[0]);
+  const end = longer(a.at(-1), b.at(-1));
+  if (![a, b].every(parts => start.startsWith(parts[0]) && end.endsWith(parts.at(-1)))) return [];
+  return [[start, ...a.slice(1, -1), ...b.slice(1, -1), end].join('a')];
+}
+
+// Whether one page can match two compiled rules, `near` being for the same site
+// as `far` or for one below it. Two wildcards can meet on a page that is typical
+// of neither pattern: "/*/edit" and "/team/*" both match "/team/a/edit".
+function rulesMeet(near, far) {
+  const both = path => {
+    const page = readPage(`https://${near._base}${path}`);
+    return Boolean(page) && ruleCovers(near, page) && ruleCovers(far, page);
+  };
+  return pathGlobs(near).some(a => pathGlobs(far).some(b => {
+    if (sharedTexts(a, b).some(both)) return true;
+    // A pattern without a query matches whatever the query is.
+    const [pathA, queryA] = a.split('?');
+    const [pathB, queryB] = b.split('?');
+    if ((queryA === undefined) === (queryB === undefined)) return false;
+    const query = (queryA ?? queryB).replace(/\*/g, 'a');
+    return sharedTexts(pathA, pathB).some(path => both(`${path}?${query}`));
+  }));
+}
+
 function indexKey(rule) {
   return rule._below ? `*.${rule._base}` : rule._base;
 }
@@ -592,14 +631,18 @@ export class LearningCache {
    * null when no rule names the group. The rule form fills it in for a known name.
    */
   static groupColour(rules, name) {
-    const wanted = String(name ?? '').trim().toLowerCase();
-    let newest = null;
+    return this.groupColours(rules)(name);
+  }
+
+  /** groupColour for many names of one list: reads the rules once and returns the lookup. */
+  static groupColours(rules) {
+    const newest = new Map();
     for (const rule of Array.isArray(rules) ? rules : []) {
       if (!isValidRule(rule) || rule.source !== 'manual_rule' || !CHROME_COLORS.has(rule.color)) continue;
-      if (rule.category.trim().toLowerCase() !== wanted) continue;
-      if (!newest || savedAt(rule) >= savedAt(newest)) newest = rule;
+      const name = rule.category.trim().toLowerCase();
+      if (!newest.has(name) || savedAt(rule) >= savedAt(newest.get(name))) newest.set(name, rule);
     }
-    return newest?.color ?? null;
+    return name => newest.get(String(name ?? '').trim().toLowerCase())?.color ?? null;
   }
 
   /**
@@ -610,6 +653,7 @@ export class LearningCache {
     const rules = (await this.getRules()).filter(rule => rule.source === 'manual_rule'
       && (rule.confidence ?? 1.0) >= RULE_MATCH_THRESHOLD);
     const domainIndex = this.buildDomainIndex(rules);
+    const groupColour = this.groupColours(rules);
     const matchedGroups = new Map();
     const matchedTabIds = new Set();
 
@@ -621,7 +665,7 @@ export class LearningCache {
           name: match.category,
           // Not the matching rule's own colour: older rules with this name can
           // differ, and then the order of the tabs would choose.
-          color: this.groupColour(rules, match.category) || 'blue',
+          color: groupColour(match.category) || 'blue',
           tabs: []
         });
       }
@@ -740,7 +784,7 @@ export class LearningCache {
       const others = [...byKey.get(own).filter(j => j > i), ...above.flatMap(parent => byKey.get(parent) || [])];
       for (const j of others) {
         const other = prepared.get(j);
-        if (other.key === key || !(ruleCovers(rule, other.page) || ruleCovers(other.rule, page))) continue;
+        if (other.key === key || !(ruleCovers(rule, other.page) || ruleCovers(other.rule, page) || rulesMeet(rule, other.rule))) continue;
         states[i].overlaps.push(list[j].pattern);
         states[j].overlaps.push(list[i].pattern);
       }
@@ -780,6 +824,7 @@ export class LearningCache {
       });
       const seen = new Set();
       const colours = new Map();
+      const storedColour = this.groupColours(stored);
       const now = Date.now();
       let changed = false;
       const places = [];
@@ -817,7 +862,7 @@ export class LearningCache {
         const name = rule.category.trim().toLowerCase();
         const chosen = typeof entry.color === 'string' && CHROME_COLORS.has(entry.color.toLowerCase());
         const color = chosen ? rule.color
-          : colours.get(name) ?? this.groupColour(stored, name) ?? (CHROME_COLORS.has(previous?.color) ? previous.color : 'blue');
+          : colours.get(name) ?? storedColour(name) ?? (CHROME_COLORS.has(previous?.color) ? previous.color : 'blue');
         colours.set(name, color);
         const record = {
           ...rule,
