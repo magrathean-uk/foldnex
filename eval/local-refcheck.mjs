@@ -82,12 +82,16 @@ function cosine(a, b) {
 /** Runs the reference and returns {models: {name: {worst, worstText, mean}}, idMismatches}. */
 export function refCheck(modelsDir, python) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foldnex-ref-'));
-  const textsPath = path.join(dir, 'texts.json');
-  const outPath = path.join(dir, 'ref.json');
-  fs.writeFileSync(textsPath, JSON.stringify(TEXTS));
-  execFileSync(python, ['-I', path.join(HERE, 'ref-embed.py'), modelsDir, textsPath, outPath, ...MODEL_NAMES], { stdio: 'inherit' });
-  const ref = JSON.parse(fs.readFileSync(outPath, 'utf8'));
-  fs.rmSync(dir, { recursive: true, force: true });
+  let ref;
+  try {
+    const textsPath = path.join(dir, 'texts.json');
+    const outPath = path.join(dir, 'ref.json');
+    fs.writeFileSync(textsPath, JSON.stringify(TEXTS));
+    execFileSync(python, ['-I', path.join(HERE, 'ref-embed.py'), modelsDir, textsPath, outPath, ...MODEL_NAMES], { stdio: 'inherit' });
+    ref = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
   const models = {};
   let idMismatches = [];
   MODEL_NAMES.forEach((name, index) => {

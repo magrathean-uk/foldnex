@@ -21,6 +21,7 @@ import { loadWindows, readPlan, score } from './lib.mjs';
 import { agreement, makeUnit, meanOf, planOutputBudget, planRequest, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
 import { requestMessage } from './provider-claude.mjs';
 import { writeSummary } from './provider-summary.mjs';
+import { readOptions, readRepeats, readWindowNames } from './run-options.mjs';
 
 // USD per million tokens, [input, output]. A table to check against
 // https://platform.claude.com/docs/en/about-claude/pricing before quoting
@@ -37,17 +38,18 @@ const MATRIX_OUT = path.join(DEFAULT_OUT, 'phase1');
 const PHASE0_DIR = path.join(DEFAULT_OUT, 'full');
 
 function parseArgs(argv) {
-  const options = { model: 'claude-haiku-5-5', mode: 'plan', effort: '', thinking: 'off', windows: 'all', repeats: null, maxCost: null, priceIn: null, priceOut: null, out: null, summaryOnly: false, matrix: false, dryRun: false };
-  const names = { '--model': 'model', '--mode': 'mode', '--effort': 'effort', '--thinking': 'thinking', '--windows': 'windows', '--repeats': 'repeats', '--max-cost': 'maxCost', '--price-in': 'priceIn', '--price-out': 'priceOut', '--out': 'out' };
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--summary-only') options.summaryOnly = true;
-    else if (argv[i] === '--matrix') options.matrix = true;
-    else if (argv[i] === '--dry-run') options.dryRun = true;
-    else if (names[argv[i]]) options[names[argv[i]]] = argv[++i];
-    else throw new Error(`Unknown option ${argv[i]}`);
-  }
+  const defaults = { model: 'claude-haiku-5-5', mode: 'plan', effort: '', thinking: 'off', windows: 'all', repeats: null, maxCost: null, priceIn: null, priceOut: null, out: null, summaryOnly: false, matrix: false, dryRun: false };
+  const setting = { '--model': 'model', '--mode': 'mode', '--effort': 'effort', '--thinking': 'thinking' };
+  const given = readOptions(argv, {
+    flags: { '--summary-only': 'summaryOnly', '--matrix': 'matrix', '--dry-run': 'dryRun' },
+    values: { ...setting, '--windows': 'windows', '--repeats': 'repeats', '--max-cost': 'maxCost', '--price-in': 'priceIn', '--price-out': 'priceOut', '--out': 'out' }
+  });
+  const options = { ...defaults, ...given };
   if (options.dryRun && !options.matrix) throw new Error('--dry-run belongs to --matrix');
-  options.repeats = Math.max(1, Number(options.repeats ?? (options.matrix ? 2 : 1)) || 1);
+  if (options.matrix && options.summaryOnly) throw new Error('--summary-only sends nothing and --matrix does: give one of them');
+  const ignored = options.matrix && Object.keys(setting).find(option => setting[option] in given);
+  if (ignored) throw new Error(`${ignored} does not apply to --matrix, which runs its own five settings`);
+  options.repeats = readRepeats(options.repeats ?? (options.matrix ? 2 : 1));
   options.maxCost = Number(options.maxCost ?? (options.matrix ? 2 : 1));
   if (!Number.isFinite(options.maxCost) || options.maxCost <= 0) throw new Error('--max-cost must be a positive number of USD');
   if ((options.priceIn === null) !== (options.priceOut === null)) throw new Error('Give both --price-in and --price-out, or neither');
@@ -136,8 +138,7 @@ async function main() {
   if (options.summaryOnly) { writeSummary(options.out); console.log(`wrote ${path.join(options.out, 'summary.md')}`); return; }
   if (!options.prices) throw new Error(`No price for ${options.model}, so --max-cost could not hold: give --price-in and --price-out in USD per million tokens`);
   const all = await loadWindows();
-  const names = options.windows === 'all' ? Object.keys(all) : options.windows.split(',').map(name => name.trim());
-  for (const name of names) if (!all[name]) throw new Error(`Unknown window "${name}". Have: ${Object.keys(all).join(', ')}`);
+  const names = readWindowNames(options.windows, all);
 
   const units = [];
   const assignments = new Map(); // window -> [assignment per repeat]
@@ -259,8 +260,7 @@ function phase0Tokens(setting) {
 
 async function runMatrix(options) {
   const all = await loadWindows();
-  const names = options.windows === 'all' ? Object.keys(all) : options.windows.split(',').map(name => name.trim());
-  for (const name of names) if (!all[name]) throw new Error(`Unknown window "${name}". Have: ${Object.keys(all).join(', ')}`);
+  const names = readWindowNames(options.windows, all);
   const schedule = matrixSchedule(names, MATRIX_SETTINGS, options.repeats);
   const tokens = Object.fromEntries(MATRIX_SETTINGS.map(s => [s.id, phase0Tokens(s)]));
   const FALLBACK = { input: 4000, output: 800 };

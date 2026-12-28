@@ -15,6 +15,7 @@ import { MAX_GROUPS } from '../src/group-policy.js';
 import { PROVIDER_CATALOG, buildPlanSystem, buildPlanUser, planMaxAttempts, planModelUnknown, planReasoningEffort, planRequestBudget, providerSettingKey, planWindowWithCloud } from '../src/ai-engine.js';
 import { loadWindows } from './lib.mjs';
 import { makeUnit, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
+import { readOptions, readRepeats, readWindowNames } from './run-options.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_OUT = path.join(HERE, 'results', 'provider', 'phase1');
@@ -58,20 +59,19 @@ ${Object.entries(KEY_ENV).map(([engine, name]) => `  ${engine.padEnd(11)} ${name
 `;
 
 function parseArgs(argv) {
-  const options = { engine: '', model: '', windows: 'all', repeats: 2, priority: 'on', baseUrl: '', priceIn: null, priceOut: null, maxCost: null, out: '', stub: false, stubFail: false, stubUsage: '' };
-  const names = { '--engine': 'engine', '--model': 'model', '--windows': 'windows', '--repeats': 'repeats', '--priority': 'priority', '--base-url': 'baseUrl', '--price-in': 'priceIn', '--price-out': 'priceOut', '--max-cost': 'maxCost', '--out': 'out' };
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--help' || argv[i] === '-h') { console.log(HELP); process.exit(0); }
-    else if (argv[i] === '--stub') options.stub = true;
-    else if (argv[i] === '--stub-fail') options.stubFail = true;
-    else if (argv[i] === '--stub-usage') options.stubUsage = argv[++i] || '';
-    else if (names[argv[i]]) options[names[argv[i]]] = argv[++i];
-    else throw new Error(`Unknown option ${argv[i]}`);
-  }
+  const defaults = { engine: '', model: '', windows: 'all', repeats: 2, priority: 'on', baseUrl: '', priceIn: null, priceOut: null, maxCost: null, out: '', stub: false, stubFail: false, stubUsage: '' };
+  if (argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(0); }
+  const options = {
+    ...defaults,
+    ...readOptions(argv, {
+      flags: { '--stub': 'stub', '--stub-fail': 'stubFail' },
+      values: { '--engine': 'engine', '--model': 'model', '--windows': 'windows', '--repeats': 'repeats', '--priority': 'priority', '--base-url': 'baseUrl', '--price-in': 'priceIn', '--price-out': 'priceOut', '--max-cost': 'maxCost', '--out': 'out', '--stub-usage': 'stubUsage' }
+    })
+  };
   if (!KEY_ENV[options.engine]) throw new Error(`--engine must be one of ${Object.keys(KEY_ENV).join(', ')}`);
   if (!['on', 'off', 'both'].includes(options.priority)) throw new Error('--priority must be on, off or both');
   if (options.priority !== 'on' && options.engine !== 'openai') throw new Error('--priority applies to the openai engine only');
-  options.repeats = Math.max(1, Number(options.repeats) || 1);
+  options.repeats = readRepeats(options.repeats);
   options.model = options.model || PROVIDER_CATALOG[options.engine].defaultModel;
   for (const key of ['priceIn', 'priceOut']) {
     if (options[key] !== null) {
@@ -210,8 +210,7 @@ async function main() {
   const redact = text => (apiKey ? String(text).split(apiKey).join('[key]') : String(text));
 
   const all = await loadWindows();
-  const names = options.windows === 'all' ? Object.keys(all) : options.windows.split(',').map(name => name.trim());
-  for (const name of names) if (!all[name]) throw new Error(`Unknown window "${name}". Have: ${Object.keys(all).join(', ')}`);
+  const names = readWindowNames(options.windows, all);
   const variants = engine === 'openai' ? (options.priority === 'both' ? ['on', 'off'] : [options.priority]) : [null];
 
   // Count the HTTP attempts the product makes per request, over the real or the stubbed fetch.

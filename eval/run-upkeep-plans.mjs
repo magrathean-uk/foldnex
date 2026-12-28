@@ -20,6 +20,7 @@ import { hiddenSet } from './local-upkeep.mjs';
 import { PRICES } from './run-provider.mjs';
 import { makeUnit, meanOf, planOutputBudget, planRequest, stamp } from './phase1-lib.mjs';
 import { requestMessage } from './provider-claude.mjs';
+import { readOptions, readWindowNames } from './run-options.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_OUT = path.join(HERE, 'results', 'provider', 'phase2-upkeep');
@@ -50,14 +51,13 @@ export function upkeepSchedule(windowNames) {
 }
 
 function parseArgs(argv) {
-  const options = { windows: 'all', maxCost: 1, out: null, dryRun: false, stub: false };
-  const names = { '--windows': 'windows', '--max-cost': 'maxCost', '--out': 'out' };
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--dry-run') options.dryRun = true;
-    else if (argv[i] === '--stub') options.stub = true;
-    else if (names[argv[i]]) options[names[argv[i]]] = argv[++i];
-    else throw new Error(`Unknown option ${argv[i]}`);
-  }
+  const options = {
+    windows: 'all', maxCost: 1, out: null, dryRun: false, stub: false,
+    ...readOptions(argv, {
+      flags: { '--dry-run': 'dryRun', '--stub': 'stub' },
+      values: { '--windows': 'windows', '--max-cost': 'maxCost', '--out': 'out' }
+    })
+  };
   options.maxCost = Number(options.maxCost);
   if (!Number.isFinite(options.maxCost) || options.maxCost <= 0) throw new Error('--max-cost must be a positive number');
   options.out = path.resolve(options.out || DEFAULT_OUT);
@@ -113,8 +113,7 @@ function parseJson(text) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const all = await loadWindows();
-  const names = options.windows === 'all' ? Object.keys(all) : options.windows.split(',').map(name => name.trim());
-  for (const name of names) if (!all[name]) throw new Error(`Unknown window "${name}". Have: ${Object.keys(all).join(', ')}`);
+  const names = readWindowNames(options.windows, all);
   const schedule = upkeepSchedule(names);
   const reference = phase1Sonnet();
   const FALLBACK = { input: 4000, output: 300 };
