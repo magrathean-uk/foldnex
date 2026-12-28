@@ -279,12 +279,11 @@ function describeAltered({ shortened, recoloured, keptColours }) {
   return altered.length ? ` Changed: ${altered.join(', ')}.` : '';
 }
 
-/** Count what the saved entries of a file lost, and the ones no address can match; refused entries do not count. */
+/** Count what the accepted entries of a file lost, and the ones no address can match. */
 function countAlteredRules(entries) {
   const altered = { shortened: 0, recoloured: 0, unmatched: 0 };
   for (const entry of entries) {
     const { rule } = LearningCache.normaliseRule(entry);
-    if (!rule || !ruleEntries.some(item => item.key === rule.pattern)) continue;
     if (entry.category.trim().length > MAX_RULE_CATEGORY_LENGTH) altered.shortened++;
     if (entry.color && !knownColour(entry.color)) altered.recoloured++;
     if (!LearningCache.assessPattern(rule.pattern).ok) altered.unmatched++;
@@ -317,12 +316,13 @@ function describeRuleChange(saved, entry, name) {
 /**
  * Sort the entries of a rules file by what they would do to the saved rules:
  * `fresh` can go in at once (applyRules refuses and counts the invalid ones),
- * `differing` would replace a rule, and the rest changes nothing.
+ * `differing` would replace a rule, and the rest changes nothing. `recoloured`
+ * holds the fresh entries that took the colour of their group.
  */
 function compareImport(entries, stored) {
   const saved = new Map(stored.map(rule => [ruleKey(rule), rule]));
   const seen = new Set();
-  const plan = { fresh: [], differing: [], same: 0, repeated: 0, keptColours: 0 };
+  const plan = { fresh: [], differing: [], recoloured: new Set(), same: 0, repeated: 0 };
   for (const entry of entries) {
     const { rule } = LearningCache.normaliseRule(entry);
     if (!rule) { plan.fresh.push(entry); continue; }
@@ -344,8 +344,9 @@ function compareImport(entries, stored) {
     // A group has one colour, so a new rule for a group that exists takes that
     // colour instead of changing the rules already there.
     const used = LearningCache.groupColour(stored, rule.category);
-    if (used && entry.color && knownColour(entry.color) !== used) plan.keptColours++;
-    plan.fresh.push(used ? { ...entry, color: used } : entry);
+    const taken = used ? { ...entry, color: used } : entry;
+    if (used && entry.color && knownColour(entry.color) !== used) plan.recoloured.add(taken);
+    plan.fresh.push(taken);
   }
   return plan;
 }
@@ -2113,19 +2114,33 @@ rulesTableBody.addEventListener('click', async event => {
   else await removeRule(entry);
 });
 
+/**
+ * Clear the cached results after a rule change that is already saved. Returns
+ * what to add to its message: a failure here takes nothing back.
+ */
+async function clearCachedResults() {
+  try {
+    await ExactResultCache.clear();
+    return '';
+  } catch {
+    return ' Chrome could not clear the cached results; they expire within 6 hours.';
+  }
+}
+
 /** Remove one stored record. The notice keeps what the removal wrote, so Undo puts the record itself back. */
 async function removeRule(entry) {
   clearRulesNotice();
   if (editingRule && findRecord(ruleEntries.map(item => item.rule), editingRule) === entry.rule) resetRuleForm();
   let undo = null;
   try {
-    undo = await LearningCache.deleteRule(entry.rule);
+    undo = await LearningCache.deleteRule(entry.rule, { record: true });
   } catch {
     showRulesNotice('Chrome could not remove this rule. Try again.', 'error');
     return;
   }
+  const uncleared = undo ? await clearCachedResults() : '';
   await loadLearnedRules();
-  if (undo) showRulesNotice(`Removed ${entry.pattern || 'a record without a pattern'}${entry.category ? ` (${entry.category})` : ''}.`, 'success', { undo });
+  if (undo) showRulesNotice(`Removed ${entry.pattern || 'a record without a pattern'}${entry.category ? ` (${entry.category})` : ''}.${uncleared}`, uncleared ? 'warning' : 'success', { undo });
   else showRulesNotice('This rule was changed or removed elsewhere, so nothing was removed. The list is up to date now.', 'warning');
 }
 
@@ -2137,9 +2152,10 @@ btnUndoRules.addEventListener('click', async () => {
   try {
     restored = await LearningCache.restoreRules(undo);
   } catch { /* Reported below as not undone. */ }
+  const uncleared = restored ? await clearCachedResults() : '';
   await loadLearnedRules();
-  showRulesNotice(restored ? 'Undone. The rules are as they were before.'
-    : 'Not undone: the rules changed since then, or Chrome refused to save.', restored ? 'success' : 'warning');
+  showRulesNotice(restored ? `Undone. The rules are as they were before.${uncleared}`
+    : 'Not undone: the rules changed since then, or Chrome refused to save.', restored && !uncleared ? 'success' : 'warning');
   document.getElementById('btnDismissRulesNotice')?.focus();
 });
 
@@ -2332,7 +2348,8 @@ async function saveRule(confirmedReplace) {
     return;
   }
 
-  const result = await LearningCache.applyRules([{ pattern: rawPattern, category: rawCategory, color }],
+  // A rule saved here is meant to work, also one that a file left below the threshold.
+  const result = await LearningCache.applyRules([{ pattern: rawPattern, category: rawCategory, color, confidence: 1 }],
     { replaces: [current, clash].filter(Boolean) });
   if (result.stale) {
     showToast('Rules were cleared while saving, so nothing was saved.', 'error');
@@ -2344,10 +2361,12 @@ async function saveRule(confirmedReplace) {
     return;
   }
   // Rules apply as locked groups at plan time, so labels stay valid.
-  await ExactResultCache.clear();
+  const uncleared = await clearCachedResults();
   resetRuleForm();
   if (!editing) newRulePattern.focus();
-  showToast(editing ? `Rule for "${pattern}" updated.` : clash ? `Rule for "${pattern}" replaced.` : `Rule saved for "${pattern}".`, 'success');
+  const saved = editing ? `Rule for "${pattern}" updated.` : clash ? `Rule for "${pattern}" replaced.` : `Rule saved for "${pattern}".`;
+  if (uncleared && addRuleStatus) setOutcome(addRuleStatus, `${saved}${uncleared}`, true);
+  else showToast(`${saved}${uncleared}`, 'success');
   await loadLearnedRules();
 }
 
@@ -2399,12 +2418,13 @@ btnClearRules.addEventListener('click', async () => {
 
 // Export Rules JSON
 btnExportRules.addEventListener('click', async () => {
-  const rules = await LearningCache.getRules();
+  const rules = await LearningCache.getRulesForExport();
   const cleanExport = rules.map(r => ({
     pattern: r.pattern,
     category: r.category,
     color: r.color,
-    confidence: r.confidence,
+    // The matcher reads a missing confidence as 1, so the file says so.
+    confidence: r.confidence ?? 1,
     matchCount: r.matchCount,
     userOverride: r.userOverride,
     source: r.source || 'manual_rule'
@@ -2425,7 +2445,7 @@ btnExportRules.addEventListener('click', async () => {
  */
 async function importRules(entries) {
   const { stored, epoch } = await LearningCache.readStored();
-  const { fresh, differing, ...counts } = compareImport(entries, stored);
+  const { fresh, differing, recoloured, ...counts } = compareImport(entries, stored);
   const result = await LearningCache.applyRules(fresh, { epoch });
   if (result.stale) {
     showRulesNotice('Import stopped: rules were cleared while importing. Nothing was saved.', 'error');
@@ -2433,26 +2453,27 @@ async function importRules(entries) {
     return;
   }
   const undo = result.undo ?? null;
-  if (undo) await ExactResultCache.clear();
+  const uncleared = undo ? await clearCachedResults() : '';
   await loadLearnedRules();
-  Object.assign(result, counts, countAlteredRules(fresh));
+  Object.assign(result, counts, countAlteredRules(result.accepted),
+    { keptColours: result.accepted.filter(entry => recoloured.has(entry)).length });
   const refused = result.invalid || result.repeated || result.unprocessed;
   const altered = result.shortened || result.recoloured || result.keptColours || result.unmatched;
   const summary = describeImport(result, refused ? 'Import incomplete' : altered ? 'Import finished with changes' : 'Import finished');
   const type = refused || altered ? 'warning' : 'success';
   if (!differing.length) {
-    showRulesNotice(summary, type, { undo });
+    showRulesNotice(`${summary}${uncleared}`, uncleared ? 'warning' : type, { undo });
     return;
   }
   const question = differing.length === 1 ? '1 rule in the file differs from yours. Keep yours or use the file?'
     : `${plural(differing.length, 'rule')} in the file differ from yours. Keep yours or use the file?`;
-  showRulesNotice(`${summary} ${question}`, 'warning', { undo, choice: { differing, summary, type, epoch } });
+  showRulesNotice(`${summary}${uncleared} ${question}`, 'warning', { undo, choice: { differing, summary, uncleared, type, epoch } });
 }
 
 btnKeepMine.addEventListener('click', () => {
   if (!importChoice) return;
-  const { summary, type, differing } = importChoice;
-  showRulesNotice(`${summary} ${plural(differing.length, 'rule')} of yours kept.`, type, { undo: rulesUndo });
+  const { summary, uncleared, type, differing } = importChoice;
+  showRulesNotice(`${summary}${uncleared} ${plural(differing.length, 'rule')} of yours kept.`, uncleared ? 'warning' : type, { undo: rulesUndo });
   document.getElementById('btnDismissRulesNotice')?.focus();
 });
 
@@ -2469,14 +2490,14 @@ btnUseFile.addEventListener('click', async () => {
       await loadLearnedRules();
       return;
     }
-    await ExactResultCache.clear();
+    const uncleared = await clearCachedResults();
     await loadLearnedRules();
     // One Undo takes back the whole import, unless the rules changed elsewhere in between.
     const whole = undo && result.undo && LearningCache.sameRules(undo.after, result.undo.before)
       ? { ...result.undo, before: undo.before } : result.undo ?? undo;
-    const altered = describeAltered(countAlteredRules(entries));
-    showRulesNotice(`${summary} ${plural(result.updated + result.added, 'rule')} taken from the file.${altered}`,
-      altered ? 'warning' : type, { undo: whole });
+    const altered = describeAltered(countAlteredRules(result.accepted));
+    showRulesNotice(`${summary} ${plural(result.updated + result.added, 'rule')} taken from the file.${altered}${uncleared}`,
+      altered || uncleared ? 'warning' : type, { undo: whole });
   } catch (err) {
     showRulesNotice(`Import failed: ${err.message}. Saved rules may be unchanged; check the list.`, 'error');
   }

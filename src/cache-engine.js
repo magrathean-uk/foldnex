@@ -548,6 +548,27 @@ export class LearningCache {
     return (await this.readStored()).stored;
   }
 
+  /**
+   * The valid rules in the order of a file: the one saved last at the end,
+   * because an import saves them in this order and the one saved last wins where
+   * two of the same length match. Of two spellings of one pattern an import
+   * takes the first, so the ones that do not win stand behind all the others.
+   */
+  static async getRulesForExport() {
+    const rules = await this.getRules();
+    const states = this.describeRules(rules);
+    const items = rules.map((rule, index) => ({ rule, active: states[index].active }))
+      .sort((a, b) => savedAt(a.rule) - savedAt(b.rule));
+    const winners = new Map();
+    for (const item of items) {
+      const { pattern } = item.rule;
+      const key = this.normaliseRule({ pattern, category: 'x' }).rule?.pattern ?? pattern;
+      if (item.active || !winners.get(key)?.active) winners.set(key, item);
+    }
+    const wins = new Set(winners.values());
+    return [...items.filter(item => wins.has(item)), ...items.filter(item => !wins.has(item))].map(item => item.rule);
+  }
+
   /** The stored list plus the reset epoch it was read at, for read-modify-write. */
   static async readStored() {
     await this.ensureSchema();
@@ -756,7 +777,10 @@ export class LearningCache {
    * is counted: added, updated, invalid, repeated (same pattern earlier in this
    * batch) and unprocessed (new pattern refused for capacity). `reserved` says
    * how many of the invalid entries used the name Review Later.
+   * `accepted` holds the entries that were written.
    * Entries: { pattern, category, color?, confidence?, matchCount?, createdAt? }.
+   * Without a usable confidence a replaced record keeps its own, so an entry
+   * never activates a rule by leaving it out; a new pattern gets 1.
    * A group name has one colour: the colour chosen last goes to every rule with
    * that name. An entry without a known colour takes the one already in use.
    * `options.replaces` names the stored records, as getStoredRules returned them,
@@ -765,7 +789,7 @@ export class LearningCache {
    * restoreRules needs to take a write back.
    */
   static async applyRules(entries, options = {}) {
-    const result = { added: 0, updated: 0, invalid: 0, reserved: 0, repeated: 0, unprocessed: 0, total: 0, stale: false };
+    const result = { added: 0, updated: 0, invalid: 0, reserved: 0, repeated: 0, unprocessed: 0, total: 0, stale: false, accepted: [] };
     const list = Array.isArray(entries) ? entries : [];
     const origin = await writeOrigin(options);
     await serializeWrite(async () => {
@@ -780,6 +804,7 @@ export class LearningCache {
       });
       const seen = new Set();
       const colours = new Map();
+      const accepted = [];
       const now = Date.now();
       let changed = false;
       const places = [];
@@ -809,7 +834,7 @@ export class LearningCache {
         if (previous === null && next.length - replaced.size >= this.MAX_RULES) { result.unprocessed++; continue; }
 
         const confidence = typeof entry.confidence === 'number' && entry.confidence >= 0 && entry.confidence <= 1
-          ? entry.confidence : 1.0;
+          ? entry.confidence : previous?.confidence ?? 1.0;
         const given = Number.isInteger(entry.matchCount) && entry.matchCount >= 0
           ? Math.min(entry.matchCount, 100000) : null;
         const priorCount = Number.isInteger(previous?.matchCount) ? previous.matchCount : 0;
@@ -828,7 +853,8 @@ export class LearningCache {
           source: 'manual_rule',
           schemaVersion: LEARNING_SCHEMA_VERSION,
           createdAt: previous?.createdAt ?? (Number.isInteger(entry.createdAt) ? entry.createdAt : now),
-          updatedAt: now
+          // The entries are saved one after the other, so of two that overlap the later one wins.
+          updatedAt: now + accepted.length
         };
         if (previous) {
           next[index] = record;
@@ -838,6 +864,7 @@ export class LearningCache {
           next.push(record);
           result.added++;
         }
+        accepted.push(entry);
         changed = true;
       }
 
@@ -851,6 +878,7 @@ export class LearningCache {
       if (!changed) return;
       if (await setUnlessReset(epoch, { [this.STORAGE_KEY]: written })) {
         result.undo = { before: stored, after: written, epoch };
+        result.accepted = accepted;
       } else {
         result.stale = true;
         result.total = stored.length;
@@ -862,11 +890,12 @@ export class LearningCache {
   /**
    * Delete the rules with this pattern, or one stored record as getStoredRules
    * returned it, which also removes a record without a usable pattern. Every
-   * other record stays as it is. Returns what restoreRules needs to undo it, or
-   * null when nothing was removed.
+   * other record stays as it is. A damaged record can be a bare text:
+   * `options.record` says that the target is a record and not a pattern.
+   * Returns what restoreRules needs to undo it, or null when nothing was removed.
    */
   static async deleteRule(target, options) {
-    const byPattern = typeof target === 'string';
+    const byPattern = typeof target === 'string' && !options?.record;
     const wanted = byPattern ? target.toLowerCase() : recordText(target);
     return this.rewriteStored(options, stored => {
       if (byPattern) return stored.filter(rule => typeof rule?.pattern !== 'string' || rule.pattern.toLowerCase() !== wanted);
@@ -893,6 +922,8 @@ export class LearningCache {
   /**
    * Write the list that `change` makes of the stored one, unless both are the
    * same. Returns both lists and their epoch, or null when nothing was written.
+   * It fails only when nothing was written: the rules stand even if the cached
+   * results stay, and ExactResultCache.clear tells a caller whether they did.
    */
   static async rewriteStored(options, change) {
     const origin = await writeOrigin(options);
@@ -904,10 +935,12 @@ export class LearningCache {
       if (next === stored || (next.length === stored.length && next.every((rule, index) => rule === stored[index]))) return;
       if (!await setUnlessReset(epoch, { [this.STORAGE_KEY]: next })) return;
       written = { before: stored, after: next, epoch };
-      if (await readResetEpoch() !== epoch) return;
-      // Plan memory does not depend on rules: rules are applied as
-      // locked groups at plan time, so only whole cached results go stale.
-      await chrome.storage.local.remove(EXACT_RESULTS_KEY);
+      try {
+        if (await readResetEpoch() !== epoch) return;
+        // Plan memory does not depend on rules: rules are applied as
+        // locked groups at plan time, so only whole cached results go stale.
+        await chrome.storage.local.remove(EXACT_RESULTS_KEY);
+      } catch { /* The write above stands. */ }
     });
     return written;
   }

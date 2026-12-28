@@ -15,6 +15,8 @@ This changelog summarises source changes. A version entry does not establish Chr
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
+- An exported rules file that is restored after a clear keeps which of two overlapping rules wins. A file that names no confidence no longer turns on a rule that was inactive.
+- **Remove** on a damaged rule record removes that record only. A rule change that Chrome saved is no longer reported as failed when Chrome cannot clear the cached results, and an import at the limit of 300 rules counts changed colours only for the rules it added.
 
 ## 2026.12.2
 
