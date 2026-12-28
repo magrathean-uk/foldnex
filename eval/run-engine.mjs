@@ -60,14 +60,14 @@ ${Object.entries(KEY_ENV).map(([engine, name]) => `  ${engine.padEnd(11)} ${name
 
 function parseArgs(argv) {
   const defaults = { engine: '', model: '', windows: 'all', repeats: 2, priority: 'on', baseUrl: '', priceIn: null, priceOut: null, maxCost: null, out: '', stub: false, stubFail: false, stubUsage: '' };
-  if (argv.includes('--help') || argv.includes('-h')) { console.log(HELP); process.exit(0); }
   const options = {
     ...defaults,
     ...readOptions(argv, {
-      flags: { '--stub': 'stub', '--stub-fail': 'stubFail' },
+      flags: { '--help': 'help', '-h': 'help', '--stub': 'stub', '--stub-fail': 'stubFail' },
       values: { '--engine': 'engine', '--model': 'model', '--windows': 'windows', '--repeats': 'repeats', '--priority': 'priority', '--base-url': 'baseUrl', '--price-in': 'priceIn', '--price-out': 'priceOut', '--max-cost': 'maxCost', '--out': 'out', '--stub-usage': 'stubUsage' }
     })
   };
+  if (options.help) { console.log(HELP); process.exit(0); }
   if (!KEY_ENV[options.engine]) throw new Error(`--engine must be one of ${Object.keys(KEY_ENV).join(', ')}`);
   if (!['on', 'off', 'both'].includes(options.priority)) throw new Error('--priority must be on, off or both');
   if (options.priority !== 'on' && options.engine !== 'openai') throw new Error('--priority applies to the openai engine only');

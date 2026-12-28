@@ -61,6 +61,8 @@ const AMBIGUOUS = [
   ['run-provider.mjs', ['--windows', 'b-move', '--out', 'runs', '--matrix', '--summary-only'], /--summary-only sends nothing and --matrix does/],
   ['run-provider.mjs', ['--windows', 'b-move', '--out', 'runs', '--matrix', '--model', 'claude-haiku-5-5'], /--model does not apply to --matrix/],
   ['run-engine.mjs', [...ENGINE, '--out', '--stub'], /--out needs a value/],
+  ['run-engine.mjs', [...ENGINE, '--out', 'runs', '--model', '--help'], /--model needs a value/],
+  ['run-engine.mjs', [...ENGINE, '--out', 'runs', '--model', '-h'], /--model needs a value/],
   ['run-engine.mjs', [...ENGINE, '--out', 'runs', '--engine', 'openai'], /--engine is given twice/],
   ['run-engine.mjs', [...ENGINE, '--out', 'runs', '--repeats', '1.5'], /--repeats must be a whole number/],
   ['run-upkeep-plans.mjs', ['--windows', 'b-move', '--out', '--dry-run'], /--out needs a value/],
@@ -85,7 +87,8 @@ test('runs that start in the same second write different files', () => {
     ['run-provider.mjs', [], 1],
     ['run-provider.mjs', ['--matrix', '--repeats', '1'], 5],
     ['run-engine.mjs', ['--engine', 'groq', '--stub', '--repeats', '1'], 1],
-    ['run-upkeep-plans.mjs', [], 1]
+    ['run-upkeep-plans.mjs', [], 1],
+    ['run-upkeep-plans.mjs', ['--stub'], 1]
   ]) {
     withFolder(dir => {
       const recordings = () => fs.readdirSync(path.join(dir, 'runs')).filter(name => name.endsWith('.json'));
@@ -94,7 +97,7 @@ test('runs that start in the same second write different files', () => {
         assert.equal(status, 0, output);
         assert.equal(recordings().length, run * filesPerRun, `${script} ${args.join(' ')}: ${recordings().join(', ')}`);
       }
-      for (const name of recordings()) assert.match(name, /_2026-11-22T18-15-43-[0-9a-f]{8}\.json$/);
+      for (const name of recordings()) assert.match(name, /^upkeep-stub\.json$|_2026-11-22T18-15-43-[0-9a-f]{8}\.json$/);
     });
   }
 });

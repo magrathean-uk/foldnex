@@ -192,9 +192,9 @@ async function main() {
     process.removeListener('SIGINT', onSigint);
     if (units.length) {
       fs.mkdirSync(options.out, { recursive: true });
-      const file = path.join(options.out, options.stub ? 'upkeep-stub.json' : `${MODEL}_upkeep_off_${started}.json`);
+      let file = path.join(options.out, options.stub ? 'upkeep-stub.json' : `${MODEL}_upkeep_off_${started}.json`);
       const sent = units.find(unit => unit.requests[0]?.sent)?.requests[0].sent || {};
-      fs.writeFileSync(file, JSON.stringify({
+      const recording = JSON.stringify({
         started, mode: 'upkeep', stub: options.stub,
         ...(options.stub ? { stub_note: 'Not a model answer: the recorded Phase 1 Sonnet (thinking off, repeat 0) plan of the window with the hidden tabs removed. That plan had seen the hidden tabs.' } : {}),
         model: MODEL, thinking: 'off', thinking_sent: sent.thinking ?? null, api_version: API_VERSION,
@@ -202,7 +202,15 @@ async function main() {
         windows: names, requests_scheduled: schedule.length, max_cost_usd: options.maxCost, cost_usd: spent, stopped_early: stopped,
         plan_example_name: units[0].plan_example_name,
         units: units.map(({ _assignment, ...unit }) => unit)
-      }, null, 1));
+      }, null, 1);
+      try {
+        fs.writeFileSync(file, recording, { flag: 'wx' });
+      } catch (error) {
+        // The first stub run has the plain name; a later one may not replace it.
+        if (error.code !== 'EEXIST') throw error;
+        file = file.replace(/\.json$/, `_${stamp()}.json`);
+        fs.writeFileSync(file, recording, { flag: 'wx' });
+      }
       console.log(`wrote ${path.relative(process.cwd(), file)}`);
     }
     console.log(`${stopped ? 'Stopped early. ' : ''}${units.length} of ${schedule.length} requests${options.stub ? ' (stub)' : `, spent $${spent.toFixed(4)} of ${options.maxCost}`}`);

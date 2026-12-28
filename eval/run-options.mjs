@@ -16,7 +16,7 @@ export function readOptions(argv, { flags = {}, values = {} }) {
     if (Object.hasOwn(given, property)) throw new Error(`${option} is given twice`);
     if (isFlag) { given[property] = true; continue; }
     const value = argv[++i];
-    if (value === undefined || !value.trim() || value.startsWith('--')) throw new Error(`${option} needs a value`);
+    if (value === undefined || !value.trim() || value.startsWith('--') || Object.hasOwn(flags, value)) throw new Error(`${option} needs a value`);
     given[property] = value;
   }
   return given;

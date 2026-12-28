@@ -38,7 +38,7 @@ Model files never go into this repo.
 | `node eval/probe.mjs <models dir>` | A record: it can no longer run. The pilot on its two windows. |
 | `node eval/probe-llm.mjs prompts\|score <dir>` | A record: it can no longer run. Model prompts and scoring for the pilot answers. |
 
-The three scripts that call paid models read their options through `run-options.mjs`. An option without a value (`--out --dry-run`), an option or a window given twice, a `--repeats` that is not a whole number, `--matrix` with `--summary-only` and a model setting beside `--matrix` stop the script before anything is sent. The name of a recording holds the second the run started and a random part, so two runs never share a file.
+The three scripts that call paid models read their options through `run-options.mjs`. An option without a value (`--out --dry-run`), an option or a window given twice, a `--repeats` that is not a whole number, `--matrix` with `--summary-only` and a model setting beside `--matrix` stop the script before anything is sent. The name of a recording holds the second the run started and a random part, so two runs never share a file. The first `run-upkeep-plans.mjs --stub` recording in a folder is `upkeep-stub.json`, and only the ones after it have that part.
 
 ## Phase 1 matrix
 
