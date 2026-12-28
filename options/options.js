@@ -2420,6 +2420,7 @@ function showClearRefused(message) {
 }
 
 // Export Rules JSON
+const EXPORT_REFUSED = 'Export failed: Chrome could not read the rules or make the file. Nothing was exported. Try again.';
 btnExportRules.addEventListener('click', async () => {
   try {
     const rules = await LearningCache.getRules();
@@ -2440,9 +2441,12 @@ btnExportRules.addEventListener('click', async () => {
     a.click();
     URL.revokeObjectURL(url);
   } catch {
-    showRulesNotice('Export failed: Chrome could not read the rules or make the file. Nothing was exported. Try again.', 'error');
+    // An import that can still be undone or answered keeps its notice.
+    if (rulesUndo || importChoice) showToast(EXPORT_REFUSED, 'error');
+    else showRulesNotice(EXPORT_REFUSED, 'error');
     return;
   }
+  if (document.getElementById('rulesNoticeText').textContent === EXPORT_REFUSED) clearRulesNotice();
   showToast('Rules exported.');
 });
 

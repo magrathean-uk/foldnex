@@ -279,6 +279,11 @@ test('wildcards that meet only on a page typical of neither pattern are listed a
     ['*.corp.example/projects/*', '*.dev.corp.example/*', 'https://git.dev.corp.example/projects/one'],
     ['*.corp.example/*/wiki', 'dev.corp.example/projects/*', 'https://dev.corp.example/projects/one/wiki'],
     ['find.example/*/all', 'find.example/shop/*?q=tea*', 'https://find.example/shop/all?q=teapot'],
+    ['shop.example/find?q=*', 'shop.example/*?q=tea', 'https://shop.example/find?q=tea'],
+    ['shop.example/*?q=1', 'shop.example/team/*?q=*', 'https://shop.example/team/a?q=1'],
+    ['shop.example/*?q=tea*', 'shop.example/find?q=*&tab=new', 'https://shop.example/find?q=teapot&tab=new'],
+    ['shop.example/*tea', 'shop.example/find?q=*', 'https://shop.example/find?q=green-tea'],
+    ['shop.example/*?q=tea', 'shop.example/find?q=milk*', null],
     ['docs.example/*/edit', 'docs.example/*/view', null],
     ['docs.example/a*', 'docs.example/b*', null],
     ['*.one.corp.example/*', '*.two.corp.example/*', null]
@@ -299,4 +304,13 @@ test('the nearer site wins over a farther one with a longer pattern', async () =
   installStorage([rule('*.corp.example/projects/secret/*', 'Far', { updatedAt: 9 }), rule('*.dev.corp.example/*', 'Near')]);
   const { matchedGroups } = await LearningCache.classifyExplicit([{ id: 1, url: 'https://git.dev.corp.example/projects/secret/one' }]);
   assert.deepEqual(matchedGroups.map(group => group.name), ['Near']);
+});
+
+test('rules without a wildcard need no search for a shared page', () => {
+  const records = Array.from({ length: 60 }, (_, i) => rule(`git.example/project-${i}/*`, `Project ${i}`));
+  const RealURL = globalThis.URL;
+  let parsed = 0;
+  globalThis.URL = class extends RealURL { constructor(...args) { super(...args); parsed++; } };
+  try { LearningCache.describeRules(records); } finally { globalThis.URL = RealURL; }
+  assert.ok(parsed <= 20 * records.length, `${parsed} addresses read for ${records.length} rules`);
 });

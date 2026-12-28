@@ -498,23 +498,31 @@ function sharedTexts(first, second) {
   return [[start, ...a.slice(1, -1), ...b.slice(1, -1), end].join('a')];
 }
 
+/** Addresses, without the host, that two path globs may both match. An address has one "?". */
+function sharedAddresses(a, b) {
+  const [pathA, queryA] = a.split('?');
+  const [pathB, queryB] = b.split('?');
+  if (queryA === undefined && queryB === undefined) return sharedTexts(a, b);
+  const queries = queryA === undefined || queryB === undefined
+    // A pattern without a query matches whatever the query is.
+    ? [(queryA ?? queryB).replace(/\*/g, 'a')]
+    : sharedTexts(queryA, queryB);
+  const joined = sharedTexts(pathA, pathB).flatMap(path => queries.map(query => `${path}?${query}`));
+  // Its wildcard can also reach into the query of the other one.
+  return queryA === undefined || queryB === undefined ? [...joined, ...sharedTexts(a, b)] : joined;
+}
+
 // Whether one page can match two compiled rules, `near` being for the same site
 // as `far` or for one below it. Two wildcards can meet on a page that is typical
 // of neither pattern: "/*/edit" and "/team/*" both match "/team/a/edit".
 function rulesMeet(near, far) {
-  const both = path => {
-    const page = readPage(`https://${near._base}${path}`);
+  // For the same hosts and without a wildcard, one covers the typical page of
+  // the other or they never meet, and the caller has tried both typical pages.
+  if (indexKey(near) === indexKey(far) && !near.prefix.includes('*') && !far.prefix.includes('*')) return false;
+  return pathGlobs(near).some(a => pathGlobs(far).some(b => sharedAddresses(a, b).some(address => {
+    const page = readPage(`https://${near._base}${address}`);
     return Boolean(page) && ruleCovers(near, page) && ruleCovers(far, page);
-  };
-  return pathGlobs(near).some(a => pathGlobs(far).some(b => {
-    if (sharedTexts(a, b).some(both)) return true;
-    // A pattern without a query matches whatever the query is.
-    const [pathA, queryA] = a.split('?');
-    const [pathB, queryB] = b.split('?');
-    if ((queryA === undefined) === (queryB === undefined)) return false;
-    const query = (queryA ?? queryB).replace(/\*/g, 'a');
-    return sharedTexts(pathA, pathB).some(path => both(`${path}?${query}`));
-  }));
+  })));
 }
 
 function indexKey(rule) {

@@ -1877,6 +1877,19 @@ test('a refused export says so and claims no file', async () => {
     assert.equal(options.byId('rulesNotice').classList.contains('hidden'), false, refuse);
     assert.notEqual(options.byId('toast').textContent, 'Rules exported.', refuse);
   }
+  refuseReads = false;
+  URL.createObjectURL = () => 'blob:test';
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true, 'an export that works answers the refusal');
+  assert.equal(options.byId('toast').textContent, 'Rules exported.');
+
+  await importFile(options, JSON.stringify([{ pattern: 'new.example/*', category: 'New' }]));
+  const summary = noticeText(options);
+  URL.createObjectURL = () => { throw new Error('refused'); };
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  assert.equal(noticeText(options), summary, 'the import can still be undone');
+  assert.equal(options.byId('btnUndoRules').classList.contains('hidden'), false);
+  assert.match(options.byId('toast').textContent, /^Export failed/);
 });
 
 test('rules are described once for each change, with the same words as a fresh description', async () => {
