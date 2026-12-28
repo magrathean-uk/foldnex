@@ -3170,6 +3170,32 @@ test('an exported file keeps which of two overlapping rules wins, whatever their
   assert.deepEqual(winners(changed), ['First', 'Third', 'First'], 'taken from the file');
 });
 
+test('Use the file keeps the order of the file between the rules it added and the ones it replaces', async () => {
+  const entries = [{ pattern: 'docs.example/a/*/*', category: 'First' }, { pattern: 'docs.example/*/b/*', category: 'Second' }];
+  const page = 'https://docs.example/a/b/c';
+  for (const mine of entries) {
+    for (const file of [entries, [...entries].reverse()]) {
+      const options = await openOptions({ realRules: [savedRule(1, { pattern: mine.pattern, category: 'Mine' })] });
+      await importFile(options, JSON.stringify(file));
+      await options.byId('btnUseFile').fire('click');
+      assert.equal(ruleFor(options, page), file[1].category, 'the later rule of the file wins');
+      assert.match(noticeText(options), /1 rule added\..* 1 rule taken from the file\.$/);
+      await options.byId('btnUndoRules').fire('click');
+      assert.equal(ruleFor(options, page), 'Mine');
+    }
+  }
+
+  // An added rule that was changed or removed elsewhere before the answer stays so.
+  const options = await openOptions({ realRules: [savedRule(1, { pattern: entries[0].pattern, category: 'Mine' })] });
+  await importFile(options, JSON.stringify([...entries, { pattern: 'gone.example/*', category: 'Gone' }]));
+  const [mine, second] = options.local[RULES_KEY];
+  const edited = { ...second, category: 'Edited elsewhere' };
+  await options.externalRules([mine, edited]);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.category), ['First', 'Edited elsewhere']);
+  assert.deepEqual(options.local[RULES_KEY][1], edited);
+});
+
 test('of two spellings of one pattern the file restores the one that wins', async () => {
   const twins = [
     savedRule(1, { pattern: 'a.example/caf%c3%a9/*', category: 'Older', updatedAt: 1 }),

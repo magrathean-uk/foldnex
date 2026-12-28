@@ -317,12 +317,13 @@ function describeRuleChange(saved, entry, name) {
  * Sort the entries of a rules file by what they would do to the saved rules:
  * `fresh` can go in at once (applyRules refuses and counts the invalid ones),
  * `differing` would replace a rule, and the rest changes nothing. `recoloured`
- * holds the fresh entries that took the colour of their group.
+ * holds the fresh entries that took the colour of their group, and `order` the
+ * fresh and differing ones as they follow each other in the file.
  */
 function compareImport(entries, stored) {
   const saved = new Map(stored.map(rule => [ruleKey(rule), rule]));
   const seen = new Set();
-  const plan = { fresh: [], differing: [], recoloured: new Set(), same: 0, repeated: 0 };
+  const plan = { fresh: [], differing: [], recoloured: new Set(), order: [], same: 0, repeated: 0 };
   for (const entry of entries) {
     const { rule } = LearningCache.normaliseRule(entry);
     if (!rule) { plan.fresh.push(entry); continue; }
@@ -337,8 +338,10 @@ function compareImport(entries, stored) {
       const recolours = !joins && knownColour(entry.color) !== (current.color || 'blue');
       const taken = group && !recolours ? { ...entry, color: group } : entry;
       const changes = describeRuleChange(current, joins ? taken : entry, rule.category);
-      if (changes) plan.differing.push({ entry: taken, pattern: rule.pattern, changes });
-      else plan.same++;
+      if (changes) {
+        plan.differing.push({ entry: taken, pattern: rule.pattern, changes });
+        plan.order.push(taken);
+      } else plan.same++;
       continue;
     }
     // A group has one colour, so a new rule for a group that exists takes that
@@ -347,6 +350,7 @@ function compareImport(entries, stored) {
     const taken = used ? { ...entry, color: used } : entry;
     if (used && entry.color && knownColour(entry.color) !== used) plan.recoloured.add(taken);
     plan.fresh.push(taken);
+    plan.order.push(taken);
   }
   return plan;
 }
@@ -2445,7 +2449,7 @@ btnExportRules.addEventListener('click', async () => {
  */
 async function importRules(entries) {
   const { stored, epoch } = await LearningCache.readStored();
-  const { fresh, differing, recoloured, ...counts } = compareImport(entries, stored);
+  const { fresh, differing, recoloured, order, ...counts } = compareImport(entries, stored);
   const result = await LearningCache.applyRules(fresh, { epoch });
   if (result.stale) {
     showRulesNotice('Import stopped: rules were cleared while importing. Nothing was saved.', 'error');
@@ -2465,9 +2469,14 @@ async function importRules(entries) {
     showRulesNotice(`${summary}${uncleared}`, uncleared ? 'warning' : type, { undo });
     return;
   }
+  // Use the file saves the added rules' times again among the replaced ones, so the order of the file holds for all.
+  const added = new Map(result.accepted.map(entry => {
+    const { pattern } = LearningCache.normaliseRule(entry).rule;
+    return [entry, undo.after.find(rule => rule?.pattern === pattern)];
+  }));
   const question = differing.length === 1 ? '1 rule in the file differs from yours. Keep yours or use the file?'
     : `${plural(differing.length, 'rule')} in the file differ from yours. Keep yours or use the file?`;
-  showRulesNotice(`${summary}${uncleared} ${question}`, 'warning', { undo, choice: { differing, summary, uncleared, type, epoch } });
+  showRulesNotice(`${summary}${uncleared} ${question}`, 'warning', { undo, choice: { differing, order, added, summary, uncleared, type, epoch } });
 }
 
 btnKeepMine.addEventListener('click', () => {
@@ -2479,12 +2488,13 @@ btnKeepMine.addEventListener('click', () => {
 
 btnUseFile.addEventListener('click', async () => {
   if (!importChoice) return;
-  const { summary, type, differing, epoch } = importChoice;
+  const { summary, type, differing, order, added, epoch } = importChoice;
   const undo = rulesUndo;
   clearRulesNotice();
   try {
-    const entries = differing.map(item => item.entry);
-    const result = await LearningCache.applyRules(entries, { epoch });
+    const replacing = new Set(differing.map(item => item.entry));
+    const entries = order.filter(entry => replacing.has(entry) || added.has(entry));
+    const result = await LearningCache.applyRules(entries, { epoch, added });
     if (result.stale) {
       showRulesNotice('Rules were cleared meanwhile, so nothing was replaced.', 'error');
       await loadLearnedRules();

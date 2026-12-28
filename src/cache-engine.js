@@ -784,7 +784,9 @@ export class LearningCache {
    * A group name has one colour: the colour chosen last goes to every rule with
    * that name. An entry without a known colour takes the one already in use.
    * `options.replaces` names the stored records, as getStoredRules returned them,
-   * whose place the entry takes. Two older records can share one pattern, so the
+   * whose place the entry takes. `options.added` maps an entry that an earlier
+   * write added to the record it became: that record only gets its time in the
+   * order of this list, and is left alone when it changed since. Two older records can share one pattern, so the
    * pattern does not say which of them is meant. `undo` in the result is what
    * restoreRules needs to take a write back.
    */
@@ -806,6 +808,10 @@ export class LearningCache {
       const colours = new Map();
       const accepted = [];
       const now = Date.now();
+      // The entries are saved one after the other and after every stored rule, so
+      // of two that overlap the later one wins, also when the clock stands behind.
+      let time = Math.max(now, ...stored.map(rule => (rule ? savedAt(rule) + 1 : 0)).filter(Number.isSafeInteger));
+      const placeOfText = new Map(options.added ? stored.map((rule, index) => [recordText(rule), index]) : []);
       let changed = false;
       const places = [];
       for (const record of options.replaces || []) {
@@ -820,6 +826,11 @@ export class LearningCache {
       const replaced = new Set(places.map(place => next[place]));
 
       for (const entry of list) {
+        if (options.added?.has(entry)) {
+          const place = placeOfText.get(recordText(options.added.get(entry)));
+          if (place !== undefined) next[place] = { ...next[place], updatedAt: time++ };
+          continue;
+        }
         const { rule, code } = this.normaliseRule(entry);
         if (!rule) {
           result.invalid++;
@@ -853,8 +864,7 @@ export class LearningCache {
           source: 'manual_rule',
           schemaVersion: LEARNING_SCHEMA_VERSION,
           createdAt: previous?.createdAt ?? (Number.isInteger(entry.createdAt) ? entry.createdAt : now),
-          // The entries are saved one after the other, so of two that overlap the later one wins.
-          updatedAt: now + accepted.length
+          updatedAt: time++
         };
         if (previous) {
           next[index] = record;

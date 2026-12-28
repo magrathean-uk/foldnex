@@ -80,6 +80,22 @@ test('a mixed batch reports added, updated, invalid, repeated and unprocessed ac
   assert.equal(local[KEY].find(r => r.pattern === 'a.example/*').category, 'New', 'first copy wins');
 });
 
+test('a rule saved right after a large import counts as saved last, also when the clock stands still or goes back', async () => {
+  const local = installStorage(stored(1));
+  const { now } = Date;
+  try {
+    Date.now = () => 1000;
+    await LearningCache.applyRules([...Array.from({ length: 50 }, (_, i) => entry(`a${i}`)), { pattern: 'docs.example/a/*/*', category: 'Imported' }]);
+    Date.now = () => 900;
+    await LearningCache.applyRules([{ pattern: 'docs.example/*/b/*', category: 'Typed' }]);
+    // Edited in place, the first one is the last saved again.
+    const winner = () => LearningCache.matchUrl('https://docs.example/a/b/c', LearningCache.buildDomainIndex(local[KEY])).category;
+    assert.equal(winner(), 'Typed');
+    await LearningCache.applyRules([{ pattern: 'docs.example/a/*/*', category: 'Edited' }]);
+    assert.equal(winner(), 'Edited');
+  } finally { Date.now = now; }
+});
+
 test('an exactly full final batch reports no unprocessed entries', async () => {
   installStorage(stored(MAX - 3));
   const result = await LearningCache.applyRules([entry('a'), entry('b'), entry('c')]);
