@@ -687,7 +687,7 @@ const PLAIN_CHOICE = Object.freeze({
 });
 
 /** By site category: fixed groups by address, with the person's names and rules. */
-async function planBySite({ tabs, incognito, kept }) {
+async function planBySite({ tabs, incognito, kept, locked }) {
   if (kept) return { ...PLAIN_CHOICE, groups: kept, source: 'kept-changes' };
   let groups = clusterTabsBySite(tabs);
   if (!incognito) {
@@ -695,7 +695,8 @@ async function planBySite({ tabs, incognito, kept }) {
     const { matchedGroups } = await LearningCache.classifyExplicit(tabs);
     groups = mergeExplicitGroups(groups, matchedGroups);
   }
-  return { ...PLAIN_CHOICE, groups: joinSplitViews(groups, tabs), source: 'site-category' };
+  const owned = new Set(locked.flatMap(group => group.tabIds));
+  return { ...PLAIN_CHOICE, groups: joinSplitViews(groups, tabs, owned), source: 'site-category' };
 }
 
 /**
