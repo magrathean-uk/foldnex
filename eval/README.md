@@ -107,6 +107,7 @@ optimistic by construction. Runs are seeded; two runs differ only in the `timing
 
 Modules: `scoring.mjs` (the scoring policy), `lib.mjs` (embedder, int8 tables, scoring glue, fixture loading), `local-cluster.mjs` (average-linkage
 dendrogram), `local-classifier.mjs` (logistic regression), `local-upkeep.mjs` (plan upkeep from gold groups and the attach step),
+`local-channels.mjs` (the channels of `local-ablation.mjs` and their scores; the zero-weight baseline of a model is scored once),
 `local-timing.mjs` (cold and warm timing of the label pipeline; a record), `ref-embed.py` (reference vectors), `provider-claude.mjs` (the Claude
 request), `provider-summary.mjs` (the provider table), `phase1-lib.mjs` (the plan request and unit format shared by the Phase 1 scripts), `run-upkeep-plans.mjs` and `upkeep-unseen.mjs` (Phase 2 upkeep).
 
@@ -119,6 +120,7 @@ request), `provider-summary.mjs` (the provider table), `phase1-lib.mjs` (the pla
 | `lib.mjs`, `scoring.mjs`, `local-cluster.mjs`, `frozen.mjs`, `fixtures/` | `test/plan.test.js` and `test/local-engine.test.js`; `lib.mjs` also `test/embedder.test.js` |
 | `run-engine.mjs`, `phase1-lib.mjs` | `test/anthropic.test.js` starts the script with `--stub` |
 | `results/provider/full/` | `test/plan.test.js` replays the recorded plans |
+| `local-channels.mjs` | `test/eval-channels.test.js` |
 | `check.mjs`, `check-imports.mjs`, `run-provider.mjs` with `provider-claude.mjs` and `provider-summary.mjs`, and every script in the live list of `check-imports.mjs` | `test/eval-checks.test.js` |
 
 `models/make-embedder-fixtures.mjs`, which makes the fixtures of the embedder test, uses `lib.mjs` and `local-refcheck.mjs`.
