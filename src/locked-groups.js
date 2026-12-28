@@ -104,13 +104,15 @@ export function ownerChanges(previous, current, known, liveIds) {
   const byTab = entries => new Map(entries.flatMap(entry => entry[2].map(id => [id, entry])));
   const before = byTab(previous);
   const now = byTab(current);
+  const openIn = entry => entry[2].filter(id => liveIds.has(id)).length;
   const heir = new Map();
   for (const entry of previous) {
     const same = current.find(item => key(item) === key(entry));
     const owners = new Set(entry[2].filter(id => liveIds.has(id)).map(id => now.get(id)));
     const [owner] = owners;
-    // Two earlier groups whose names differ only in case are one now: the tabs of the second move.
-    if (same && [...heir.values()].includes(same)) continue;
+    // Of earlier groups whose names differ only in case, the one with the most
+    // open tabs is the group now, and the tabs of the others move.
+    if (same && previous.filter(item => key(item) === key(entry)).sort((a, b) => openIn(b) - openIn(a))[0] !== entry) continue;
     if (same) heir.set(entry, same);
     else if (owners.size === 1 && owner && !previous.some(item => key(item) === key(owner))
       && ![...heir.values()].includes(owner)) heir.set(entry, owner);

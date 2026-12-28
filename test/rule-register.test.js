@@ -310,8 +310,13 @@ test('a classification reads the names of the rules once, however many groups th
   }
 });
 
-test('two earlier rule groups that are one now: the tabs of the second move, the first follows the name', () => {
+test('two earlier rule groups that are one now: the larger follows the name, the tabs of the other move', () => {
   const { moves, updates } = ownerChanges([['work', 'red', [1, 2]], ['Work', 'red', [3]]], [['Work', 'cyan', [1, 2, 3]]], new Set([1, 2, 3]), new Set([1, 2, 3]));
   assert.deepEqual([...moves], [[3, null]]);
   assert.deepEqual(updates, [{ from: ['work', 'red', [1, 2]], to: ['Work', 'cyan', [1, 2, 3]] }]);
+
+  // The tabs of the first are closed: the group that is left takes the new spelling.
+  const left = ownerChanges([['Work', 'red', [3]], ['work', 'red', [1, 2]]], [['Work', 'red', [1, 2]]], new Set([1, 2, 3]), new Set([1, 2]));
+  assert.deepEqual([...left.moves], []);
+  assert.deepEqual(left.updates, [{ from: ['work', 'red', [1, 2]], to: ['Work', 'red', [1, 2]] }]);
 });
