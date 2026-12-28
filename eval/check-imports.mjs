@@ -15,10 +15,10 @@ const EVAL = path.dirname(fileURLToPath(import.meta.url));
 
 // Scripts that must keep running (paths relative to eval/).
 const LIVE = [
-  'check.mjs', 'check-imports.mjs', 'product-local.mjs', 'upkeep-unseen.mjs', 'run-upkeep-plans.mjs', 'run-engine.mjs',
+  'check.mjs', 'check-imports.mjs', 'product-local.mjs', 'upkeep-unseen.mjs', 'run-upkeep-plans.mjs', 'run-engine.mjs', 'run-options.mjs',
   'phase1-lib.mjs', 'run-provider.mjs', 'report-phase1.mjs', 'local-ablation.mjs', 'local-embedders.mjs', 'local-refcheck.mjs',
   'local-upkeep.mjs', 'local-cluster.mjs', 'scoring.mjs', 'lib.mjs', 'frozen.mjs', 'provider-claude.mjs', 'provider-summary.mjs',
-  'planning-bench.mjs', 'run-options.mjs', '../models/make-embedder-fixtures.mjs'
+  'planning-bench.mjs', '../models/make-embedder-fixtures.mjs'
 ];
 // Records that need the removed label pipeline and cannot run ("Historical scripts" in README.md).
 const RECORDS = [
