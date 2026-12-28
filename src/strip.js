@@ -28,10 +28,10 @@ export function otherHalf(tab, tabs) {
  * Chrome keeps both halves of a split view in one tab group, so a plan that
  * parts them would end the split view. Both go where a rule or Socials puts
  * one of them, else to the group of the active half, else of the left one.
- * `owned` are the tabs of rules and Socials, for groups that also hold others
- * (By site category); without it the locked groups are theirs.
+ * `isOwned` tells the tabs of rules and Socials, for groups that also hold
+ * others (By site category); without it the locked groups are theirs.
  */
-export function joinSplitViews(groups, tabs, owned = null) {
+export function joinSplitViews(groups, tabs, isOwned = null) {
   const halves = new Map();
   for (const tab of tabs) {
     if (inSplitView(tab)) halves.set(tab.splitViewId, [...(halves.get(tab.splitViewId) || []), tab]);
@@ -40,8 +40,8 @@ export function joinSplitViews(groups, tabs, owned = null) {
   for (const pair of halves.values()) {
     pair.sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || (a.index ?? 0) - (b.index ?? 0));
     const ids = pair.map(tab => tab.id);
-    const homes = ids.map(id => [id, joined.findIndex(group => group.tabIds.includes(id))]).filter(([, index]) => index >= 0);
-    const [, home] = homes.find(([id, index]) => (owned ? owned.has(id) : isLockedGroup(joined[index]))) ?? homes[0] ?? [];
+    const homes = pair.map(tab => [tab, joined.findIndex(group => group.tabIds.includes(tab.id))]).filter(([, index]) => index >= 0);
+    const [, home] = homes.find(([tab, index]) => (isOwned ? isOwned(tab) : isLockedGroup(joined[index]))) ?? homes[0] ?? [];
     if (home === undefined || ids.every(id => joined[home].tabIds.includes(id))) continue;
     joined = joined.map((group, index) => {
       const others = group.tabIds.filter(id => !ids.includes(id));
