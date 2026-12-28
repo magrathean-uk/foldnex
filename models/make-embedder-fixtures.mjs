@@ -22,18 +22,20 @@ if (!modelDir || !python) {
 const round = (values, places) => Array.from(values, value => Number(value.toFixed(places)));
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'foldnex-embedder-'));
-// Runs after success, an error and process.exit alike. A signal alone would skip it, so the handlers below exit.
+// Runs after success, an error and process.exit alike. A signal alone would skip it, so the
+// handlers below stop Python first, which can still hold a file open, and exit after that.
 process.once('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
-let child;
-for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+let interrupted = 0;
+for (const [signal, status] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
   process.once(signal, () => {
-    child?.kill(signal);
-    process.exit(status);
+    interrupted = status;
+    child.kill(signal);
   });
 }
 fs.writeFileSync(path.join(tmp, 'texts.json'), JSON.stringify(TEXTS));
-child = spawn(python, ['-I', path.join(HERE, 'embedder-reference.py'), modelDir, path.join(tmp, 'texts.json'), path.join(tmp, 'ref.json')], { stdio: 'inherit' });
+const child = spawn(python, ['-I', path.join(HERE, 'embedder-reference.py'), modelDir, path.join(tmp, 'texts.json'), path.join(tmp, 'ref.json')], { stdio: 'inherit' });
 const [status, signal] = await once(child, 'exit');
+if (interrupted) process.exit(interrupted);
 if (status !== 0) throw new Error(`The Python reference failed (${signal || `exit ${status}`}); the fixtures are unchanged`);
 const ref = JSON.parse(fs.readFileSync(path.join(tmp, 'ref.json'), 'utf8'));
 fs.writeFileSync(path.join(HERE, 'embedder-reference.json'), JSON.stringify({

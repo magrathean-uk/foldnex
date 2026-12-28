@@ -175,8 +175,13 @@ test('a failed or interrupted fixture generation leaves no temporary files and k
   assert.equal(failed.status, 1);
   assert.match(failed.stderr, /exit 3/);
   assert.equal(run('writes-half', 'echo "{" > "$5"').status, 1);
+  assert.equal(run('hung-up', 'kill -HUP $PPID\nexec sleep 10').status, 129);
   assert.equal(run('interrupted', 'kill -INT $PPID\nexec sleep 10').status, 130);
   assert.equal(run('terminated', 'kill -TERM $PPID\nexec sleep 10').status, 143);
+  // Python takes a moment to stop: the folder stays until it has.
+  const stopped = path.join(dir, 'stopped');
+  assert.equal(run('slow-stop', `trap 'sleep 0.3; [ -s "$4" ] && echo yes > "${stopped}"; exit 1' INT\nkill -INT $PPID\nwhile :; do sleep 0.05; done`).status, 130);
+  assert.ok(fs.existsSync(stopped), 'the folder was there until Python stopped');
   assert.deepEqual(fixtures(), before);
 });
 
