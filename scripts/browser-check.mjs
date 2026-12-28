@@ -59,13 +59,23 @@ async function until(what, probe, ms = 15000) {
   throw new Error(`Timed out: ${what}`);
 }
 
-/** A flat DevTools session over one socket. */
+/** A flat DevTools session over one socket. When it closes, every open and later request fails. */
 async function connect(url) {
   const socket = new WebSocket(url);
-  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+  await new Promise((resolve, reject) => {
+    socket.onopen = resolve;
+    socket.onerror = socket.onclose = () => reject(new Error('Chrome refused the DevTools connection'));
+  });
   let next = 0;
+  let closed = false;
   const waiting = new Map();
   const listeners = [];
+  const lost = method => new Error(`Chrome closed the DevTools connection, so ${method} got no answer`);
+  socket.onclose = () => {
+    closed = true;
+    waiting.forEach(({ method, reject }) => reject(lost(method)));
+    waiting.clear();
+  };
   socket.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.id) {
@@ -76,11 +86,22 @@ async function connect(url) {
     } else listeners.forEach(listener => listener(message));
   };
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    if (closed) throw lost(method);
     const id = ++next;
-    waiting.set(id, { resolve, reject });
+    waiting.set(id, { method, resolve, reject });
     socket.send(JSON.stringify({ id, method, params, sessionId }));
   });
   return { send, on: listener => listeners.push(listener), close: () => socket.close() };
+}
+
+/** Ends Chrome, by force when it does not go by itself, so that nothing writes to the profile any more. */
+async function stop(chrome) {
+  if (chrome.exitCode !== null || chrome.signalCode !== null) return;
+  const gone = new Promise(resolve => chrome.once('exit', resolve));
+  chrome.kill();
+  const force = setTimeout(() => chrome.kill('SIGKILL'), 5000);
+  await gone;
+  clearTimeout(force);
 }
 
 const failures = [];
@@ -225,9 +246,7 @@ async function main() {
     check('no error in the worker or a page', problems.length === 0, problems.join('\n     '));
   } finally {
     browser?.close();
-    const gone = new Promise(resolve => chrome.once('exit', resolve));
-    chrome.kill();
-    await Promise.race([gone, sleep(5000)]);
+    await stop(chrome);
     server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
