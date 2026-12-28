@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('../scripts/browser-check.mjs', import.meta.url));
 
-// Stands in for Chrome: it announces a DevTools port, accepts the connection and
-// drops it at the first request. How it behaves after that is the case under test.
+// Stands in for Chrome: it announces a DevTools port and accepts the connection.
+// What it does at the first request is the case under test.
 const standIn = (pidFile, atRequest) => `#!${process.execPath}
 const { createHash } = require('node:crypto');
 const { writeFileSync } = require('node:fs');
@@ -30,6 +30,9 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch { return
 
 for (const [name, atRequest] of [
   ['closes the connection and keeps running', 'socket.destroy();'],
+  ['closes the connection between two requests', `
+    const answer = JSON.stringify({ id: 1, result: { targetInfos: [] } });
+    socket.end(Buffer.concat([Buffer.from([0x81, answer.length]), Buffer.from(answer)]));`],
   ['is gone altogether', 'process.exit(1);'],
   ['closes the connection and ignores the request to stop', "process.on('SIGTERM', () => {}); socket.destroy();"]
 ]) {

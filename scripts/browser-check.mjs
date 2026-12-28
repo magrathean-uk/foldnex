@@ -94,14 +94,17 @@ async function connect(url) {
   return { send, on: listener => listeners.push(listener), close: () => socket.close() };
 }
 
-/** Ends Chrome, by force when it does not go by itself, so that nothing writes to the profile any more. */
+/** Ends Chrome before its profile goes: by force after 5 seconds, and without waiting longer than 10. */
 async function stop(chrome) {
   if (chrome.exitCode !== null || chrome.signalCode !== null) return;
-  const gone = new Promise(resolve => chrome.once('exit', resolve));
+  const gone = new Promise(resolve => {
+    chrome.once('exit', resolve);
+    setTimeout(() => chrome.kill('SIGKILL'), 5000).unref();
+    setTimeout(resolve, 10000).unref();
+  });
   chrome.kill();
-  const force = setTimeout(() => chrome.kill('SIGKILL'), 5000);
   await gone;
-  clearTimeout(force);
+  chrome.unref();
 }
 
 const failures = [];
