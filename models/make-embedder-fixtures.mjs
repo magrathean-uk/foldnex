@@ -4,7 +4,8 @@
 // Reference vectors come from embedder-reference.py, Python following model2vec's
 // encode (plain mean over title tokens, unit length); the window vectors from the float prototype in eval/lib.mjs
 // converted to int8 (idf on, centring off). Both are rounded to keep the files small.
-import { execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,10 +22,20 @@ if (!modelDir || !python) {
 const round = (values, places) => Array.from(values, value => Number(value.toFixed(places)));
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'foldnex-embedder-'));
+// Runs after success, an error and process.exit alike. A signal alone would skip it, so the handlers below exit.
+process.once('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
+let child;
+for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+  process.once(signal, () => {
+    child?.kill(signal);
+    process.exit(status);
+  });
+}
 fs.writeFileSync(path.join(tmp, 'texts.json'), JSON.stringify(TEXTS));
-execFileSync(python, ['-I', path.join(HERE, 'embedder-reference.py'), modelDir, path.join(tmp, 'texts.json'), path.join(tmp, 'ref.json')], { stdio: 'inherit' });
+child = spawn(python, ['-I', path.join(HERE, 'embedder-reference.py'), modelDir, path.join(tmp, 'texts.json'), path.join(tmp, 'ref.json')], { stdio: 'inherit' });
+const [status, signal] = await once(child, 'exit');
+if (status !== 0) throw new Error(`The Python reference failed (${signal || `exit ${status}`}); the fixtures are unchanged`);
 const ref = JSON.parse(fs.readFileSync(path.join(tmp, 'ref.json'), 'utf8'));
-fs.rmSync(tmp, { recursive: true, force: true });
 fs.writeFileSync(path.join(HERE, 'embedder-reference.json'), JSON.stringify({
   model: 'minishlab/potion-base-4M; embedder-reference.py (tokenizers + numpy, model2vec encode semantics)',
   texts: TEXTS,
