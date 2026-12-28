@@ -17,8 +17,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadWindows, readPlan, score } from './lib.mjs';
-import { agreement, makeUnit, meanOf, planOutputBudget, planRequest, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
+import { loadWindows, score } from './lib.mjs';
+import { PLAN_EXAMPLE_NAME, agreement, makeUnit, meanOf, planOutputBudget, planRequest, readAnswer, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
 import { requestMessage } from './provider-claude.mjs';
 import { writeSummary } from './provider-summary.mjs';
 
@@ -81,22 +81,7 @@ async function runPlan(tabs, options) {
   const answer = request.ok ? parseJson(request.text) : null;
   const failed = !request.ok || !answer;
   if (!failed && !request.error) request.error = null;
-  const plan = readPlan(answer, tabs);
-  let invalid = 0; let duplicates = 0;
-  const seen = new Set();
-  for (const folder of Array.isArray(answer?.folders) ? answer.folders : []) {
-    for (const id of folder?.ids || []) {
-      if (!Number.isInteger(id) || id < 0 || id >= tabs.length) invalid++;
-      else if (seen.has(id)) duplicates++;
-      else seen.add(id);
-    }
-  }
-  return {
-    requests: [request], failed: failed || (!request.ok), answer,
-    assignment: plan.assignment, groups: plan.groups.filter(g => g.tabIds.length).length,
-    left_out: plan.missing.length, invalid_ids: invalid, duplicate_ids: duplicates,
-    names: plan.groups.map(g => g.name), group_sizes: plan.groups.map(g => g.tabIds.length)
-  };
+  return { requests: [request], failed: failed || (!request.ok), answer, ...readAnswer(answer, tabs) };
 }
 
 async function runLabels(tabs, options) {
@@ -146,6 +131,8 @@ async function main() {
   let stopped = false;
   const startedAt = stamp();
   const file = path.join(options.out, `${options.model}_${options.mode}_${options.thinking}${options.effort ? `-${options.effort}` : ''}_${startedAt}.json`);
+  // Which wording of the plan prompt was sent. A recording without it holds the pilot wording.
+  const provenance = options.mode === 'plan' ? { plan_example_name: PLAN_EXAMPLE_NAME } : {};
   const sentOf = () => units.find(unit => unit.requests[0])?.requests[0].sent || {};
   const stabilityNow = () => (options.mode !== 'plan' ? [] : [...assignments].flatMap(([name, runs]) => runs.flatMap((a, i) => runs.slice(i + 1)
     .map(b => ({ window: name, a: a.repeat, b: b.repeat, f1: agreement(a.assignment, b.assignment, all[name]) })))));
@@ -156,7 +143,7 @@ async function main() {
       started: startedAt, model: options.model, mode: options.mode, thinking: options.thinking, effort: options.effort || null,
       thinking_sent: sent.thinking ?? null, effort_sent: sent.effort ?? null, thinking_note: sent.note || null,
       windows: names, repeats: options.repeats, api_version: '2026-10-21', max_cost_usd: options.maxCost,
-      prices_usd_per_million: { input: options.prices[0], output: options.prices[1] },
+      ...provenance, prices_usd_per_million: { input: options.prices[0], output: options.prices[1] },
       cost_usd: spent, stopped_early: stoppedEarly, stability: stabilityNow(), units
     }, null, 1));
   };
@@ -178,7 +165,7 @@ async function main() {
         score: score(result.assignment, tabs), groups: result.groups, left_out: result.left_out,
         invalid_ids: result.invalid_ids, duplicate_ids: result.duplicate_ids,
         ...(result.label_accuracy === undefined ? {} : { label_accuracy: result.label_accuracy, batches: result.batches }),
-        group_names: result.names, group_sizes: result.group_sizes,
+        group_names: result.names, group_sizes: result.group_sizes, ...provenance,
         requests: result.requests.map(({ text, ...rest }) => rest), answer: result.answer
       };
       units.push(unit);

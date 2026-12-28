@@ -31,13 +31,13 @@ export function agreement(a, b, tabs) {
   return (2 * p * r) / (p + r || 1);
 }
 
-/** What an answer {folders:[{name, ids}]} contains: assignment, groups and raw id problems. */
+/** What an answer {folders:[{name, ids}]} contains: assignment, groups and raw id problems. No answer makes it throw: a run would lose the windows it has paid for. */
 export function readAnswer(answer, tabs) {
   const plan = readPlan(answer, tabs);
   let invalid = 0; let duplicates = 0;
   const seen = new Set();
   for (const folder of Array.isArray(answer?.folders) ? answer.folders : []) {
-    for (const id of folder?.ids || []) {
+    for (const id of Array.isArray(folder?.ids) ? folder.ids : []) {
       if (!Number.isInteger(id) || id < 0 || id >= tabs.length) invalid++;
       else if (seen.has(id)) duplicates++;
       else seen.add(id);
