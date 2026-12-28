@@ -9,6 +9,7 @@
  */
 
 import { hashToken, sanitizeUrl } from './cache-engine.js';
+import { settleWithin } from './click-budget.js';
 import { beginProviderUsage, recordProviderUsage } from './provider-usage.js';
 import { noopTrace } from './debug-trace.js';
 import { LABEL_VOCAB_VERSION } from './label-vocabulary.js';
@@ -1058,9 +1059,20 @@ function anySignal(signals) {
   return controller.signal;
 }
 
+// How long a plan waits for one read or write of its own records (usage totals,
+// rejected schemas). Chrome answers in milliseconds; when it does not, the plan
+// goes on without the record, or its window would stay held.
+const BOOKKEEPING_WAIT_MS = 500;
+
+/** The value of a storage task, or `missing` when it fails or outlasts the wait. A slow task still finishes by itself. */
+async function bookkeeping(task, missing = null) {
+  const outcome = await settleWithin(task, BOOKKEEPING_WAIT_MS);
+  return outcome.state === 'fulfilled' ? outcome.value : missing;
+}
+
 async function fetchProviderRequest(url, options, consumeResponse, { signal = null, usageContext = null, onDispatch = null, beforeSend = null } = {}) {
   if (signal?.aborted) throw abortReason(signal);
-  const usageEpoch = usageContext ? await beginProviderUsage().catch(() => null) : null;
+  const usageEpoch = usageContext ? await bookkeeping(beginProviderUsage()) : null;
   if (signal?.aborted) throw abortReason(signal);
   // The last check before the request goes out, after any asynchronous preparation.
   await beforeSend?.();
@@ -1083,8 +1095,8 @@ async function fetchProviderRequest(url, options, consumeResponse, { signal = nu
     throw error;
   } finally {
     if (sent && usageContext) {
-      // Diagnostics must not turn a successful provider response into a failure.
-      await recordProviderUsage(usageContext.provider, usage, usageEpoch, serviceTier).catch(() => {});
+      // Diagnostics must not turn a successful provider response into a failure, nor hold it back.
+      await bookkeeping(recordProviderUsage(usageContext.provider, usage, usageEpoch, serviceTier));
     }
   }
 }
@@ -1783,6 +1795,12 @@ export function planMaxAttempts(provider) {
 const PLAN_JSON_MODE_KEY = 'foldnex_plan_json_mode_v1';
 const planJsonModeMemory = new Set();
 
+/** Whether a plan request to this engine and model carries an answer schema. The others always use JSON mode. */
+function sendsPlanSchema({ provider, model, baseUrl }) {
+  return provider === 'gemini_api' || provider === 'anthropic'
+    || (provider === 'openai' && supportsOpenAIStructuredOutputs(model, baseUrl));
+}
+
 function planJsonModeIdentity(settings) {
   const { provider, model, baseUrl } = resolveProviderRequest(settings);
   return hashToken(JSON.stringify([provider, model, String(baseUrl || '').split(/[?#]/, 1)[0]]));
@@ -1814,7 +1832,11 @@ async function rememberPlanJsonMode(identity, { persist }) {
   try {
     const stored = (await area.get(PLAN_JSON_MODE_KEY))[PLAN_JSON_MODE_KEY];
     const list = Array.isArray(stored) ? stored.filter(value => typeof value === 'string') : [];
-    if (!list.includes(identity)) await area.set({ [PLAN_JSON_MODE_KEY]: [...list, identity].slice(-50) });
+    if (list.includes(identity)) return;
+    // Another window's rejection can arrive between this read and the write, and
+    // both then read the same list. Memory has every rejection of this worker, so
+    // the later write holds them all. A queue would let one stuck read block the rest.
+    await area.set({ [PLAN_JSON_MODE_KEY]: [...new Set([...list, ...planJsonModeMemory])].slice(-50) });
   } catch {
     // Memory still holds it for this worker.
   }
@@ -1835,10 +1857,11 @@ export async function planWindowWithCloud(pool, limit, settings, { signal = null
   if (!sendsPlanRequest(settings?.provider)) throw new Error(`No plan request for ${settings?.provider || 'this engine'}`);
   const tabs = Array.isArray(pool) ? pool : [];
   const folders = Math.max(1, Math.floor(Number(limit) || 1));
-  const { provider, model } = resolveProviderRequest(settings);
+  const target = resolveProviderRequest(settings);
+  const { provider, model } = target;
   const reasoningEffort = planReasoningEffort(provider, model);
   const identity = planJsonModeIdentity(settings);
-  const jsonMode = await planNeedsJsonMode(identity, { readStore: recordUsage });
+  const jsonMode = sendsPlanSchema(target) && await bookkeeping(planNeedsJsonMode(identity, { readStore: recordUsage }), false);
   let response;
   try {
     response = await requestProviderJson(settings, {
@@ -1855,7 +1878,7 @@ export async function planWindowWithCloud(pool, limit, settings, { signal = null
       onDispatch
     });
   } catch (error) {
-    if (error?.schemaRejected) await rememberPlanJsonMode(identity, { persist: recordUsage });
+    if (error?.schemaRejected) await bookkeeping(rememberPlanJsonMode(identity, { persist: recordUsage }));
     throw error;
   }
   trace.mark('plan_done', { rows: tabs.length, ms: response.latencyMs, shared: false });
