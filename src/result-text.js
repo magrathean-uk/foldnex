@@ -112,18 +112,20 @@ function shortfall(r) {
   // Chrome refused the name and colour: a group that was there keeps those it had.
   const notUpdated = Math.min(whole(r.titlesKept), whole(r.titlesFailed));
   const unnamed = whole(r.titlesFailed) - notUpdated;
-  const loose = whole(r.unplacedTabs) - whole(r.ungroupFailed);
+  // Tabs that Chrome refused are named on their own, and the upkeep line has its own count.
+  const loose = whole(r.unplacedTabs) - whole(r.ungroupFailed) - whole(r.upkeepFailed);
+  const byUpkeep = r.source === 'plan-upkeep' && total <= created;
   const missing = [
     unnamed > 0 ? `${plural(unnamed, 'group has', 'groups have')} no name yet.` : '',
     notUpdated > 0 ? `${plural(notUpdated, 'group', 'groups')} could not be updated.` : '',
     whole(r.upkeepFailed) > 0 ? `${plural(whole(r.upkeepFailed), 'new tab', 'new tabs')} could not be added.` : '',
     whole(r.ungroupFailed) > 0 ? `${plural(whole(r.ungroupFailed), 'tab', 'tabs')} could not be ungrouped.` : '',
-    r.source !== 'plan-upkeep' && loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped.` : ''
+    !byUpkeep && loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped.` : ''
   ].filter(Boolean);
   let lead = '';
   if (total > created && created === 0 && r.source === 'plan-upkeep') lead = 'The groups already here were kept.';
   else if (total > created) lead = created > 0 ? `${created} of ${total} groups placed.` : 'Chrome refused the grouping, so no groups were created.';
-  else if (r.source === 'plan-upkeep') lead = upkeepLine(r);
+  else if (byUpkeep) lead = upkeepLine(r);
   else if (created > 0) lead = `${groupsPhrase(created)} placed.`;
   if (total <= created && missing.length === 0) missing.push('Chrome did not make every change.');
   return [lead, ...missing].filter(Boolean).join(' ');

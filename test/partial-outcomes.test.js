@@ -68,6 +68,18 @@ test('cleanup with one group refused is partial and counts only confirmed groups
   assert.equal(result.tabsConfirmed, record.tabsGrouped);
 });
 
+test('a refused tab that is still in its earlier group is not counted as ungrouped', async () => {
+  const tabs = makeTabs(722, 72200);
+  const { local } = installBrowser(tabs);
+  await chrome.tabs.group({ tabIds: tabs.map(tab => tab.id), createProperties: { windowId: 722 } });
+  chrome.tabs.group = async () => { throw new Error('Tabs cannot be edited right now'); };
+  const result = await quiet(() => executeTabGrouping(722, OFFLINE));
+  assert.ok(result.groupsFailed > 0);
+  assert.ok(tabs.every(tab => tab.groupId !== -1));
+  assert.deepEqual([result.unplacedTabs, local.foldnex_last_run.tabsUnplaced], [0, 0]);
+  assert.doesNotMatch(describeResult('cleanup', result).text, /left ungrouped/);
+});
+
 test('cleanup with every group refused is failed', async () => {
   const tabs = makeTabs(702, 70200);
   const { local } = installBrowser(tabs);
@@ -146,6 +158,12 @@ test('a rule group whose new name Chrome refuses is not reported as one without 
     state.begin('cleanup', W).finish(result);
     const { recent } = await state.snapshot(W);
     assert.equal(describeResult('cleanup', { ...recent.summary, outcome: recent.outcome }).text, line);
+
+    // The person cleared the name, and Chrome refuses the rule's new colour: the group has none.
+    browser.groups.get(tabs[0].groupId).title = '';
+    browser.local[LearningCache.STORAGE_KEY] = [{ ...rule('Beta')[0], color: 'green' }];
+    const cleared = await quiet(() => executeTabGrouping(W, OPENAI));
+    assert.match(describeResult('cleanup', cleared).text, / 1 group has no name yet\. Try again\.$/);
   } finally {
     provider.restore();
   }
@@ -280,6 +298,13 @@ test('a click after Chrome refused part of a model plan places the whole plan, w
     const first = await quiet(() => executeTabGrouping(713, OPENAI));
     assert.equal(first.outcome, 'partial');
     assert.equal(liveGroupIds(tabs).size, 1);
+    // Refused again, the cleanup counts the same tabs again.
+    const loose = tabs.filter(tab => tab.groupId === -1).length;
+    const line = `1 of 2 groups placed. ${loose} tabs left ungrouped. Try again.`;
+    assert.equal(describeResult('cleanup', first).text, line);
+    const again = await quiet(() => executeTabGrouping(713, OPENAI));
+    assert.equal(again.source, 'plan-upkeep');
+    assert.equal(describeResult('cleanup', again).text, line);
     chrome.tabs.group = group;
     const retry = await quiet(() => executeTabGrouping(713, OPENAI));
     assert.equal(provider.requests.length, 1, 'the retry sends nothing');
@@ -330,6 +355,9 @@ test('a partly applied late grouping reports what exists, is not recorded as app
     assert.equal(result.groupsCreated, offer.groups.length - 1);
     assert.equal(result.groupsAttempted, offer.groups.length);
     assert.match(describeResult('apply', result).text, new RegExp(`${result.groupsCreated} of ${offer.groups.length} groups placed\\. .*Apply again to finish`));
+    // The refused tabs are still in the groups of the local result.
+    const loose = tabs.filter(tab => tab.groupId === -1).length;
+    assert.equal(result.unplacedTabs, loose);
     assert.equal(result.groups.length, result.groupsCreated);
     assert.equal(result.offerKept, true);
     const waiting = await PlanOfferStore.get(707);
@@ -340,8 +368,8 @@ test('a partly applied late grouping reports what exists, is not recorded as app
     const partial = local.foldnex_last_run;
     assert.deepEqual([partial.source, partial.outcome, partial.groupsCreated, partial.groupsAttempted],
       ['plan-offer', 'partial', offer.groups.length - 1, offer.groups.length]);
-    assert.equal(partial.tabsUnplaced, offer.groups[0].tabIds.length);
-    assert.equal(partial.tabsGrouped, tabs.length - partial.tabsUnplaced);
+    assert.equal(partial.tabsUnplaced, loose);
+    assert.equal(partial.tabsGrouped, tabs.length - offer.groups[0].tabIds.length);
 
     const cleanup = await quiet(() => executeTabGrouping(707, OPENAI));
     assert.equal(cleanup.source, 'plan-offer-pending', 'a cleanup points to the offer');
@@ -357,6 +385,43 @@ test('a partly applied late grouping reports what exists, is not recorded as app
     assert.equal(await getPlanOffer(707), null);
     assert.equal(provider.requests.length, 1, 'the paid answer is not asked for again');
   } finally {
+    provider.restore();
+  }
+});
+
+test('a late grouping refused in part counts the loose tabs and the groups that keep their name', async () => {
+  const W = 721;
+  const tabs = makeTabs(W, 72100);
+  const { local } = installBrowser(tabs);
+  const { group: placeTabs } = chrome.tabs;
+  const { update } = chrome.tabGroups;
+  const provider = installProvider({ delayMs: 250 });
+  try {
+    // The local groups are refused, so the offer is for a window without groups.
+    refuseTabs(new Set(tabs.map(tab => tab.id)));
+    await quiet(() => executeTabGrouping(W, OPENAI, { budgetMs: 80 }));
+    assert.ok(await waitFor(async () => Boolean(await PlanOfferStore.get(W))));
+    const offer = await PlanOfferStore.get(W);
+    chrome.tabs.group = placeTabs;
+    refuseTabs(new Set(offer.groups[0].tabIds));
+    const first = await quiet(() => applyPlanOffer(W, OPENAI));
+    const loose = offer.groups[0].tabIds.length;
+    assert.equal(tabs.filter(tab => tab.groupId === -1).length, loose);
+    assert.equal(describeResult('apply', first).text, `1 of 2 groups placed. ${loose} tabs left ungrouped. Apply again to finish.`);
+    assert.equal(local.foldnex_last_run.tabsUnplaced, loose);
+
+    // The other group has another name now, and Chrome does not change it.
+    chrome.tabs.group = placeTabs;
+    const live = tabs.find(tab => tab.groupId !== -1).groupId;
+    await update(live, { title: 'Earlier' });
+    chrome.tabGroups.update = async (id, details) => {
+      if (id === live) throw new Error('Cannot update the group');
+      return update(id, details);
+    };
+    const second = await quiet(() => applyPlanOffer(W, OPENAI));
+    assert.equal(describeResult('apply', second).text, '2 groups placed. 1 group could not be updated. Apply again to finish.');
+  } finally {
+    chrome.tabGroups.update = update;
     provider.restore();
   }
 });

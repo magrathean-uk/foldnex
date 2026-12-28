@@ -16,7 +16,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
 - A repeated cleanup of an unchanged window again says how many tabs are left ungrouped because no group is free. Before, only the first cleanup said so.
-- When Chrome refuses some or all groups, the popup says how many tabs are left ungrouped. After an engine failure, it and Settings no longer say that the tabs were grouped on this device when Chrome refused that too.
+- When Chrome refuses some or all groups, the popup says how many tabs are left ungrouped, and Settings no longer counts tabs that are still in their earlier group. After an engine failure, it and Settings no longer say that the tabs were grouped on this device when Chrome refused that too.
 - When Chrome refuses a new name or colour for a group that already has a name, the popup says that the group could not be updated. Before, it said that the group had no name.
 
 ## 2026.12.2

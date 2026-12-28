@@ -268,7 +268,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);
           stale.push(...group.tabIds);
           titleFailed++;
-          titlesKept++;
+          if (shown.title?.trim()) titlesKept++;
         }
       }
     }
@@ -445,7 +445,7 @@ function matchLiveGroups(groups, liveTabMap, liveGroups) {
  * pinned meanwhile are skipped. After any trouble the window is read again, so
  * `created`, `confirmedTabs` and `placedGroups` describe the strip as Chrome
  * holds it, not what was requested, and `leftOut` counts the planned tabs that
- * are still open without their group, of which `leftUngrouped` are in no group.
+ * are still open and in no group.
  * `liveTabs` is a snapshot the caller has just verified, with the `liveGroups`
  * it read before it; otherwise the window is read here. No `liveGroups` at all
  * ([]) makes every group a new one.
@@ -594,7 +594,6 @@ export async function placeGroups(finalGroups, windowId, {
   let placed = made;
   let confirmedGroups = made.length;
   let leftOut = 0;
-  let leftUngrouped = 0;
   if (groupsFailed > 0 || titleFailed > 0 || skipped > 0) {
     // Uncertain placement: read the strip again before reporting anything.
     try {
@@ -610,10 +609,9 @@ export async function placeGroups(finalGroups, windowId, {
       confirmedGroups = placed.length;
       titleFailed = placed.filter(entry => !entry.titled).length;
       const confirmed = new Set(placed.flatMap(entry => entry.tabIds));
-      const missing = finalGroups.flatMap(group => group.tabIds || [])
-        .filter(id => byId.has(id) && !byId.get(id).pinned && !confirmed.has(id));
-      leftOut = missing.length;
-      leftUngrouped = missing.filter(id => !inTabGroup(byId.get(id))).length;
+      // A refused tab can still be in the group it was in.
+      leftOut = finalGroups.flatMap(group => group.tabIds || [])
+        .filter(id => byId.has(id) && !byId.get(id).pinned && !confirmed.has(id) && !inTabGroup(byId.get(id))).length;
     } catch { /* keep what Chrome reported */ }
   }
 
@@ -627,7 +625,6 @@ export async function placeGroups(finalGroups, windowId, {
     titlesKept: placed.filter(entry => !entry.titled && entry.named).length,
     confirmedTabs,
     leftOut,
-    leftUngrouped,
     // The planned groups that exist, each with the tabs Chrome confirmed in it.
     placedGroups: placed.map(entry => ({ ...entry.group, tabIds: entry.tabIds })),
     // The strip as placed: each tab with its tab group, and Review Later's.
