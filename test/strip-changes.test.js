@@ -663,6 +663,89 @@ test('new tabs that Chrome refuses are reported and tried again by the next clic
   }
 });
 
+test('a new tab that cannot be read just before its placement is read again, and otherwise tried by the next click', async () => {
+  const W = 853;
+  const tabs = makeTabs(W, 85300, { count: 40 });
+  const browser = installBrowser(tabs);
+  const provider = installProvider();
+  /** Chrome refuses the reads of the new tabs this many times: one by one, or as the window's list read after its groups. */
+  const failReads = (ids, times) => {
+    const { get, query } = chrome.tabs;
+    const { query: queryGroups } = chrome.tabGroups;
+    let left = 0;
+    const fail = () => { left--; throw new Error('Synthetic read failure'); };
+    chrome.tabGroups.query = async details => { const groups = await queryGroups(details); left ||= times; times = 0; return groups; };
+    chrome.tabs.get = async id => (left > 0 && ids.includes(id) ? fail() : get(id));
+    chrome.tabs.query = async details => (left > 0 ? fail() : query(details));
+  };
+  const click = async (times = 0, ids = []) => {
+    const { tabs: { get, query }, tabGroups: { query: queryGroups } } = chrome;
+    try {
+      return await quiet(() => executeTabGrouping(W, OPENAI, { onPhase: ({ phase }) => { if (phase === 'placing' && times > 0) failReads(ids, times); } }));
+    } finally {
+      Object.assign(chrome.tabs, { get, query });
+      chrome.tabGroups.query = queryGroups;
+    }
+  };
+  const applied = async () => (await WindowPlanStore.get(W)).applied;
+  try {
+    await click();
+    const first = addTab(tabs, 85390, 'React hooks reference testing guide');
+    const once = await click(1, [first.id]);
+    assert.deepEqual([once.outcome, once.upkeepAttached, once.upkeepFailed], ['complete', 1, 0]);
+    assert.equal(first.groupId, tabs[0].groupId);
+
+    const second = addTab(tabs, 85391, 'React hooks reference testing guide');
+    const failed = await click(2, [second.id]);
+    assert.deepEqual([failed.source, failed.outcome, failed.upkeepFailed], ['plan-upkeep', 'failed', 1]);
+    assert.equal(second.groupId, -1);
+    assert.equal((await applied()).tabSet, '', 'the plan is not stored as one that fits this window');
+
+    const next = await click();
+    assert.deepEqual([next.outcome, next.upkeepAttached], ['complete', 1]);
+    assert.equal(second.groupId, tabs[0].groupId);
+    assert.notEqual((await applied()).tabSet, '');
+    assert.equal(provider.requests.length, 1);
+    assert.equal(browser.calls.pinned.length, 0);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a rule group whose new name Chrome refuses leaves no record, and follows its rule at the next click', async () => {
+  const W = 854;
+  const tabs = makeTabs(W, 85400, { count: 20 });
+  const browser = installBrowser(tabs);
+  const provider = installProvider();
+  const saveRule = async category => {
+    browser.local[LearningCache.STORAGE_KEY] = tabs.slice(0, 2).map(tab => ({
+      pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category, color: 'blue', source: 'manual_rule', confidence: 1, userOverride: true
+    }));
+    await ExactResultCache.clear();
+  };
+  try {
+    await LearningCache.ensureSchema();
+    await saveRule('Acme');
+    await executeTabGrouping(W, OPENAI);
+    const { groupId } = tabs[0];
+    const record = `foldnex_expected_group_update_${groupId}`;
+    delete browser.session[record];
+    await saveRule('ACME');
+    const { update } = chrome.tabGroups;
+    chrome.tabGroups.update = async () => { throw new Error('Synthetic refusal'); };
+    const refused = await quiet(() => executeTabGrouping(W, OPENAI));
+    assert.equal(refused.titlesFailed, 1);
+    assert.equal(titleOf(browser, tabs[0]), 'Acme');
+    assert.equal(browser.session[record], undefined);
+    chrome.tabGroups.update = update;
+    await executeTabGrouping(W, OPENAI);
+    assert.equal(tabs[0].groupId, groupId);
+    assert.equal(titleOf(browser, tabs[0]), 'ACME');
+  } finally {
+    provider.restore();
+  }
+});
+
 test('a new tab that closes just before upkeep places it does not keep the others out', async () => {
   const W = 851;
   const tabs = makeTabs(W, 85100, { count: 20 });

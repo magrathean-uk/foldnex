@@ -5,7 +5,7 @@
  */
 
 import { CHROME_GROUP_COLORS, MAX_GROUPS } from './group-policy.js';
-import { markProgrammaticGroupUpdate } from './group-state.js';
+import { markProgrammaticGroupUpdate, retireProgrammaticGroupUpdate } from './group-state.js';
 import { isLockedGroup, isReviewGroup, REVIEW_GROUP_NAME } from './planner.js';
 
 // A change refused while the user drags a tab is tried again this often, up to
@@ -91,10 +91,9 @@ export function isDragRefusal(err) {
   return /tabs cannot be (?:edited|queried) right now|user may be dragging a tab/i.test(String(err?.message || ''));
 }
 
-/** For a failed tab read: null for a closed tab; a drag refusal is thrown on, as the tab still exists. */
-function goneUnlessDragged(err) {
-  if (isDragRefusal(err)) throw err;
-  return null;
+/** After a refused title or colour. If the record cannot be dropped either, it expires. */
+async function forgetRefusedUpdate(groupId, incognito) {
+  await retireProgrammaticGroupUpdate(groupId, { incognito }).catch(() => {});
 }
 
 /**
@@ -247,8 +246,11 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
   // Each candidate is read again just before its placement: still in this
   // window and still where it was, otherwise the user moved it and it stays.
   const inPlace = tab => (ungrouped(tab) ? ungrouped(liveById.get(tab.id)) : tab.groupId === liveById.get(tab.id).groupId);
-  const stillThere = async (ids, unread = () => null) => (await Promise.all(ids.map(id => chrome.tabs.get(id).catch(unread))))
-    .filter(tab => tab && tab.windowId === windowId && !tab.pinned && inPlace(tab)).map(tab => tab.id);
+  // The window lists them all, so a failed read is not taken for a closed tab.
+  const stillThere = async ids => {
+    const now = new Map((await chrome.tabs.query({ windowId })).map(tab => [tab.id, tab]));
+    return ids.filter(id => now.has(id) && !now.get(id).pinned && inPlace(now.get(id)));
+  };
   for (const [index, group] of groups.entries()) {
     const liveId = liveFor.get(index);
     const update = ours.has(liveId) && isLockedGroup(group) && updates.find(({ to }) => sameName(to[0], group.name));
@@ -265,6 +267,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
           await edit(() => chrome.tabGroups.update(liveId, { title, color }));
         } catch (error) {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);
+          await forgetRefusedUpdate(liveId, incognito);
           stale.push(...group.tabIds);
           titleFailed++;
         }
@@ -273,14 +276,21 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
     const candidates = group.tabIds.filter(id => liveById.has(id)
       && !(Number.isInteger(liveId) && liveById.get(id).groupId === liveId) && movesNow(liveById.get(id)));
     if (candidates.length === 0) continue;
-    const ids = await stillThere(candidates);
+    const readCandidates = () => edit(() => stillThere(candidates));
+    const ids = await readCandidates().catch(readCandidates).catch(() => null);
+    if (ids === null) {
+      // Nobody knows where they are now, so the work is not done: the next click tries again.
+      console.warn('[Foldnex] Could not read the tabs for a group.');
+      refused.push(...candidates);
+      continue;
+    }
     if (ids.length === 0) continue;
     if (Number.isInteger(liveId)) {
       let joining = ids;
       const join = async recheck => {
         if (recheck) {
           // The user may have placed a tab, or moved the group to another window, meanwhile.
-          joining = await stillThere(ids, goneUnlessDragged);
+          joining = await stillThere(ids);
           if (joining.length === 0) return;
           const here = await chrome.tabGroups.query({ windowId });
           if (!here.some(item => item.id === liveId)) throw new Error('The group is no longer in this window');
@@ -580,6 +590,7 @@ export async function placeGroups(finalGroups, windowId, {
       } catch (retryErr) {
         titled = false;
         titleFailed++;
+        await forgetRefusedUpdate(groupId, incognito);
         console.error('[Foldnex] A group title could not be set:', retryErr?.message);
       }
     }
