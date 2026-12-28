@@ -109,10 +109,13 @@ function upkeepLine(r) {
 function shortfall(r) {
   const created = whole(r.groupsCreated);
   const total = Math.max(whole(r.groupsAttempted), created);
-  const unnamed = whole(r.titlesFailed);
+  // Chrome refused the name and colour: a group that was there keeps those it had.
+  const notUpdated = Math.min(whole(r.titlesKept), whole(r.titlesFailed));
+  const unnamed = whole(r.titlesFailed) - notUpdated;
   const loose = whole(r.unplacedTabs) - whole(r.ungroupFailed);
   const missing = [
     unnamed > 0 ? `${plural(unnamed, 'group has', 'groups have')} no name yet.` : '',
+    notUpdated > 0 ? `${plural(notUpdated, 'group', 'groups')} could not be updated.` : '',
     whole(r.upkeepFailed) > 0 ? `${plural(whole(r.upkeepFailed), 'new tab', 'new tabs')} could not be added.` : '',
     whole(r.ungroupFailed) > 0 ? `${plural(whole(r.ungroupFailed), 'tab', 'tabs')} could not be ungrouped.` : '',
     r.source !== 'plan-upkeep' && loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped.` : ''

@@ -332,6 +332,9 @@ test('minor 2: diagnostics show a plan run as a model run', async () => {
   assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider reported that a rate limit, a quota or the credit is used up');
   await options.updateRun({ ...run, source: 'plan-failed', fallbackCode: null });
   assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The reason was not recorded');
+  // Chrome refused the local groups as well.
+  await options.updateRun({ ...run, source: 'offline-fallback', outcome: 'failed', fallbackCode: 'timeout' });
+  assert.equal(options.byId('diagFallback').textContent, 'Tried local grouping instead: The provider took too long');
 });
 
 test('a cleanup that Chrome applied in part or refused does not read as a normal result', async () => {

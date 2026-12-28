@@ -770,6 +770,9 @@ async function planByTask(run, { onPlanOffer, onPlanFailed }) {
     : await settleGroups(choice.groups, tabs, { incognito, keepUserGroups: choice.source === 'stored-plan' });
   // A tab with no slot of its own can have a place beside its other half.
   const placedIds = new Set(groups.flatMap(group => group.tabIds));
+  // A kept or stored plan holds only its groups, so who has no slot is worked out again.
+  const unplacedTabIds = kept || choice.source === 'stored-plan'
+    ? waitingForSlot(tabs, groups, stored) : choice.unplacedTabIds.filter(id => !placedIds.has(id));
 
   // Fixed codes only: the descriptions name groups, so they are never kept.
   const quality = assessGroupingQuality(groups, tabs);
@@ -790,7 +793,7 @@ async function planByTask(run, { onPlanOffer, onPlanFailed }) {
     groups,
     upkeep,
     stored,
-    unplacedTabIds: choice.unplacedTabIds.filter(id => !placedIds.has(id)),
+    unplacedTabIds,
     qualityAssessed: true,
     qualityFlags,
     qualityCodes: quality.codes,
@@ -890,18 +893,27 @@ async function planAnew(run, binding, { onPlanOffer, onPlanFailed }) {
 }
 
 /**
+ * The tabs of an unchanged window that are in none of these groups because they
+ * have not found a slot yet. One that the last model plan knows was taken out
+ * of its group by the person.
+ */
+function waitingForSlot(tabs, groups, { base, fingerprints }) {
+  const placed = new Set(groups.flatMap(group => group.tabIds));
+  const knownPages = new Map(base?.tabs);
+  return tabs
+    .filter(tab => !placed.has(tab.id) && !(knownPages.has(tab.id) && knownPages.get(tab.id) === fingerprints.get(tab.id).slice(0, DIGEST_CHARS)))
+    .map(tab => tab.id);
+}
+
+/**
  * The model plan that later upkeep counts against. The last one for this engine
  * scope survives a failed, late or review-only click; a click on another scope
  * or engine ends it. New tabs then join the groups as the person has them.
  */
 function baseAfter({ tabs, locked, kept }, { binding, fingerprints, base }, choice, groups) {
   if (!binding || !(choice.planApplied || choice.source === 'exact-cache' || (kept && base))) return base;
-  // In a kept strip, a tab without a group that the plan does not know has not
-  // found a slot yet, so later clicks go on trying to place it.
-  const knownPages = new Map(base?.tabs);
-  const waiting = kept
-    ? tabs.filter(tab => !inTabGroup(tab) && knownPages.get(tab.id) !== fingerprints.get(tab.id).slice(0, DIGEST_CHARS)).map(tab => tab.id)
-    : [];
+  // In a kept strip, later clicks go on trying to place these.
+  const waiting = kept ? waitingForSlot(tabs, groups, { base, fingerprints }) : [];
   return { scope: binding.scope, ...planBase(groups, fingerprints, locked, waiting) };
 }
 
@@ -936,8 +948,10 @@ async function placePlan(run, plan) {
     failed: 0,
     skipped: 0,
     titleFailed: 0,
+    titlesKept: 0,
     ungroupFailed: 0,
     leftOut: 0,
+    leftUngrouped: 0,
     refused: 0,
     attached: upkeep?.attached ?? 0,
     review: upkeep?.review ?? 0,
@@ -954,6 +968,7 @@ async function placePlan(run, plan) {
       attempted: onStrip.attempted,
       failed: onStrip.failed,
       titleFailed: onStrip.titleFailed,
+      titlesKept: onStrip.titlesKept,
       confirmedTabs: onStrip.confirmedTabs,
       attached: onStrip.attached,
       review: onStrip.review,
@@ -987,9 +1002,14 @@ async function placePlan(run, plan) {
     });
   }
 
-  // Tabs reported as ungrouped (no free slot) leave any group they were in;
-  // upkeep never takes a tab out of a group.
-  if (placed.unplacedTabIds.length > 0 && !upkeep) placed.ungroupFailed = await ungroupTabs(placed.unplacedTabIds, windowId, edit);
+  // Tabs reported as ungrouped (no free slot) leave any group they were in.
+  // Upkeep never takes a tab out of a group, nor does a kept or stored plan: the
+  // person or Auto-group can have found a place for the tab since.
+  if (placed.unplacedTabIds.length > 0 && (kept || plan.source === 'stored-plan')) {
+    const now = await chrome.tabs.query({ windowId }).catch(() => run.tabs);
+    const loose = new Set(now.filter(tab => !inTabGroup(tab)).map(tab => tab.id));
+    placed.unplacedTabIds = placed.unplacedTabIds.filter(id => loose.has(id));
+  } else if (placed.unplacedTabIds.length > 0 && !upkeep) placed.ungroupFailed = await ungroupTabs(placed.unplacedTabIds, windowId, edit);
   // A late plan's offer is checked against the membership the local result left.
   if (latePlan) {
     const now = await chrome.tabs.query({ windowId });
@@ -1123,6 +1143,7 @@ async function finishRun(run, plan, placed) {
     groupsFailed: placed.failed,
     groupsSkipped: placed.skipped,
     titlesFailed: placed.titleFailed,
+    titlesKept: placed.titlesKept,
     tabsConfirmed: placed.confirmedTabs,
     upkeepFailed: placed.refused,
     ungroupFailed: placed.ungroupFailed,
@@ -1149,7 +1170,7 @@ async function finishRun(run, plan, placed) {
     planPending: plan.source === 'plan-pending',
     planReviewOnly: plan.planReviewOnly,
     unplacedTabIds: placed.unplacedTabIds,
-    unplacedTabs: placed.unplacedTabIds.length,
+    unplacedTabs: placed.unplacedTabIds.length + placed.leftUngrouped,
     planEngine,
     localEmbedding: plan.localEmbedding,
     upkeepAttached: placed.attached,

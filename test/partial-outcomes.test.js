@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ExactResultCache, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
+import { ExactResultCache, LearningCache, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, changeOutcome, executeTabGrouping, getPlanOffer, ungroupAllTabs } from '../src/grouper.js';
+import { createOperationTracker } from '../src/operation-state.js';
 import { describeResult } from '../src/result-text.js';
 
 import { installBrowser, makeTabs, OPENAI, installProvider, waitFor } from './plan-harness.js';
@@ -55,6 +56,9 @@ test('cleanup with one group refused is partial and counts only confirmed groups
   assert.ok(result.plannedGroups.length === total);
   assert.equal(liveGroupIds(tabs).size, total - 1);
   assert.match(describeResult('cleanup', result).text, new RegExp(`^${total - 1} of ${total} groups placed\\.`));
+  const ungrouped = tabs.filter(tab => tab.groupId === -1).length;
+  assert.equal(result.unplacedTabs, ungrouped);
+  assert.match(describeResult('cleanup', result).text, new RegExp(` ${ungrouped} tabs? left ungrouped\\.`));
   const record = local.foldnex_last_run;
   assert.equal(record.outcome, 'partial');
   assert.equal(record.groupsCreated, total - 1);
@@ -75,6 +79,8 @@ test('cleanup with every group refused is failed', async () => {
   assert.equal(local.foldnex_last_run.outcome, 'failed');
   assert.equal(local.foldnex_last_run.tabsGrouped, 0);
   assert.equal(local.foldnex_last_run.tabsUnplaced, tabs.length);
+  assert.deepEqual(describeResult('cleanup', result),
+    { type: 'error', text: `Chrome refused the grouping, so no groups were created. ${tabs.length} tabs left ungrouped. Try again.` });
 });
 
 test('a refused title update is reported, not counted as a clean group', async () => {
@@ -85,6 +91,64 @@ test('a refused title update is reported, not counted as a clean group', async (
   assert.notEqual(result.outcome, 'complete');
   assert.ok(result.titlesFailed > 0);
   assert.equal(local.foldnex_last_run.outcome, result.outcome);
+});
+
+test('one refused update is told apart: a new group has no name, one that was there keeps its earlier name', async () => {
+  const W = 719;
+  const tabs = makeTabs(W, 71900);
+  const browser = installBrowser(tabs);
+  const { update } = chrome.tabGroups;
+  const refuseFirst = () => {
+    let refused = null;
+    chrome.tabGroups.update = async (id, details) => {
+      refused ??= id;
+      if (id === refused) throw new Error('Cannot update the group');
+      return update(id, details);
+    };
+  };
+  const unnamed = () => [...liveGroupIds(tabs)].filter(id => !browser.groups.get(id).title).length;
+
+  refuseFirst();
+  const made = await quiet(() => executeTabGrouping(W, OFFLINE));
+  assert.deepEqual([made.outcome, made.titlesFailed, made.titlesKept, unnamed()], ['partial', 1, 0, 1]);
+  assert.match(describeResult('cleanup', made).text, /^\d+ groups placed\. 1 group has no name yet\. Try again\.$/);
+
+  // The same groups under older names, and one of them cannot be renamed.
+  for (const id of liveGroupIds(tabs)) await update(id, { title: `Earlier ${id}` });
+  refuseFirst();
+  const kept = await quiet(() => executeTabGrouping(W, OFFLINE));
+  assert.deepEqual([kept.outcome, kept.titlesFailed, kept.titlesKept, unnamed()], ['partial', 1, 1, 0]);
+  assert.equal([...liveGroupIds(tabs)].filter(id => browser.groups.get(id).title === `Earlier ${id}`).length, 1);
+  assert.match(describeResult('cleanup', kept).text, /^\d+ groups placed\. 1 group could not be updated\. Try again\.$/);
+  chrome.tabGroups.update = update;
+});
+
+test('a rule group whose new name Chrome refuses is not reported as one without a name', async () => {
+  const W = 720;
+  const tabs = makeTabs(W, 72000, { count: 20 });
+  const browser = installBrowser(tabs);
+  const provider = installProvider();
+  const rule = category => [{ pattern: `${new URL(tabs[0].url).hostname.replace(/^www\./, '')}/*`, category, color: 'red', source: 'manual_rule', confidence: 1, userOverride: true }];
+  try {
+    await LearningCache.ensureSchema();
+    browser.local[LearningCache.STORAGE_KEY] = rule('Acme');
+    await executeTabGrouping(W, OPENAI);
+    browser.local[LearningCache.STORAGE_KEY] = rule('Beta');
+    chrome.tabGroups.update = async () => { throw new Error('Cannot update the group'); };
+    const result = await quiet(() => executeTabGrouping(W, OPENAI));
+    assert.deepEqual([result.source, result.outcome], ['plan-upkeep', 'partial']);
+    assert.equal(browser.groups.get(tabs[0].groupId).title, 'Acme', 'it keeps its name');
+    const line = 'Kept the groups; no request sent. 1 group could not be updated. Try again.';
+    assert.equal(describeResult('cleanup', result).text, line);
+
+    // A popup opened later reads the worker's summary and says the same.
+    const state = createOperationTracker({ isPrivate: async () => false });
+    state.begin('cleanup', W).finish(result);
+    const { recent } = await state.snapshot(W);
+    assert.equal(describeResult('cleanup', { ...recent.summary, outcome: recent.outcome }).text, line);
+  } finally {
+    provider.restore();
+  }
 });
 
 test('a vanished tab is skipped, not failed, and not counted', async () => {

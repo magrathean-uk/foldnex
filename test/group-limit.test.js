@@ -5,8 +5,9 @@ import test from 'node:test';
 
 import { LearningCache } from '../src/cache-engine.js';
 import { executeTabGrouping } from '../src/grouper.js';
+import { describeResult } from '../src/result-text.js';
 
-import { installBrowser, makeTabs } from './plan-harness.js';
+import { installBrowser, installProvider, makeTabs, OPENAI } from './plan-harness.js';
 
 const OFFLINE = { provider: 'offline', groupingStrategy: 'task' };
 
@@ -18,7 +19,7 @@ async function withRules(windowId, count) {
   local[LearningCache.STORAGE_KEY] = tabs.slice(0, count).map((tab, index) => ({
     pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category: `Rule ${index}`, source: 'manual_rule', confidence: 1, userOverride: true
   }));
-  return { result: await executeTabGrouping(windowId, OFFLINE), run: local.foldnex_last_run };
+  return { result: await executeTabGrouping(windowId, OFFLINE), run: local.foldnex_last_run, tabs, local };
 }
 
 test('a By task cleanup of eleven groups is reported as too many, one of ten is not', async () => {
@@ -33,4 +34,83 @@ test('a By task cleanup of eleven groups is reported as too many, one of ten is 
   assert.equal(ten.result.groups.length, 10);
   assert.deepEqual(ten.result.qualityCodes, []);
   assert.equal(ten.result.unplacedTabs, 2);
+});
+
+const loose = tabs => tabs.filter(tab => tab.groupId === -1).length;
+
+test('an unchanged full window reports the tabs without a slot at every cleanup', async () => {
+  const { result: first, tabs, local } = await withRules(803, 10);
+  assert.deepEqual([first.unplacedTabs, loose(tabs)], [2, 2]);
+  const again = await executeTabGrouping(803, OFFLINE);
+  assert.deepEqual([again.unplacedTabs, loose(tabs), local.foldnex_last_run.tabsUnplaced], [2, 2, 2]);
+
+  // The person moves a tab between two groups: their groups are kept, and the count too.
+  tabs[0].groupId = tabs[1].groupId;
+  const kept = await executeTabGrouping(803, OFFLINE);
+  assert.deepEqual([kept.source, kept.unplacedTabs, loose(tabs), local.foldnex_last_run.tabsUnplaced], ['kept-changes', 2, 2, 2]);
+  assert.match(describeResult('cleanup', kept).text, / 2 tabs left ungrouped\.$/);
+});
+
+const tenFolders = rows => ({ folders: Array.from({ length: 10 }, (_, index) => ({
+  name: `Topic ${'ABCDEFGHIJ'[index]}`, ids: rows.map(([id]) => id).filter(id => id % 10 === index)
+})) });
+
+function addTab(tabs, id, title) {
+  const tab = { ...makeTabs(tabs[0].windowId, id, { count: 1 })[0], active: false, index: tabs.length, title };
+  tabs.push(tab);
+  return tab;
+}
+
+test('a model plan that is brought back or kept reports the tabs without a slot again', async () => {
+  const W = 805;
+  const tabs = makeTabs(W, 80500, { count: 40 });
+  const { local } = installBrowser(tabs);
+  const provider = installProvider({ answer: tenFolders });
+  const click = async () => {
+    const result = await executeTabGrouping(W, OPENAI);
+    assert.equal(result.unplacedTabs, loose(tabs));
+    assert.equal(local.foldnex_last_run.tabsUnplaced, loose(tabs));
+    return result;
+  };
+  try {
+    await click();
+    addTab(tabs, 80590, 'Sourdough starter hydration');
+    const second = addTab(tabs, 80591, 'Municipal swimming timetable');
+    assert.deepEqual([(await click()).source, loose(tabs)], ['plan-upkeep', 2]);
+    for (let repeat = 0; repeat < 2; repeat++) {
+      const again = await click();
+      assert.deepEqual([again.source, again.unplacedTabs], ['stored-plan', 2]);
+      assert.equal(describeResult('cleanup', again).text,
+        'Reused the earlier grouping for unchanged tabs; nothing was sent. 2 tabs left ungrouped.');
+    }
+
+    tabs[0].groupId = tabs[1].groupId;
+    const kept = await click();
+    assert.deepEqual([kept.source, kept.unplacedTabs], ['kept-changes', 2]);
+
+    // One of them gets a group from the person: it is neither taken out nor counted.
+    const own = await chrome.tabs.group({ tabIds: [second.id], createProperties: { windowId: W } });
+    const placed = await click();
+    assert.deepEqual([placed.source, second.groupId, placed.unplacedTabs], ['stored-plan', own, 1]);
+    assert.equal(provider.requests.length, 1);
+  } finally {
+    provider.restore();
+  }
+});
+
+test('a tab the person took out of a group is not reported as one without a slot', async () => {
+  const W = 806;
+  const tabs = makeTabs(W, 80600, { count: 40 });
+  installBrowser(tabs);
+  const provider = installProvider();
+  try {
+    await executeTabGrouping(W, OPENAI);
+    tabs[8].groupId = -1;
+    addTab(tabs, 80690, 'React hooks testing guide');
+    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'plan-upkeep');
+    const again = await executeTabGrouping(W, OPENAI);
+    assert.deepEqual([again.source, again.unplacedTabs, tabs[8].groupId], ['stored-plan', 0, -1]);
+  } finally {
+    provider.restore();
+  }
 });
