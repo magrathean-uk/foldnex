@@ -257,7 +257,7 @@
                 <div><dt>OpenAI service tiers</dt><dd id="usageTiers">–</dd></div>
                 <div><dt>Usage coverage</dt><dd id="usageCoverage">–</dd></div>
               </dl>
-              <div class="note">Running totals, separate from the last cleanup. Each HTTP attempt Foldnex sends counts once, so a retry inside one plan adds two attempts here but belongs to one cleanup. Cleanup and connection-test attempts are included, failed and late ones too, with the tokens the provider reports; an attempt with no reported usage is counted as unknown, not zero. Model lists and Incognito cleanups are not counted. Totals accumulate until cleared. Titles, URLs, prompts and keys are never stored here.</div>
+              <div class="note">Running totals, separate from the last cleanup. Each HTTP attempt Foldnex sends counts once, so a retry inside one plan adds two attempts here but belongs to one cleanup. Cleanup and connection-test attempts are included, failed and late ones too unless Chrome's storage does not answer in time, with the tokens the provider reports; an attempt with no reported usage is counted as unknown, not zero. Model lists and Incognito cleanups are not counted. Totals accumulate until cleared. Titles, URLs, prompts and keys are never stored here.</div>
               <div class="act act-quiet">
                 <button id="btnClearProviderUsage" class="lnk lnk-danger" type="button">Clear provider usage</button>
                 <span class="form-help">Clears only these totals. The last cleanup is kept.</span>

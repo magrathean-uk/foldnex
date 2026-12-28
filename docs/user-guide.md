@@ -137,7 +137,7 @@ After a click or a shortcut the toolbar icon shows a badge for a few seconds. Po
 
 If the key or Chrome's access is what stopped the engine, a click on the icon or a shortcut also opens Settings, once until Chrome restarts.
 
-**Last cleanup** says in plain words what the cleanup did, what Chrome applied, the tokens, the time taken and why an engine was not used. **Provider request usage since last cleared** counts every cleanup and test request Foldnex starts, including failed and late ones. Model lists and incognito cleanups do not count. It stores counts and reported tokens, not tab content, prompts, responses or credentials, and is not a bill.
+**Last cleanup** says in plain words what the cleanup did, what Chrome applied, the tokens, the time taken and why an engine was not used. **Provider request usage since last cleared** counts every cleanup and test request Foldnex starts, including failed and late ones, unless Chrome's storage fails or does not answer in time. Model lists and incognito cleanups do not count. It stores counts and reported tokens, not tab content, prompts, responses or credentials, and is not a bill.
 
 ![Behaviour controls](../store-assets/screenshots/05-behaviour.png)
 
