@@ -312,6 +312,36 @@ test('an address that cannot be removed does not undo a later choice of OpenAI',
   assert.equal(state.sync.provider, 'openai');
 });
 
+test('an address left beside another engine does not undo a later choice of OpenAI', async t => {
+  const { state, module } = await settingsHarness(t, { sync: { provider: 'groq', openaiBaseUrl: 'https://proxy.example.com/v1' } });
+  const remove = globalThis.chrome.storage.sync.remove;
+  globalThis.chrome.storage.sync.remove = async () => { throw new Error('injected remove error'); };
+  assert.equal((await module.loadSettings()).provider, 'groq');
+  assert.equal(state.sync.openaiBaseUrl, 'https://proxy.example.com/v1');
+  await module.saveEngineChoice({ provider: 'openai', setupChoice: 'cloud' });
+  const kept = await module.loadSettings();
+  assert.equal(kept.provider, 'openai');
+  assert.equal(kept[module.OPENAI_ADDRESS_NOTICE_KEY], undefined);
+  globalThis.chrome.storage.sync.remove = remove;
+  await module.loadSettings();
+  assert.deepEqual(state.sync, { provider: 'openai', setupChoice: 'cloud' });
+});
+
+test('a choice whose record is refused is saved, says so, and reads back as it is stored', async t => {
+  const { state, module } = await settingsHarness(t, { sync: { provider: 'offline', groupingStrategy: 'task' }, local: { foldnex_engine_here_v1: { provider: 'offline', groupingStrategy: 'task' } } });
+  let told = 0;
+  const onUnrecorded = () => { told++; };
+  await module.saveEngineChoice({ provider: 'groq' }, { onUnrecorded });
+  assert.equal(told, 0);
+  state.localSetHook = async () => { throw new Error('injected write error'); };
+  assert.equal(await module.saveEngineChoice({ provider: 'openai' }, { onUnrecorded }), true);
+  await module.saveGroupingStrategy('site', { onUnrecorded });
+  assert.equal(told, 2);
+  assert.deepEqual(await module.readEngineChoice(), {
+    provider: 'openai', groupingStrategy: 'site', [module.ENGINE_HERE_KEY]: { provider: 'groq', groupingStrategy: 'task' }
+  });
+});
+
 test('an engine chosen elsewhere before the OpenAI address is retired is kept, without a notice', async t => {
   const { state, module } = await settingsHarness(t, { sync: { provider: 'openai', openaiBaseUrl: 'https://proxy.example.com/v1' } });
   const held = holdSyncRead(state, 1);

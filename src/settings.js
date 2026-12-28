@@ -107,6 +107,16 @@ async function retireOpenaiAddress(preferences) {
   await removeBestEffort(chrome.storage.sync, [RETIRED_OPENAI_ADDRESS]);
 }
 
+/**
+ * Written with a deliberate choice of OpenAI: an old address that could not be
+ * removed while another engine was in use would otherwise undo the choice at the
+ * next load, which removes the empty value.
+ */
+async function emptiedOpenaiAddress() {
+  const saved = await chrome.storage.sync.get(RETIRED_OPENAI_ADDRESS);
+  return saved[RETIRED_OPENAI_ADDRESS] ? { [RETIRED_OPENAI_ADDRESS]: '' } : {};
+}
+
 // The engine and the strategy that the person last chose or confirmed on this
 // computer: { provider, groupingStrategy }. The settings themselves follow them
 // through Chrome Sync, but a choice made on another computer must not start
@@ -140,13 +150,25 @@ async function writeEngineHere(provider, groupingStrategy) {
   });
 }
 
-/** What follows a choice that is saved already. Without its record the engine asks to be confirmed, so a failure is only logged. */
-async function afterChoice(task) {
+/**
+ * What follows a choice that is saved already. Without its record the engine asks
+ * to be confirmed, so a failure is logged and told to `onUnrecorded`, not thrown.
+ */
+async function afterChoice(task, onUnrecorded) {
   try {
     await task();
   } catch (error) {
     console.warn('[Foldnex] Could not note the engine chosen on this computer:', error?.message);
+    onUnrecorded?.();
   }
+}
+
+/** The saved engine and strategy with the record of this computer: what engineToConfirm and settingsHere need. */
+export async function readEngineChoice() {
+  const [saved, local] = await Promise.all([
+    chrome.storage.sync.get(['provider', 'groupingStrategy']), chrome.storage.local.get(ENGINE_HERE_KEY)
+  ]);
+  return { provider: saved.provider, groupingStrategy: saved.groupingStrategy, [ENGINE_HERE_KEY]: local[ENGINE_HERE_KEY] };
 }
 
 /**
@@ -231,35 +253,36 @@ export function loadSettings() {
  * under the settings lock the Nano move holds, so neither overwrites the other.
  * An engine also counts as chosen on this computer, and answers the notice about
  * a retired OpenAI address. With `ifUnset`, write only when no engine is saved
- * yet (the install default); resolves to whether it wrote.
+ * yet (the install default); resolves to whether it wrote. `onUnrecorded` is
+ * called when the choice is saved but may not count as made on this computer.
  */
-export function saveEngineChoice(values, { ifUnset = false } = {}) {
+export function saveEngineChoice(values, { ifUnset = false, onUnrecorded = null } = {}) {
   return withSecretLock(async () => {
     if (ifUnset) {
       const { provider } = await chrome.storage.sync.get(['provider']);
       if (provider) return false;
     }
-    await chrome.storage.sync.set(values);
+    await chrome.storage.sync.set(values.provider === 'openai' ? { ...values, ...await emptiedOpenaiAddress() } : values);
     if (values.provider) {
       await afterChoice(async () => {
         const saved = await chrome.storage.sync.get(['groupingStrategy', OPENAI_ADDRESS_NOTICE_KEY]);
         await writeEngineHere(values.provider, saved.groupingStrategy);
         if (Object.hasOwn(saved, OPENAI_ADDRESS_NOTICE_KEY)) await chrome.storage.sync.remove(OPENAI_ADDRESS_NOTICE_KEY);
-      });
+      }, onUnrecorded);
     }
     return true;
   });
 }
 
 /** Save the grouping strategy. It counts as chosen on this computer; the engine beside it does so only if it did before. */
-export function saveGroupingStrategy(groupingStrategy) {
+export function saveGroupingStrategy(groupingStrategy, { onUnrecorded = null } = {}) {
   return withSecretLock(async () => {
     await chrome.storage.sync.set({ groupingStrategy });
     await afterChoice(async () => {
       const here = (await chrome.storage.local.get(ENGINE_HERE_KEY))[ENGINE_HERE_KEY];
       const { provider } = here || await chrome.storage.sync.get(['provider']);
       await writeEngineHere(provider, groupingStrategy);
-    });
+    }, onUnrecorded);
   });
 }
 

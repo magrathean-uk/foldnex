@@ -14,6 +14,10 @@ This changelog summarises source changes. A version entry does not establish Chr
 - When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.
+- When Chrome refuses part of a choice, Settings shows the engine that cleanups really use, or none when that cannot be read. When it refuses a choice in the popup, the popup shows the saved one again; before, its button could stay off.
+- OpenAI stays chosen when an old server address that could not be removed is still stored.
+- Choosing another engine ends the loading of the model list before it, and allowing access loads a list once.
+- A connection test result goes when Chrome Sync changes **Priority processing**, because it described the other setting.
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
 
 ## 2026.12.2

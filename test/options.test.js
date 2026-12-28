@@ -137,7 +137,7 @@ async function openOptions({
   sync = { provider: 'openai' }, run = null, usage = {},
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
-  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null, localGetHook = null,
+  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null, localGetHook = null, localSetHook = null, syncRemoveFails = false,
   realRules = null, confirmAnswer = true, confirmPrompts = [], commands = undefined,
   bootFails = false, privateAccess = undefined
 } = {}) {
@@ -166,8 +166,11 @@ async function openOptions({
       else await localGetHook?.([].concat(keys));
       return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter(key => key in store).map(key => [key, store[key]]));
     },
-    async set(values) { if (areaName === 'sync') await syncSetHook?.(values); Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
-    async remove(keys) { for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key]; }
+    async set(values) { await (areaName === 'sync' ? syncSetHook : localSetHook)?.(values); Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
+    async remove(keys) {
+      if (areaName === 'sync' && syncRemoveFails) throw new Error('synthetic remove failure');
+      for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key];
+    }
   });
   const syncArea = makeArea(sync, 'sync');
   const localArea = makeArea(local, 'local');
@@ -180,7 +183,7 @@ async function openOptions({
     describeQualityCode, normaliseQuality,
     ...imported(behaviour),
     ...imported(resultText),
-    URL, Blob,
+    URL, Blob, AbortController,
     // The page's own chrome lives in this context, not in the test's realm.
     requestProviderHostAccess: (provider, baseUrl) => ai.requestProviderHostAccess(provider, baseUrl, permissions),
     hasProviderHostAccess: (provider, baseUrl) => ai.hasProviderHostAccess(provider, baseUrl, permissions),
@@ -192,14 +195,17 @@ async function openOptions({
       ? savedSettingsResponse(++settingsReads, { ...sync, ...local })
       : { ...sync, ...local },
     // The settings lock itself is covered in settings.test.js.
-    saveEngineChoice: async values => {
+    saveEngineChoice: async (values, { onUnrecorded } = {}) => {
       await syncArea.set(values);
-      if (values.provider) await localArea.set({ [ENGINE_HERE_KEY]: { provider: values.provider, groupingStrategy: sync.groupingStrategy || 'task' } });
+      if (values.provider) await localArea.set({ [ENGINE_HERE_KEY]: { provider: values.provider, groupingStrategy: sync.groupingStrategy || 'task' } }).catch(onUnrecorded);
     },
-    saveGroupingStrategy: async groupingStrategy => {
+    saveGroupingStrategy: async (groupingStrategy, { onUnrecorded } = {}) => {
       await syncArea.set({ groupingStrategy });
-      await localArea.set({ [ENGINE_HERE_KEY]: { provider: local[ENGINE_HERE_KEY]?.provider || sync.provider, groupingStrategy } });
+      await localArea.set({ [ENGINE_HERE_KEY]: { provider: local[ENGINE_HERE_KEY]?.provider || sync.provider, groupingStrategy } }).catch(onUnrecorded);
     },
+    readEngineChoice: async () => ({
+      ...await syncArea.get(['provider', 'groupingStrategy']), [ENGINE_HERE_KEY]: undefined, ...await localArea.get(ENGINE_HERE_KEY)
+    }),
     saveProviderSecrets: async values => {
       if (saveSecretsResponse) await saveSecretsResponse(values);
       Object.assign(local, values);
@@ -1885,6 +1891,213 @@ test('a failed engine save restores the saved choice and explains it', async () 
   assert.deepEqual(checked.map(radio => radio.value), ['offline']);
   assert.equal(options.byId('providerSelectorName').textContent, 'Offline smart mode');
   assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+});
+
+const checkedEngines = options => options.root.querySelectorAll('input[name="providerSelect"]').filter(radio => radio.checked).map(radio => radio.value);
+const activeTags = options => options.byId('providerList').querySelectorAll('.engine-tag').filter(tag => tag.textContent === 'Active').length;
+
+test('an engine saved without the record of this computer is shown as cleanups use it, and one click settles it', async () => {
+  let refuse = false;
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
+    localSetHook: values => { if (refuse && values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
+  });
+  refuse = true;
+  await options.selectProvider('groq');
+  assert.equal(options.sync.provider, 'groq');
+  assert.equal(settingsStore.settingsHere({ ...options.sync, ...options.local }).provider, 'offline', 'what a cleanup here uses');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.deepEqual(checkedEngines(options), ['offline']);
+  assert.match(options.byId('toast').textContent, /^Groq is saved, but Chrome did not store that it was chosen on this computer/);
+  assert.match(options.byId('engineNoticeText').textContent, /^Groq is saved for By task, but Chrome did not store/);
+  refuse = false;
+  await options.byId('btnEngineNotice').fire('click');
+  assert.deepEqual({ ...options.local[ENGINE_HERE_KEY] }, { provider: 'groq', groupingStrategy: 'task' });
+  assert.equal(options.byId('figEngine').textContent, 'Groq');
+  assert.equal(options.byId('engineNotice').classList.contains('hidden'), true);
+});
+
+test('a refused record and a refused read leave the engine unknown until Try again', async () => {
+  let refuse = false;
+  const refused = keys => { if (refuse && [].concat(keys).includes(ENGINE_HERE_KEY)) throw new Error('synthetic storage failure'); };
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
+    localSetHook: values => refused(Object.keys(values)), localGetHook: refused
+  });
+  refuse = true;
+  await options.selectProvider('groq');
+  assert.equal(options.byId('figEngine').textContent, 'Unavailable');
+  assert.deepEqual(checkedEngines(options), []);
+  assert.equal(activeTags(options), 0);
+  assert.equal(options.byId('readFailure').classList.contains('hidden'), false);
+  assert.match(options.byId('toast').textContent, /could not check whether this computer uses it/);
+  // A change reported meanwhile does not say what the unread record is.
+  await options.updateSync({ provider: 'groq' });
+  assert.equal(options.byId('figEngine').textContent, 'Unavailable');
+  refuse = false;
+  await options.byId('btnReadAgain').fire('click');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.deepEqual(checkedEngines(options), ['offline']);
+  assert.equal(options.byId('readFailure').classList.contains('hidden'), true);
+});
+
+test('a key saved for an engine whose record is refused is not reported as the active engine', async () => {
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
+    localSetHook: values => { if (values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
+  });
+  await options.selectProvider('groq');
+  options.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.local.groqApiKey, 'synthetic-groq-key');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.match(options.byId('compatibleSaveStatus').textContent, /^Groq is saved, but Chrome did not store/);
+});
+
+test('By task saved without the record of this computer does not show the cloud engine as in use', async () => {
+  let refuse = false;
+  const options = await openOptions({
+    sync: { provider: 'openai', groupingStrategy: 'site' },
+    storedLocal: { openaiApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'site' } },
+    localSetHook: values => { if (refuse && values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
+  });
+  refuse = true;
+  const strategies = options.root.querySelectorAll('input[name="groupingStrategy"]');
+  strategies.forEach(input => { input.checked = input.value === 'task'; });
+  await strategies.find(input => input.value === 'task').fire('change');
+  assert.equal(options.sync.groupingStrategy, 'task');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.match(options.byId('toast').textContent, /^By task is saved, but Chrome did not store/);
+});
+
+test('two choices that both fail show the stored engine, not the first unsaved one', async () => {
+  const waits = [];
+  let hold = false;
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', xaiApiKey: 'synthetic-key' },
+    syncSetHook: () => { if (hold) { const wait = deferred(); waits.push(wait); return wait.promise.then(() => { throw new Error('quota'); }); } }
+  });
+  hold = true;
+  const first = options.selectProvider('groq');
+  await flush();
+  const second = options.selectProvider('xai');
+  await flush();
+  waits[0].resolve();
+  await first;
+  assert.deepEqual(checkedEngines(options), ['xai'], 'the older failure leaves the newer choice alone');
+  waits[1].resolve();
+  await second;
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.deepEqual(checkedEngines(options), ['offline']);
+});
+
+test('a switch that Chrome neither saves nor reads closes until Try again', async () => {
+  let refuse = false;
+  const fail = () => { if (refuse) throw new Error('synthetic storage failure'); };
+  const options = await openOptions({ sync: { provider: 'offline' }, syncSetHook: fail, syncGetHook: fail });
+  refuse = true;
+  options.byId('prefAutoGroup').checked = true;
+  await options.byId('prefAutoGroup').fire('change');
+  assert.equal(options.byId('prefAutoGroup').disabled, true);
+  assert.equal(options.byId('figAutoGroup').textContent, 'Unavailable');
+  refuse = false;
+  await options.byId('btnReadAgain').fire('click');
+  assert.equal(options.byId('prefAutoGroup').disabled, false);
+  assert.equal(options.byId('prefAutoGroup').checked, false);
+  assert.equal(options.byId('figAutoGroup').textContent, 'Off');
+});
+
+for (const [provider, key, page] of [
+  ['gemini_api', 'geminiApiKey', { models: [{ name: 'models/synthetic', supportedGenerationMethods: ['generateContent'] }], nextPageToken: 'more' }],
+  ['anthropic', 'anthropicApiKey', { data: [{ type: 'model', id: 'claude-synthetic' }], has_more: true, last_id: 'claude-synthetic' }]
+]) {
+  test(`another engine chosen while page one of the ${provider} list is pending ends the walk`, async t => {
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const asked = [];
+    const answer = deferred();
+    // The answer still arrives, as one that was already on its way when the request was cancelled.
+    globalThis.fetch = async (url, { signal }) => { asked.push({ url: String(url), signal }); await answer.promise; return { ok: true, status: 200, json: async () => page }; };
+    const options = await openOptions({
+      sync: { provider: 'offline' }, storedLocal: { [key]: 'synthetic-key' },
+      catalogResponse: request => ai.listProviderModels(request.provider, request)
+    });
+    const opening = options.selectProvider(provider);
+    for (let turn = 0; turn < 5; turn++) await flush();
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].signal.aborted, false);
+    await options.selectProvider('offline');
+    assert.equal(asked[0].signal.aborted, true, 'the request itself is cancelled');
+    answer.resolve();
+    await opening;
+    for (let turn = 0; turn < 5; turn++) await flush();
+    assert.equal(asked.length, 1, 'no further page is asked for');
+    assert.equal(options.sync.provider, 'offline');
+    assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  });
+}
+
+for (const grantFirst of [true, false]) {
+  test(`one grant loads the models once, for Refresh models, Save and Test connection (${grantFirst ? 'event before' : 'event after'} the answer)`, async () => {
+    for (const button of ['btnRefreshCompatibleModels', 'btnSaveCompatible', 'btnTestCompatible']) {
+      let granted = false;
+      const added = [];
+      const tell = () => added.forEach(listener => listener());
+      const permissions = {
+        async request() {
+          if (granted) return true;
+          granted = true;
+          if (grantFirst) tell(); else setImmediate(tell);
+          return true;
+        },
+        async contains() { return granted; },
+        onAdded: { addListener: listener => added.push(listener) }, onRemoved: { addListener() {} }
+      };
+      const listed = [];
+      const options = await openOptions({
+        permissions, storedLocal: { openaiApiKey: 'synthetic-key' },
+        catalogResponse: async request => {
+          if (!granted) throw Object.assign(new Error('synthetic'), { code: 'permission' });
+          listed.push(request);
+          await flush();
+          return ['gpt-6'];
+        }
+      });
+      await options.byId(button).fire('click');
+      for (let turn = 0; turn < 8; turn++) await flush();
+      assert.equal(listed.length, 1, button);
+      assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['', 'gpt-6'], button);
+      // A grant for another engine changes nothing for a list that is there.
+      tell();
+      for (let turn = 0; turn < 4; turn++) await flush();
+      assert.equal(listed.length, 1, button);
+      // Without a new grant each click loads the list again.
+      await options.byId(button).fire('click');
+      for (let turn = 0; turn < 8; turn++) await flush();
+      assert.equal(listed.length, 2, button);
+    }
+  });
+}
+
+test('a connection result goes when Chrome Sync changes Priority, and stays when it repeats it', async () => {
+  const options = await openOptions({ sync: { provider: 'openai', openaiPriority: true }, storedLocal: { openaiApiKey: 'synthetic-key' } });
+  await options.byId('btnTestCompatible').fire('click');
+  assert.match(options.byId('compatibleTestStatus').textContent, /^Test passed/);
+  await options.updateSync({ openaiPriority: true });
+  assert.match(options.byId('compatibleTestStatus').textContent, /^Test passed/);
+  await options.updateSync({ openaiPriority: false });
+  assert.equal(options.byId('prefOpenaiPriority').checked, false);
+  assert.equal(options.byId('compatibleTestStatus').textContent, '');
+});
+
+test('an unused address that cannot be removed does not turn a finished Save into a failure', async () => {
+  const options = await openOptions({ sync: { provider: 'offline', groqBaseUrl: 'https://proxy.example.com/v1' }, syncRemoveFails: true });
+  await options.selectProvider('groq');
+  options.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved. Groq is now the active engine.');
+  assert.equal(options.sync.provider, 'groq');
 });
 
 test('missing key and incompatible model are distinguishable from a usable configuration', async () => {

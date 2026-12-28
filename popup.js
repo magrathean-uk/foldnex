@@ -1053,10 +1053,16 @@ async function refreshStats() {
     }
 
     const { oneClickIconMode } = await chrome.storage.sync.get('oneClickIconMode');
-    toggleOneClickMode.checked = Boolean(oneClickIconMode);
+    showOneClickMode(oneClickIconMode);
   } catch (err) {
     console.warn('[Foldnex] Error loading stats:', err);
   }
+}
+
+/** Run from toolbar as it is saved; the switch opens again if an earlier value could not be read. */
+function showOneClickMode(saved) {
+  toggleOneClickMode.checked = Boolean(saved);
+  toggleOneClickMode.disabled = false;
 }
 
 /** When the last cleanup ran: relative today, then a date such as 14 Nov 2026. */
@@ -1189,7 +1195,7 @@ setupChoices.forEach(choice => choice.addEventListener('click', async () => {
   try {
     await chooseSetup(choice.dataset.choice);
   } catch (error) {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   } finally {
     setupBusy = false;
   }
@@ -1479,12 +1485,36 @@ btnUngroup.addEventListener('click', async () => {
   else hideGroupRegister();
 });
 
-// Event: Provider changed
+const CHOICE_NOT_SAVED = 'Could not save this choice. Try again or open Settings.';
+
+/** Put the strategy and engine of the last read back, for a choice that Chrome refused. */
+function showLoadedChoice() {
+  const { provider, groupingStrategy } = runSettings();
+  strategyInputs.forEach(input => { input.checked = input.value === (groupingStrategy === 'site' ? 'site' : 'task'); });
+  providerSelect.value = provider;
+}
+
+/**
+ * Store a strategy or an engine, then show what is saved. When Chrome refuses, the
+ * controls go back, and the read that follows either confirms them or says that the
+ * settings cannot be read, with Retry.
+ */
+async function storeChoice(write, access = null) {
+  try {
+    await write();
+  } catch {
+    showLoadedChoice();
+    showStatus(CHOICE_NOT_SAVED, 'error');
+  }
+  await access;
+  await refreshEngineStatus();
+}
+
+// Event: Strategy or engine changed
 strategyInputs.forEach(input => input.addEventListener('change', async () => {
   if (!input.checked) return;
   setReady('engine', 'pending');
-  await saveGroupingStrategy(input.value);
-  await refreshEngineStatus();
+  await storeChoice(() => saveGroupingStrategy(input.value));
 }));
 
 providerSelect.addEventListener('change', async (e) => {
@@ -1506,12 +1536,10 @@ providerSelect.addEventListener('change', async (e) => {
       return;
     }
   }
-  await saveEngineChoice({
+  await storeChoice(() => saveEngineChoice({
     provider: newProvider,
     setupChoice: setupAnswerFor({ provider: newProvider, [OLLAMA_BASE_URL_KEY]: loadedSettings?.[OLLAMA_BASE_URL_KEY] })
-  });
-  await access;
-  await refreshEngineStatus();
+  }), access);
 });
 
 // A grant or removal made elsewhere (Settings, chrome://extensions) shows at once.
@@ -1521,7 +1549,16 @@ chrome.permissions?.onRemoved?.addListener(() => refreshEngineStatus());
 // Event: Toggle Direct 1-Click Toolbar Mode
 toggleOneClickMode.addEventListener('change', async (e) => {
   const enabled = e.target.checked;
-  await chrome.storage.sync.set({ oneClickIconMode: enabled });
+  try {
+    await chrome.storage.sync.set({ oneClickIconMode: enabled });
+  } catch {
+    const stored = await chrome.storage.sync.get('oneClickIconMode').catch(() => null);
+    showOneClickMode(stored ? stored.oneClickIconMode : !enabled);
+    // What is saved is unknown: the switch stays closed until a read or a change says it.
+    toggleOneClickMode.disabled = !stored;
+    showStatus(stored ? CHOICE_NOT_SAVED
+      : 'Could not save this choice or read what is saved. Close and reopen this popup.', 'error');
+  }
 });
 
 // Event: the engine row opens the strategy and engine choice in place.
@@ -1541,7 +1578,7 @@ btnUseOffline.addEventListener('click', async () => {
     // The note and this button go with the problem.
     btnEngineRow.focus({ preventScroll: true });
   } catch {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   }
   await refreshEngineStatus();
 });
@@ -1557,7 +1594,7 @@ btnEngineNotice.addEventListener('click', async () => {
     // The notice and this button go with the answer.
     btnEngineRow.focus({ preventScroll: true });
   } catch {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   }
   await access;
   await refreshEngineStatus();
@@ -1585,7 +1622,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
       refreshSetupCard().catch(() => {});
     }
     if (changes.oneClickIconMode !== undefined) {
-      toggleOneClickMode.checked = Boolean(changes.oneClickIconMode.newValue);
+      showOneClickMode(changes.oneClickIconMode.newValue);
     }
   }
   if (areaName === 'local') {

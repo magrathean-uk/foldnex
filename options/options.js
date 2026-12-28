@@ -32,7 +32,7 @@ import {
 } from '../src/ai-engine.js';
 import { enforcePlan } from '../src/planner.js';
 import {
-  ENGINE_HERE_KEY, engineToConfirm, hasOpenaiProfile, loadSettings as loadSavedSettings,
+  ENGINE_HERE_KEY, engineToConfirm, hasOpenaiProfile, loadSettings as loadSavedSettings, readEngineChoice,
   saveEngineChoice, saveGroupingStrategy, saveProviderSecrets, settingsHere
 } from '../src/settings.js';
 import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
@@ -160,12 +160,19 @@ let savedOllamaBaseUrl = '';
 // The saved engine and strategy, and what was chosen on this computer (ENGINE_HERE_KEY).
 // savedProvider follows from them: the engine that cleanups use here.
 let savedChoice = {};
+// Counts the choices made on this page: what an older one finds out late says nothing about a newer one.
+let choiceRevision = 0;
+// An engine chosen here that Chrome saved without the record of this computer.
+let unnotedEngine = null;
 // 'loading', then 'read' or 'failed'. Until they are read, nothing on the page
 // is presented as saved.
 let settingsState = 'loading';
 // Whether savedProvider is known, from storage or from a choice made here.
 let engineKnown = false;
 let catalogRevision = 0;
+// The model list last asked for: { revision, context, controller, state, afterGrant, done }.
+// `state` is 'running', then 'listed', 'refused' (Chrome's access is missing) or 'failed'.
+let catalogRefresh = null;
 // The connection revision of the Test connection run in flight (null when none).
 let compatibleTestRevision = null;
 let connectionRevision = 0;
@@ -1008,6 +1015,8 @@ function catalogNeedsKey(provider) {
 function invalidateModelCatalog(provider) {
   if (!sendsPlanRequest(provider)) return;
   catalogRevision++;
+  // Nobody waits for the old list any more, nor for its further pages.
+  catalogRefresh?.controller.abort();
   connectionRevision++;
   // Profiles listed for the old connection (key) are not the new one's.
   if (provider === 'anthropic') clearAnthropicCatalogProfiles();
@@ -1048,6 +1057,7 @@ async function refreshModelCatalog(provider) {
   if (!compatibleLoaded) return false;
 
   const revision = ++catalogRevision;
+  catalogRefresh?.controller.abort();
   const context = catalogContext(provider);
   const isCurrent = () => catalogRevision === revision && catalogContextCurrent(context);
   // A form without a key is an empty form, not a failed one: nothing is asked.
@@ -1069,10 +1079,16 @@ async function refreshModelCatalog(provider) {
   modelUi.button.textContent = 'Loading…';
   modelUi.status.classList.remove('is-warning');
   modelUi.status.textContent = 'Loading the live model catalogue…';
+  const refresh = { revision, context, controller: new AbortController(), state: 'running', afterGrant: false };
+  refresh.done = new Promise(resolve => { refresh.settle = state => { refresh.state = state; resolve(); }; });
+  catalogRefresh = refresh;
   try {
     let listedProfiles = null;
-    const models = await listProviderModels(provider, { ...context, onProfiles: profiles => { listedProfiles = profiles; } });
+    const models = await listProviderModels(provider, {
+      ...context, signal: refresh.controller.signal, onProfiles: profiles => { listedProfiles = profiles; }
+    });
     if (!models.length) throw new Error('The provider returned no models');
+    refresh.settle('listed');
     if (!isCurrent()) return false;
     // Only a current request's capabilities become the page's profiles; the effort shown follows them.
     if (listedProfiles) {
@@ -1083,11 +1099,13 @@ async function refreshModelCatalog(provider) {
     if (provider === 'anthropic') {
       // The listing just showed the saved model's capabilities: keep them with the settings.
       const { anthropicModel } = await chrome.storage.sync.get('anthropicModel');
+      if (!isCurrent()) return true;
       const saved = anthropicModel || PROVIDER_CATALOG.anthropic.defaultModel;
       await persistAnthropicProfile(saved);
     }
     return true;
   } catch (error) {
+    if (refresh.state === 'running') refresh.settle(error?.code === 'permission' ? 'refused' : 'failed');
     if (isCurrent()) {
       // A failed listing (access not allowed, rejected key, no answer) reads as a warning.
       modelUi.status.classList.add('is-warning');
@@ -1101,6 +1119,35 @@ async function refreshModelCatalog(provider) {
       modelUi.button.textContent = 'Refresh models';
     }
   }
+}
+
+/** The model list that was asked for with the connection in the form, unless a newer change retired it. */
+function currentCatalogRefresh() {
+  return catalogRefresh?.revision === catalogRevision && catalogContextCurrent(catalogRefresh.context) ? catalogRefresh : null;
+}
+
+/**
+ * Chrome allowed a host. That helps a list that was refused for want of it, or was
+ * never asked for; one that is loading or has answered is not asked for again.
+ */
+async function refreshAfterGrant() {
+  const refresh = currentCatalogRefresh();
+  if (refresh) {
+    // It may have looked for access just before the grant.
+    await refresh.done;
+    if (refresh.state !== 'refused' || refresh !== currentCatalogRefresh()) return;
+  }
+  const listing = refreshModelCatalog(panelProvider);
+  const started = currentCatalogRefresh();
+  if (started?.state === 'running') started.afterGrant = true;
+  await listing;
+}
+
+/** Load the models at the end of a click, unless the grant that this click asked for (after revision `since`) did so. */
+function refreshAfterClick(provider, since) {
+  const refresh = currentCatalogRefresh();
+  const served = refresh?.afterGrant && refresh.revision > since && ['running', 'listed'].includes(refresh.state);
+  return served ? refresh.done : refreshModelCatalog(provider);
 }
 
 /**
@@ -1253,10 +1300,44 @@ const asChosen = () => ({ ...savedChoice, [OLLAMA_BASE_URL_KEY]: savedOllamaBase
 /**
  * This page's own choice of an engine, noted before it is saved: Chrome reports
  * the setting and the record of this computer one after the other, and between
- * them the engine would seem to be chosen elsewhere.
+ * them the engine would seem to be chosen elsewhere. Returns its revision, for reconcileChoice.
  */
 function noteChoice(provider) {
   savedChoice = { ...savedChoice, provider, [ENGINE_HERE_KEY]: { provider, groupingStrategy: savedChoice.groupingStrategy } };
+  unnotedEngine = null;
+  return ++choiceRevision;
+}
+
+/**
+ * Chrome refused a part of a choice made here, so what this page noted may be
+ * wrong: show what storage holds, or no engine at all when it cannot be read.
+ * A newer choice keeps the page.
+ */
+async function reconcileChoice(revision, { unrecorded = false } = {}) {
+  const stored = await readEngineChoice().catch(() => null);
+  if (revision !== choiceRevision) return;
+  if (!stored) {
+    savedChoice = {};
+    savedProvider = DEFAULT_PROVIDER;
+    engineKnown = false;
+    // As after a failed first read: a radio that stays checked could not be chosen again.
+    if (!pendingCloudProvider) getProviderRadios().forEach(radio => { radio.checked = false; });
+    setSettingsState('failed');
+    renderPendingNote();
+    renderFigures();
+    return;
+  }
+  savedChoice = stored;
+  engineKnown = true;
+  if (unrecorded) unnotedEngine = engineToConfirm(asChosen());
+  followEngine({ redraw: true });
+}
+
+/** A choice that is saved without the record of this computer, for the person who just made it. */
+function describeUnnoted(what) {
+  return engineKnown
+    ? `${what} is saved, but Chrome did not store that it was chosen on this computer, so cleanups here use ${activeEngineName()}.`
+    : `${what} is saved, but Foldnex could not check whether this computer uses it. Choose Try again.`;
 }
 
 /** Above the engine: one that was chosen on another computer, or an engine in use that has no key. The button beside it is the way on. */
@@ -1264,7 +1345,7 @@ function renderEngineNotice() {
   const elsewhere = settingsState === 'read' ? engineToConfirm(asChosen()) : null;
   const keyless = !elsewhere && engineKnown && engineStatuses[savedProvider]?.word === 'Key missing';
   const name = PROVIDER_CATALOG[elsewhere || resolveProvider(savedProvider)].name;
-  const text = elsewhere ? describeEngineElsewhere(name)
+  const text = elsewhere ? describeEngineElsewhere(name, { unnoted: elsewhere === unnotedEngine })
     : keyless ? `${name} is the active engine but has no saved key, so By task cleanups run on this device with Offline smart mode.` : '';
   // Drawn often: the same text again would be announced again.
   if (engineNoticeText.textContent !== text) engineNoticeText.textContent = text;
@@ -1304,14 +1385,14 @@ function renderEngineTags() {
   }
 }
 
-/** Finish a draft: the engine becomes active once a key for it is saved. */
+/** Finish a draft: the engine becomes active once a key for it is saved. Resolves to whether cleanups here use it. */
 async function activatePendingProvider(provider) {
-  const before = savedChoice;
-  noteChoice(provider);
+  const choice = noteChoice(provider);
+  let unrecorded = false;
   try {
-    await saveEngineChoice({ provider, setupChoice: setupAnswerFor(asSaved(provider)) });
+    await saveEngineChoice({ provider, setupChoice: setupAnswerFor(asSaved(provider)) }, { onUnrecorded: () => { unrecorded = true; } });
   } catch (error) {
-    savedChoice = before;
+    await reconcileChoice(choice);
     throw error;
   }
   savedProvider = provider;
@@ -1320,6 +1401,8 @@ async function activatePendingProvider(provider) {
   pendingDirectChoice = false;
   renderPendingNote();
   renderOnDeviceSettings();
+  if (unrecorded) await reconcileChoice(choice, { unrecorded });
+  return engineKnown && savedProvider === provider;
 }
 
 /**
@@ -1371,41 +1454,34 @@ async function selectEngine(provider) {
   }
   pendingCloudProvider = null;
   pendingDirectChoice = false;
-  const previousProvider = savedProvider;
-  const previousKnown = engineKnown;
-  const previousChoice = savedChoice;
-  noteChoice(provider);
+  const choice = noteChoice(provider);
   savedProvider = provider;
   engineKnown = true;
   renderPendingNote();
   updateProviderPanels(provider);
   let saveError = null;
+  let unrecorded = false;
   let savePromise;
   try {
-    savePromise = saveEngineChoice({ provider, setupChoice: setupAnswerFor(asSaved(provider)) }).catch(error => {
-      saveError = error;
-    });
+    savePromise = saveEngineChoice({ provider, setupChoice: setupAnswerFor(asSaved(provider)) }, { onUnrecorded: () => { unrecorded = true; } })
+      .catch(error => { saveError = error; });
   } catch (error) {
     saveError = error;
     savePromise = Promise.resolve();
   }
   showSelectedEngine(provider, { focusDetails: true });
   await savePromise;
-  if (!saveError) {
-    showToast(`${PROVIDER_CATALOG[provider].name} selected.`);
-  } else {
-    // Nothing was saved: show the engine that is still active, not the unsaved choice.
-    if (savedProvider === provider) {
-      savedChoice = previousChoice;
-      savedProvider = previousProvider;
-      engineKnown = previousKnown;
-      const previousRadio = previousKnown && document.querySelector(`input[name="providerSelect"][value="${previousProvider}"]`);
-      getProviderRadios().forEach(radio => { radio.checked = radio === previousRadio; });
-      updateProviderPanels(previousProvider);
-      showSelectedEngine(previousProvider);
-      renderPendingNote();
-    }
-    showToast(`Chrome could not save the selection, so ${previousKnown ? PROVIDER_CATALOG[resolveProvider(previousProvider)].name : 'the saved engine'} remains active.`, 'error');
+  const { name } = PROVIDER_CATALOG[provider];
+  if (saveError || unrecorded) await reconcileChoice(choice, { unrecorded });
+  if (choice !== choiceRevision) {
+    // A newer choice has the page and says how it ended.
+    if (saveError) showToast(`Chrome could not save ${name} as the engine.`, 'error');
+  } else if (saveError) {
+    showToast(`Chrome could not save the selection, so ${activeEngineName()} remains active.`, 'error');
+  } else if (engineKnown && savedProvider === provider) {
+    showToast(`${name} selected.`);
+  } else if (unrecorded) {
+    showToast(describeUnnoted(name), 'error');
   }
 }
 
@@ -1454,19 +1530,21 @@ btnUseEngine.addEventListener('click', async () => {
   if (marked) await selectEngine(marked.value);
 });
 
+/** Whether the saved settings are known, and the switches that depend on it. */
+function setSettingsState(state) {
+  settingsState = state;
+  // A switch whose saved value is unknown would look off, so it stays closed.
+  for (const control of [prefOneClickMode, prefAutoGroup, prefCollapseGroups, prefModelUnloadAfter, ...groupingStrategyInputs]) {
+    control.disabled = state === 'failed';
+  }
+  renderReadFailure();
+}
+
 /**
  * Read the saved settings into the page, then each engine's status; the shared
  * loader migrates legacy synced credentials. A failed read is shown, not thrown.
  */
 async function loadSettings() {
-  const settled = state => {
-    settingsState = state;
-    // A switch whose saved value is unknown would look off, so it stays closed.
-    for (const control of [prefOneClickMode, prefAutoGroup, prefCollapseGroups, prefModelUnloadAfter, ...groupingStrategyInputs]) {
-      control.disabled = state === 'failed';
-    }
-    renderReadFailure();
-  };
   let syncData;
   try {
     syncData = await loadSavedSettings();
@@ -1474,11 +1552,11 @@ async function loadSettings() {
     console.warn('[Foldnex] Settings could not be loaded; keeping the engine chooser available.', error);
     // No engine is marked as chosen here: the saved one may be unknown, and a
     // radio that is already checked fires no change, so its row could not be chosen.
-    settled('failed');
+    setSettingsState('failed');
     await refreshEngineStatuses();
     return;
   }
-  settled('read');
+  setSettingsState('read');
 
   savedChoice = { provider: syncData.provider, groupingStrategy: syncData.groupingStrategy, [ENGINE_HERE_KEY]: syncData[ENGINE_HERE_KEY] };
   const currentProvider = settingsHere(syncData).provider;
@@ -1643,7 +1721,8 @@ setupPasswordToggle(btnToggleCompatibleKey, compatibleApiKey);
 /** A click on Refresh models: it asks for the engine's host first, unless there is no key to list models with. */
 function refreshModelsOnClick(provider) {
   const access = catalogNeedsKey(provider) ? Promise.resolve() : requestProviderHostAccess(provider, formEndpoint(provider));
-  access.then(() => refreshModelCatalog(provider));
+  const since = catalogRevision;
+  access.then(() => refreshAfterClick(provider, since));
 }
 
 btnRefreshCompatibleModels.addEventListener('click', () => {
@@ -1780,8 +1859,12 @@ async function saveDraft({ provider, model, values, changed, hasAuth, secrets, p
     openaiPriorityDraft = null;
     canStartOpenaiDraft = false;
   }
-  // A fixed provider's endpoint is never stored; a stale synced override goes.
-  if (provider !== 'ollama') await chrome.storage.sync.remove(baseUrlName);
+  // A fixed provider's endpoint is never stored; a stale synced override goes. It is
+  // never used either, so one that stays does not undo what is saved by now.
+  if (provider !== 'ollama') {
+    await chrome.storage.sync.remove(baseUrlName)
+      .catch(error => console.warn('[Foldnex] Could not remove an unused address:', error?.message));
+  }
   if (provider === 'anthropic') await persistAnthropicProfile(model);
 }
 
@@ -1804,16 +1887,20 @@ btnSaveCompatible.addEventListener('click', async () => {
   // the checks above and before any await so the gesture still counts. The save
   // goes on either way.
   const access = draft.hasAuth || keyOptional ? requestProviderHostAccess(provider, formEndpoint(provider)) : Promise.resolve(true);
+  const since = catalogRevision;
   try {
     await saveDraft(draft);
     const granted = await access;
     const activates = pendingCloudProvider === provider && draft.hasAuth;
-    if (activates) await activatePendingProvider(provider);
-    if (granted) showToast(activates ? `${name} saved and selected.` : `${name} settings saved.`);
+    const active = activates && await activatePendingProvider(provider);
+    const unnoted = activates && !active;
+    if (unnoted) showToast(describeUnnoted(name), 'error');
+    else if (granted) showToast(activates ? `${name} saved and selected.` : `${name} settings saved.`);
     else showToast(hostAccessDenied(provider), 'error');
     // An edit made while saving is not part of what was stored.
     if (hasEdits(provider)) say('Settings changed. Save again.');
     else if (!granted) say(`Saved, but ${hostAccessDenied(provider)}`, true);
+    else if (unnoted) say(describeUnnoted(name), true);
     else say(activates ? `Saved. ${name} is now the active engine.` : 'Saved.');
   } catch {
     say('Could not save. Try again.', true);
@@ -1830,7 +1917,7 @@ btnSaveCompatible.addEventListener('click', async () => {
       renderReasoning(selectedCompatibleProvider, compatibleModel.value);
     }
   }
-  await refreshModelCatalog(provider);
+  await refreshAfterClick(provider, since);
 });
 
 /** Test the actual grouping request with two synthetic tabs. */
@@ -1859,6 +1946,7 @@ btnTestCompatible.addEventListener('click', async () => {
   // A test asks for the host on this click: after the checks, before any await,
   // so it still runs inside the user's gesture.
   const access = requestProviderHostAccess(provider, formEndpoint(provider));
+  const since = catalogRevision;
   const context = catalogContext(provider);
   const priority = prefOpenaiPriority.checked;
   const revision = ++connectionRevision;
@@ -1891,7 +1979,7 @@ btnTestCompatible.addEventListener('click', async () => {
     if (!isCurrent()) return;
     showToast(`${config.name} grouping test passed.`, 'success');
     setOutcome(compatibleTestStatus, `Test passed: ${selectedModel} grouped two synthetic tabs.`);
-    await refreshModelCatalog(provider);
+    await refreshAfterClick(provider, since);
   } catch (e) {
     if (isCurrent()) {
       showToast(connectionErrorMessage(e, provider), 'error');
@@ -2526,7 +2614,8 @@ if (btnImportRules && importFileInput) {
 
 /**
  * Store one preference. When Chrome refuses, `show` puts the stored value back
- * in the control, so an unsaved choice never looks saved. Resolves to whether it was saved.
+ * in the control, so an unsaved choice never looks saved; when that cannot be read
+ * either, the switches close until Try again. Resolves to whether it was saved.
  */
 async function savePreference(key, value, show, write = () => chrome.storage.sync.set({ [key]: value })) {
   try {
@@ -2535,6 +2624,7 @@ async function savePreference(key, value, show, write = () => chrome.storage.syn
   } catch {
     const stored = await chrome.storage.sync.get(key).catch(() => null);
     if (stored) show(stored[key]);
+    else setSettingsState('failed');
     renderFigures();
     showToast('Chrome could not save this setting.', 'error');
     return false;
@@ -2545,7 +2635,8 @@ async function savePreference(key, value, show, write = () => chrome.storage.syn
 groupingStrategyInputs.forEach(input => {
   input.addEventListener('change', async (e) => {
     if (!e.target.checked) return;
-    const before = savedChoice;
+    const choice = ++choiceRevision;
+    let unrecorded = false;
     const here = savedChoice[ENGINE_HERE_KEY];
     // Noted before it is saved, as in noteChoice.
     savedChoice = {
@@ -2556,12 +2647,16 @@ groupingStrategyInputs.forEach(input => {
     if (!await savePreference('groupingStrategy', e.target.value, stored => {
       const strategy = stored === 'site' ? 'site' : 'task';
       groupingStrategyInputs.forEach(item => { item.checked = item.value === strategy; });
-    }, () => saveGroupingStrategy(e.target.value))) {
-      savedChoice = before;
-      renderFigures();
+    }, () => saveGroupingStrategy(e.target.value, { onUnrecorded: () => { unrecorded = true; } }))) {
+      await reconcileChoice(choice);
       return;
     }
-    followEngine();
+    if (unrecorded) await reconcileChoice(choice, { unrecorded });
+    else followEngine();
+    if (choice === choiceRevision && unrecorded && (!engineKnown || unnotedEngine)) {
+      showToast(describeUnnoted(e.target.value === 'site' ? 'By site category' : 'By task'), 'error');
+      return;
+    }
     showToast(e.target.value === 'site'
       ? 'Site-category grouping selected.'
       : 'Task-aware grouping selected.');
@@ -2616,10 +2711,16 @@ prefCollapseGroups.addEventListener('change', async (e) => {
  * The engine cleanups use here may have changed: in Sync, or with a choice on
  * this computer. `saved` marks a newly saved engine, which also ends a draft;
  * a new strategy or address does not, although it can change the engine in use.
+ * `redraw` puts the list back to an engine that did not change.
  */
-function followEngine({ saved = false } = {}) {
+function followEngine({ saved = false, redraw = false } = {}) {
+  if (settingsState === 'failed' && !engineKnown) {
+    // One change does not say what the unread rest is.
+    reconcileChoice(choiceRevision);
+    return;
+  }
   const engine = settingsHere(asChosen()).provider;
-  if (!saved && engine === savedProvider) {
+  if (!saved && !redraw && engine === savedProvider) {
     renderFigures();
     return;
   }
@@ -2639,7 +2740,7 @@ function followEngine({ saved = false } = {}) {
   renderPendingNote();
   const matchingRadio = !keepsDraft && document.querySelector(`input[name="providerSelect"][value="${engine}"]`);
   if (matchingRadio && (!matchingRadio.checked || panelProvider !== engine)) {
-    matchingRadio.checked = true;
+    getProviderRadios().forEach(radio => { radio.checked = radio === matchingRadio; });
     updateProviderPanels(engine);
     showSelectedEngine(engine);
   } else {
@@ -2654,6 +2755,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
   followStoredFields(changes, areaName);
   if (areaName === 'local' && changes[ENGINE_HERE_KEY]) {
     savedChoice = { ...savedChoice, [ENGINE_HERE_KEY]: changes[ENGINE_HERE_KEY].newValue };
+    unnotedEngine = null;
     followEngine();
   }
   if (areaName === 'sync') {
@@ -2666,7 +2768,10 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       renderFigures();
     }
     if (changes.openaiPriority !== undefined && !openaiPriorityDraft?.touched) {
-      prefOpenaiPriority.checked = changes.openaiPriority.newValue !== false;
+      const priority = changes.openaiPriority.newValue !== false;
+      // A test result says how the engine answered with the other setting.
+      if (prefOpenaiPriority.checked !== priority && selectedCompatibleProvider === 'openai') setOutcome(compatibleTestStatus, '');
+      prefOpenaiPriority.checked = priority;
       if (openaiPriorityDraft) {
         openaiPriorityDraft.checked = prefOpenaiPriority.checked;
         openaiPriorityDraft.syncedPriority = typeof changes.openaiPriority.newValue === 'boolean'
@@ -2712,7 +2817,7 @@ for (const event of ['onAdded', 'onRemoved']) {
   const target = typeof chrome !== 'undefined' ? chrome.permissions?.[event] : null;
   if (typeof target?.addListener === 'function') target.addListener(() => {
     refreshEngineStatuses();
-    if (event === 'onAdded') refreshModelCatalog(panelProvider);
+    if (event === 'onAdded') refreshAfterGrant();
   });
 }
 
