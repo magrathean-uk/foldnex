@@ -6,6 +6,7 @@ import test from 'node:test';
 import { ExactResultCache, LearningCache, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, executeTabGrouping, getPlanOffer, mergeGroupsByName, ungroupAllTabs } from '../src/grouper.js';
 import { describeResult } from '../src/result-text.js';
+import { placeUpkeepOnStrip } from '../src/strip.js';
 
 import { installBrowser, installProvider, makeTabs, OPENAI, topicFolders, waitFor } from './plan-harness.js';
 
@@ -709,6 +710,32 @@ test('a new tab that cannot be read just before its placement is read again, and
     assert.equal(browser.calls.pinned.length, 0);
   } finally {
     provider.restore();
+  }
+});
+
+test('a new tab that cannot be read is work left undone only where it has a place to go', async () => {
+  const W = 855;
+  // Neither the plan group nor a rule's group is on the strip; only a rule's group is made.
+  for (const [kind, refused] of [['folder', false], ['rule', true]]) {
+    for (const closes of [false, true]) {
+      const tabs = makeTabs(W, 85500, { count: 2 });
+      installBrowser(tabs);
+      const [fresh, other] = tabs;
+      other.groupId = 9000;
+      const { query } = chrome.tabs;
+      const { query: queryGroups } = chrome.tabGroups;
+      let failures = 0;
+      chrome.tabGroups.query = async details => { failures ||= 1; return queryGroups(details); };
+      chrome.tabs.query = async details => {
+        if (failures < 1 || failures > 2) return query(details);
+        failures++;
+        if (closes && failures === 3) tabs.splice(tabs.indexOf(fresh), 1);
+        throw new Error('Synthetic read failure');
+      };
+      const result = await quiet(() => placeUpkeepOnStrip([{ name: 'Coding', color: 'red', kind, tabIds: [fresh.id] }], [fresh.id], W));
+      const left = closes ? [] : [fresh.id];
+      assert.deepEqual([result.refused, result.unplaced], [refused ? left : [], left], `${kind}${closes ? ', closed' : ''}`);
+    }
   }
 });
 

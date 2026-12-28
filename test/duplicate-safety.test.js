@@ -362,10 +362,11 @@ test('a refused close takes back only what joined: where the person put a half o
     ['the group went to another window', all => all.forEach(tab => { tab.windowId = 8; }), [5, 5, 5, 5]],
     ['the half went to another window and group', ([first, , half]) => { first.splitViewId = half.splitViewId = -1; Object.assign(half, { windowId: 8, groupId: 6 }); }, [-1, 5, 6, 5]]
   ];
-  for (const [what, change, groupIds] of afterClose) {
+  for (const [what, change, groupIds] of [false, true].flatMap(incognito => afterClose.map(([text, ...rest]) => [`${text}${incognito ? ', private' : ''}`, ...rest]))) {
     const { tabs, initial, joins } = groupedFixture([{ splitViewId: 3 }, { groupId: 5 }, { ...THIRD_PAGE, splitViewId: 3 }]);
     tabs.push({ ...FOURTH_PAGE });
     initial.push({ ...FOURTH_PAGE });
+    for (const tab of [...tabs, ...initial]) tab.incognito = what.endsWith('private');
     chrome.tabs.remove = async () => { change(tabs); };
     assert.equal((await eliminateDuplicateTabs(initial, 7)).closed, 0, what);
     assert.deepEqual(joins, [[5, [1, 3]]], what);
@@ -374,15 +375,18 @@ test('a refused close takes back only what joined: where the person put a half o
 });
 
 test('the half that goes along into a group is the one that shares the split view now', async () => {
-  const { tabs, initial, joins } = groupedFixture([{ splitViewId: 3 }, { groupId: 5 }, { ...THIRD_PAGE, splitViewId: 3 }]);
-  const other = { id: 4, windowId: 7, index: 3, url: 'https://example.test/fourth', incognito: false, active: false, groupId: -1 };
-  // The person put tab 4 in the place of tab 3 after the window was read.
-  tabs.push({ ...other, splitViewId: 3 });
-  initial.push({ ...other });
-  tabs[2].splitViewId = -1;
-  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 0 });
-  assert.deepEqual(joins, [[5, [1, 4]]]);
-  assert.deepEqual(tabs.map(tab => [tab.id, tab.groupId]), [[1, 5], [3, -1], [4, 5]]);
+  for (const incognito of [false, true]) {
+    const { tabs, initial, joins } = groupedFixture([{ splitViewId: 3 }, { groupId: 5 }, { ...THIRD_PAGE, splitViewId: 3 }]);
+    const other = { id: 4, windowId: 7, index: 3, url: 'https://example.test/fourth', incognito: false, active: false, groupId: -1 };
+    // The person put tab 4 in the place of tab 3 after the window was read.
+    tabs.push({ ...other, splitViewId: 3 });
+    initial.push({ ...other });
+    tabs[2].splitViewId = -1;
+    for (const tab of [...tabs, ...initial]) tab.incognito = incognito;
+    assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 0 });
+    assert.deepEqual(joins, [[5, [1, 4]]]);
+    assert.deepEqual(tabs.map(tab => [tab.id, tab.groupId]), [[1, 5], [3, -1], [4, 5]]);
+  }
 });
 
 test('a tab in a split view is never closed, and is the copy that stays', async () => {

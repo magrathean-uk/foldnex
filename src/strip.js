@@ -243,6 +243,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
   let failed = 0;
   let titleFailed = 0;
   const unplaced = [];
+  const unread = [];
   // Each candidate is read again just before its placement: still in this
   // window and still where it was, otherwise the user moved it and it stays.
   const inPlace = tab => (ungrouped(tab) ? ungrouped(liveById.get(tab.id)) : tab.groupId === liveById.get(tab.id).groupId);
@@ -276,12 +277,16 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
     const candidates = group.tabIds.filter(id => liveById.has(id)
       && !(Number.isInteger(liveId) && liveById.get(id).groupId === liveId) && movesNow(liveById.get(id)));
     if (candidates.length === 0) continue;
+    // A live group to join, or a new group that may be made.
+    const hasPlace = ids => Number.isInteger(liveId)
+      || ((index === reviewIndex || isLockedGroup(group) || released(ids)) && occupied(ids) + created < MAX_GROUPS);
     const readCandidates = () => edit(() => stillThere(candidates));
     const ids = await readCandidates().catch(readCandidates).catch(() => null);
     if (ids === null) {
-      // Nobody knows where they are now, so the work is not done: the next click tries again.
+      // Nobody knows where they are now. Those with a place are work left
+      // undone, which the next click tries again.
       console.warn('[Foldnex] Could not read the tabs for a group.');
-      refused.push(...candidates);
+      (hasPlace(candidates) ? refused : unread).push(...candidates);
       continue;
     }
     if (ids.length === 0) continue;
@@ -311,7 +316,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
         console.warn('[Foldnex] Could not add new tabs to a live group:', error?.message);
         refused.push(...joining);
       }
-    } else if ((index === reviewIndex || isLockedGroup(group) || released(ids)) && occupied(ids) + created < MAX_GROUPS) {
+    } else if (hasPlace(ids)) {
       // Always a new group: the live one these tabs are in belongs to another plan group.
       const result = await placeGroups([{ ...group, tabIds: ids }], windowId, { incognito, collapse, liveGroups: [], edit, keep: inPlace });
       created += result.created;
@@ -355,7 +360,8 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
   const kept = live.filter(tab => joined.get(tab.id) === tab.groupId || stillPlaced(tab));
   const waiting = tab => navigated.has(tab.id) && joined.get(tab.id) !== tab.groupId;
   // A tab that closed, or that the user placed, waits for nothing.
-  const stillRefused = live.filter(tab => refused.includes(tab.id) && inPlace(tab)).map(tab => tab.id);
+  const stillWaiting = ids => live.filter(tab => ids.includes(tab.id) && inPlace(tab)).map(tab => tab.id);
+  const stillRefused = stillWaiting(refused);
   return {
     groups: placed,
     created,
@@ -365,7 +371,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
     confirmedTabs: placed.reduce((sum, group) => sum + group.tabIds.length, 0),
     attached,
     review: reviewed,
-    unplaced: [...unplaced, ...stillRefused],
+    unplaced: [...unplaced, ...stillWaiting(unread), ...stillRefused],
     refused: stillRefused,
     stale,
     reviewGroupId: liveFor.get(reviewIndex) ?? liveReview?.id ?? null,
