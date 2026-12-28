@@ -138,6 +138,12 @@ export function engineToConfirm(settings) {
   return here.provider === provider && strategyOf(here.groupingStrategy) === 'task' ? null : provider;
 }
 
+/** Whether a change in Sync led away from `engine` for By task: if it comes back later, another computer chose it. */
+export function choiceMovedOn(changes, engine) {
+  return Boolean(changes.provider && resolveProvider(changes.provider.newValue) !== engine) ||
+    Boolean(changes.groupingStrategy && strategyOf(changes.groupingStrategy.newValue) === 'site');
+}
+
 /** The settings a cleanup on this computer runs with: an engine still to be confirmed gives way to Offline smart mode. */
 export function settingsHere(settings) {
   return { ...settings, provider: engineToConfirm(settings) ? DEFAULT_PROVIDER : resolveProvider(settings?.provider) };

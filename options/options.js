@@ -32,7 +32,7 @@ import {
 } from '../src/ai-engine.js';
 import { enforcePlan } from '../src/planner.js';
 import {
-  ENGINE_HERE_KEY, engineToConfirm, hasOpenaiProfile, loadSettings as loadSavedSettings, readEngineChoice,
+  ENGINE_HERE_KEY, choiceMovedOn, engineToConfirm, hasOpenaiProfile, loadSettings as loadSavedSettings, readEngineChoice,
   saveEngineChoice, saveGroupingStrategy, saveProviderSecrets, settingsHere
 } from '../src/settings.js';
 import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
@@ -619,6 +619,7 @@ function setFigure(id, text, unitId, unit) {
 
 /** The four band figures on each section, from the same data the page shows below them. */
 function renderFigures() {
+  renderReadFailure();
   renderEngineTags();
   renderEngineNotice();
   const engine = resolveProvider(savedProvider);
@@ -666,10 +667,13 @@ const readFailure = document.getElementById('readFailure');
 function renderReadFailure() {
   const parts = [];
   if (settingsState === 'failed') {
-    parts.push('Saved settings could not be read, so this page cannot show the active engine or what is switched on. Cleanups keep using what is saved.');
+    // After a switch that could be neither saved nor read back, the engine is still known.
+    parts.push(`Saved settings could not be read, so this page cannot show ${engineKnown ? '' : 'the active engine or '}what is switched on. Cleanups keep using what is saved.`);
   }
   if (rulesFailed) parts.push('Saved rules could not be read, so the list may be missing or out of date. No rule was deleted.');
-  document.getElementById('readFailureText').textContent = parts.join(' ');
+  const text = document.getElementById('readFailureText');
+  // Drawn often: the same text again would be announced again.
+  if (text.textContent !== parts.join(' ')) text.textContent = parts.join(' ');
   readFailure.classList.toggle('hidden', parts.length === 0);
 }
 
@@ -1344,7 +1348,7 @@ function describeUnnoted(what) {
 
 /** Above the engine: one that was chosen on another computer, or an engine in use that has no key. The button beside it is the way on. */
 function renderEngineNotice() {
-  const elsewhere = settingsState === 'read' ? engineToConfirm(asChosen()) : null;
+  const elsewhere = engineKnown ? engineToConfirm(asChosen()) : null;
   const keyless = !elsewhere && engineKnown && engineStatuses[savedProvider]?.word === 'Key missing';
   const name = PROVIDER_CATALOG[elsewhere || resolveProvider(savedProvider)].name;
   const text = elsewhere ? describeEngineElsewhere(name, { unnoted: elsewhere === unnotedEngine })
@@ -1863,10 +1867,15 @@ async function saveDraft({ provider, model, values, changed, hasAuth, secrets, p
     canStartOpenaiDraft = false;
   }
   // A fixed provider's endpoint is never stored; a stale synced override goes. It is
-  // never used either, so one that stays does not undo what is saved by now.
+  // never used either, so one that stays does not undo what is saved by now. Only
+  // OpenAI's would, at the next load (retireOpenaiAddress), unless it is emptied.
   if (provider !== 'ollama') {
-    await chrome.storage.sync.remove(baseUrlName)
-      .catch(error => console.warn('[Foldnex] Could not remove an unused address:', error?.message));
+    try {
+      await chrome.storage.sync.remove(baseUrlName);
+    } catch (error) {
+      console.warn('[Foldnex] Could not remove an unused address:', error?.message);
+      if (provider === 'openai') await chrome.storage.sync.set({ [baseUrlName]: '' });
+    }
   }
   if (provider === 'anthropic') await persistAnthropicProfile(model);
 }
@@ -2764,6 +2773,7 @@ if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     if (changes[OLLAMA_BASE_URL_KEY] !== undefined) savedOllamaBaseUrl = changes[OLLAMA_BASE_URL_KEY].newValue || '';
     if (changes.groupingStrategy) savedChoice = { ...savedChoice, groupingStrategy: changes.groupingStrategy.newValue };
     if (changes.provider) savedChoice = { ...savedChoice, provider: changes.provider.newValue };
+    if (choiceMovedOn(changes, unnotedEngine)) unnotedEngine = null;
     if (changes.provider || changes.groupingStrategy || changes[OLLAMA_BASE_URL_KEY]) followEngine({ saved: Boolean(changes.provider) });
     if (changes.autoGroupNewTabs !== undefined) {
       prefAutoGroup.checked = Boolean(changes.autoGroupNewTabs.newValue);

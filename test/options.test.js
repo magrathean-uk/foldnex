@@ -1942,6 +1942,37 @@ test('a refused record and a refused read leave the engine unknown until Try aga
   assert.match(options.byId('engineNoticeText').textContent, /^Groq is saved for By task, but Chrome did not store/);
 });
 
+test('an engine read again after a change in Sync can be confirmed, and one that comes back through Sync was chosen elsewhere', async () => {
+  let refuse = false;
+  let refuseRead = false;
+  const hit = keys => [].concat(keys).includes(ENGINE_HERE_KEY);
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
+    localSetHook: values => { if (refuse && hit(Object.keys(values))) throw new Error('synthetic write failure'); },
+    localGetHook: keys => { if (refuseRead && hit(keys)) throw new Error('synthetic read failure'); }
+  });
+  const notice = () => options.byId('engineNoticeText').textContent;
+  const failure = () => options.byId('readFailureText').textContent;
+  refuse = refuseRead = true;
+  await options.selectProvider('groq');
+  assert.equal(options.byId('figEngine').textContent, 'Unavailable');
+  assert.match(failure(), /cannot show the active engine or what is switched on/);
+  assert.equal(notice(), '');
+
+  refuseRead = false;
+  await options.updateSync({ provider: 'groq' });
+  for (let turn = 0; turn < 4; turn++) await flush();
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.match(failure(), /cannot show what is switched on/, 'the engine is known again');
+  assert.match(notice(), /^Groq is saved for By task, but Chrome did not store/);
+  assert.equal(options.byId('engineNotice').classList.contains('hidden'), false);
+
+  await options.updateSync({ provider: 'offline' });
+  assert.equal(notice(), '');
+  await options.updateSync({ provider: 'groq' });
+  assert.match(notice(), /^Groq was chosen for By task on another computer/);
+});
+
 test('a key saved for an engine whose record is refused is not reported as the active engine', async () => {
   const options = await openOptions({
     sync: { provider: 'offline' }, storedLocal: { [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
@@ -2002,6 +2033,9 @@ test('a switch that Chrome neither saves nor reads closes until Try again', asyn
   await options.byId('prefAutoGroup').fire('change');
   assert.equal(options.byId('prefAutoGroup').disabled, true);
   assert.equal(options.byId('figAutoGroup').textContent, 'Unavailable');
+  // The engine was read before and no choice of it failed.
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.equal(options.byId('readFailureText').textContent, 'Saved settings could not be read, so this page cannot show what is switched on. Cleanups keep using what is saved.');
   refuse = false;
   await options.byId('btnReadAgain').fire('click');
   assert.equal(options.byId('prefAutoGroup').disabled, false);
@@ -2099,6 +2133,20 @@ test('an unused address that cannot be removed does not turn a finished Save int
   await options.byId('btnSaveCompatible').fire('click');
   assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved. Groq is now the active engine.');
   assert.equal(options.sync.provider, 'groq');
+});
+
+test('Save empties an old OpenAI address that cannot be removed, or says that it failed', async () => {
+  for (const refused of [false, true]) {
+    const options = await openOptions({
+      sync: { provider: 'openai' }, storedLocal: { openaiApiKey: 'synthetic-key' }, syncRemoveFails: true,
+      syncSetHook: values => { if (refused && 'openaiBaseUrl' in values) throw new Error('synthetic write failure'); }
+    });
+    // It arrives through Sync from a computer that still runs version 1.0.0.
+    options.sync.openaiBaseUrl = 'https://proxy.example.com/v1';
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.sync.openaiBaseUrl, refused ? 'https://proxy.example.com/v1' : '');
+    assert.equal(options.byId('compatibleSaveStatus').textContent, refused ? 'Could not save. Try again.' : 'Saved.');
+  }
 });
 
 test('missing key and incompatible model are distinguishable from a usable configuration', async () => {
