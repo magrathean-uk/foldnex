@@ -192,13 +192,11 @@ function isNoiseToken(token, siteKey) {
  */
 function normalizeWord(word) {
   let token = word;
-  let plural = false;
   if (codePointLength(token) > 4 && token.endsWith('s') && !token.endsWith('ss')) {
     token = token.slice(0, -1);
-    plural = true;
   }
   const demonym = DEMONYMS.get(token);
-  return { token: demonym || token, surfaceKept: !demonym, plural };
+  return { token: demonym || token, surfaceKept: !demonym };
 }
 
 function addSurface(surfaces, token, surface) {
@@ -209,21 +207,19 @@ function addSurface(surfaces, token, surface) {
 
 /**
  * Tokens plus their original spellings, for task and split names.
- * siteMention is true when the title names the tab's own site ('Tesla' on
- * tesla.com); the token itself is still dropped from the topic set.
+ * Keep the spelling of the tab's own site ('Tesla' on tesla.com) but
+ * drop the token from the topic set.
  */
 function tokenizeTab(tab) {
   const tokens = new Set();
   const surfaces = new Map();
   const url = tabUrl(tab);
   const siteKey = siteKeyForUrl(url);
-  let siteMention = false;
 
   for (const word of segmentWords(sanitizeTitle(tab?.title))) {
     const lowerWord = word.toLocaleLowerCase();
     const { token, surfaceKept } = normalizeWord(lowerWord);
     if (siteKey && (lowerWord === siteKey || token === siteKey)) {
-      siteMention = true;
       addSurface(surfaces, siteKey, word);
       continue;
     }
@@ -247,7 +243,7 @@ function tokenizeTab(tab) {
     // No URL, no repo token.
   }
 
-  return { tokens, surfaces, siteKey, siteMention };
+  return { tokens, surfaces };
 }
 
 /**
