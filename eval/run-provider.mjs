@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadWindows, readPlan, score } from './lib.mjs';
-import { agreement, makeUnit, meanOf, planOutputBudget, planRequest, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
+import { agreement, makeUnit, meanOf, planCostBound, planOutputBudget, planRequest, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
 import { requestMessage } from './provider-claude.mjs';
 import { writeSummary } from './provider-summary.mjs';
 
@@ -71,8 +71,12 @@ function parseJson(text) {
   try { return JSON.parse(text); } catch { return null; }
 }
 
+const outputLimit = (tabs, { thinking }) => planOutputBudget(tabs.length) + (thinking === 'adaptive' ? 8000 : 0);
+/** What stays reserved beside the cost already counted: the rest of `bound` when a request left part of its usage out. */
+const unknownCost = (requests, bound, counted) => (requests.some(r => !(r.input_tokens > 0 && r.output_tokens > 0)) ? Math.max(0, bound - counted) : 0);
+
 async function runPlan(tabs, options) {
-  const maxTokens = planOutputBudget(tabs.length) + (options.thinking === 'adaptive' ? 8000 : 0);
+  const maxTokens = outputLimit(tabs, options);
   const { system, user, schema } = planRequest(tabs);
   const request = await requestMessage({
     model: options.model, system, user, schema,
@@ -142,7 +146,8 @@ async function main() {
   const units = [];
   const assignments = new Map(); // window -> [assignment per repeat]
   let spent = 0;
-  let lastUnitCost = 0;
+  // Held back for requests whose cost is not known. It counts against the cap only.
+  let reserved = 0;
   let stopped = false;
   const startedAt = stamp();
   const file = path.join(options.out, `${options.model}_${options.mode}_${options.thinking}${options.effort ? `-${options.effort}` : ''}_${startedAt}.json`);
@@ -157,13 +162,18 @@ async function main() {
       thinking_sent: sent.thinking ?? null, effort_sent: sent.effort ?? null, thinking_note: sent.note || null,
       windows: names, repeats: options.repeats, api_version: '2026-10-21', max_cost_usd: options.maxCost,
       prices_usd_per_million: { input: options.prices[0], output: options.prices[1] },
-      cost_usd: spent, stopped_early: stoppedEarly, stability: stabilityNow(), units
+      cost_usd: spent, reserved_usd: reserved, stopped_early: stoppedEarly, stability: stabilityNow(), units
     }, null, 1));
   };
   outer: for (let repeat = 0; repeat < options.repeats; repeat++) {
     for (const name of names) {
-      if (spent + lastUnitCost > options.maxCost) { stopped = true; break outer; }
       const tabs = all[name];
+      const bound = planCostBound(tabs, outputLimit(tabs, options), options.prices);
+      if (spent + reserved + bound > options.maxCost) {
+        stopped = true;
+        console.log(`Stopping before window ${name}: $${(spent + reserved).toFixed(4)} spent or reserved plus up to $${bound.toFixed(4)} could pass --max-cost ${options.maxCost}`);
+        break outer;
+      }
       const started = performance.now();
       const result = options.mode === 'plan' ? await runPlan(tabs, options) : await runLabels(tabs, options);
       const wall = Math.round(performance.now() - started);
@@ -171,7 +181,8 @@ async function main() {
       const output = result.requests.reduce((sum, r) => sum + (r.output_tokens || 0), 0);
       const thinkingTokens = result.requests.reduce((sum, r) => sum + (r.thinking_tokens || 0), 0);
       const cost = costOf(options.prices, input, output);
-      spent += cost; lastUnitCost = cost;
+      spent += cost;
+      reserved += unknownCost(result.requests, bound, cost);
       const unit = {
         window: name, repeat, tabs: tabs.length, failed: result.failed, wall_ms: wall,
         input_tokens: input, output_tokens: output, thinking_tokens: thinkingTokens, cost_usd: cost,
@@ -191,7 +202,7 @@ async function main() {
       for (const request of result.requests) if (request.error) console.log(`    request error: HTTP ${request.status} ${request.error}`);
     }
   }
-  if (stopped) console.log(`Stopped before exceeding --max-cost ${options.maxCost}`);
+  if (!units.length) { console.log('Nothing was sent.'); return; }
 
   const stability = stabilityNow();
   const sent = sentOf();
@@ -291,6 +302,7 @@ async function runMatrix(options) {
   const costBySetting = new Map(MATRIX_SETTINGS.map(s => [s.id, 0]));
   const started = stamp();
   let spent = 0;
+  let reserved = 0;
   let stopped = false;
   let interrupted = false;
   const onSigint = () => { interrupted = true; console.log('\nInterrupt: finishing the request in flight, then writing what exists'); };
@@ -298,14 +310,14 @@ async function runMatrix(options) {
   try {
     for (const entry of schedule) {
       const { setting } = entry;
-      const expected = estimateOf(setting, entry.window);
       if (interrupted) { stopped = true; break; }
-      if (spent + expected > options.maxCost) {
+      const tabs = all[entry.window];
+      const bound = planCostBound(tabs, outputLimit(tabs, setting), PRICES[setting.model]);
+      if (spent + reserved + bound > options.maxCost) {
         stopped = true;
-        console.log(`Stopping at request ${entry.position + 1}: $${spent.toFixed(4)} spent plus about $${expected.toFixed(4)} would pass --max-cost ${options.maxCost}`);
+        console.log(`Stopping at request ${entry.position + 1}: $${(spent + reserved).toFixed(4)} spent or reserved plus up to $${bound.toFixed(4)} could pass --max-cost ${options.maxCost}`);
         break;
       }
-      const tabs = all[entry.window];
       const t0 = performance.now();
       const result = await runPlan(tabs, setting);
       const wall = Math.round(performance.now() - t0);
@@ -314,6 +326,7 @@ async function runMatrix(options) {
       const thinkingTokens = result.requests.reduce((sum, r) => sum + (r.thinking_tokens || 0), 0);
       const cost = costOf(PRICES[setting.model], input, output);
       spent += cost;
+      reserved += unknownCost(result.requests, bound, cost);
       costBySetting.set(setting.id, costBySetting.get(setting.id) + cost);
       const { text, ...request } = result.requests[0];
       const unit = makeUnit({

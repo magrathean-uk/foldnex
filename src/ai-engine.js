@@ -1586,12 +1586,14 @@ function classifyAnthropicRejection(status, param, text) {
   return { format, controls };
 }
 
+const withRoomToThink = budget => Math.min(PLAN_OUTPUT_CEILING, budget + PLAN_REASONING_HEADROOM);
+
 function withoutAnthropicControls(body) {
   const { thinking, output_config: outputConfig, ...rest } = body;
   const { effort, ...config } = outputConfig || {};
   // The thinking field is only ever sent to turn thinking off. Without it the
   // model may think, inside a budget that left no room for that.
-  if (thinking) rest.max_tokens = Math.min(PLAN_OUTPUT_CEILING, rest.max_tokens + PLAN_REASONING_HEADROOM);
+  if (thinking) rest.max_tokens = withRoomToThink(rest.max_tokens);
   return { ...rest, ...(Object.keys(config).length ? { output_config: config } : {}) };
 }
 
@@ -1749,12 +1751,18 @@ async function requestProviderJson(settings, { signal, onDispatch, ...plan }) {
 }
 
 /**
- * The most HTTP requests one plan can send. Only Anthropic may repeat it once,
- * without a rejected effort or thinking field. Callers that budget a run
+ * The output limit of each HTTP request that one plan can send, in order. Only
+ * Anthropic may repeat it once, without a rejected effort or thinking field, and
+ * a repeat without the thinking field gets more room. Callers that budget a run
  * (eval/run-engine.mjs) read it here.
  */
-export function planMaxAttempts(provider) {
-  return provider === 'anthropic' ? 2 : 1;
+export function planAttemptBudgets(provider, model, tabCount) {
+  const effort = planReasoningEffort(provider, model);
+  const budget = planRequestBudget(tabCount, effort, planModelUnknown(provider, model));
+  if (provider !== 'anthropic') return [budget];
+  const controls = anthropicThinkingControls(model, effort);
+  if (controls.thinking) return [budget, withRoomToThink(budget)];
+  return controls.effort ? [budget, budget] : [budget];
 }
 
 // Engines and models whose plan schema was rejected this browser session: their

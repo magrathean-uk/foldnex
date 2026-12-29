@@ -17,6 +17,17 @@ export function planRequest(tabs) {
 /** Output budget requested for a window: the Phase 0 formula. The product adds room for a model that thinks (planRequestBudget in src/ai-engine.js). */
 export const planOutputBudget = count => Math.max(1024, 400 + 12 * count);
 
+/**
+ * The most a plan request can cost, for a cap that is checked before it is sent: the prompt's and
+ * the schema's characters / 2 as input tokens, which is an estimate, and the whole output limit.
+ * `prices` are USD per million tokens, [input, output].
+ */
+export function planCostBound(tabs, maxTokens, [priceIn, priceOut]) {
+  const { system, user, schema } = planRequest(tabs);
+  const input = Math.ceil((system.length + user.length + JSON.stringify(schema).length) / 2);
+  return (input * priceIn + maxTokens * priceOut) / 1e6;
+}
+
 /** Pairwise F1 of assignment b against assignment a over all tabs (a is the reference). */
 export function agreement(a, b, tabs) {
   let tp = 0; let fp = 0; let fn = 0;
