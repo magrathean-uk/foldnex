@@ -10,12 +10,15 @@ import { QUALITY_CODES, normaliseQuality } from './run-quality.js';
 const RUN_KEY = 'foldnex_last_run';
 // Earlier versions kept their last twenty runs here, which nothing showed.
 const OLD_RUN_HISTORY_KEY = 'foldnex_run_history_v1';
-const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
+export const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
 
 // Changes to the run record read before they write, so they take turns: a late
-// request that ends while a newer cleanup is recorded overwrites nothing.
+// request that ends while a newer cleanup is recorded, or while Settings clears
+// the record, overwrites and brings back nothing. The worker and Settings share
+// no memory, so the turns are a lock of the browser where there is one.
 let runRecordWrites = Promise.resolve();
 function changeRunRecord(task) {
+  if (globalThis.navigator?.locks?.request) return navigator.locks.request('foldnex-run-record', task);
   const turn = runRecordWrites.then(task);
   runRecordWrites = turn.catch(() => {});
   return turn;
@@ -26,6 +29,14 @@ export function recordRun(run) {
   return changeRunRecord(async () => {
     await chrome.storage.local.remove?.([RUN_CLEARED_KEY, OLD_RUN_HISTORY_KEY]);
     await chrome.storage.local.set({ [RUN_KEY]: run });
+  });
+}
+
+/** Clear the last run, with the list that earlier versions kept, and note when. */
+export function clearRunRecord() {
+  return changeRunRecord(async () => {
+    await chrome.storage.local.remove([RUN_KEY, OLD_RUN_HISTORY_KEY]);
+    await chrome.storage.local.set({ [RUN_CLEARED_KEY]: Date.now() });
   });
 }
 

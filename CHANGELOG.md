@@ -14,6 +14,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 - **Auto-group new tabs** checks a group again just before a new tab joins it. Before, a tab could join a group that it no longer fitted because its name or pages had just changed, or a group in the window that you had just moved the tab to.
 - The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.
 - A key that a provider repeats in an error message is removed from that message.
+- **Clear last run** in Settings stays cleared when a late answer ends at the same moment, and the popup keeps the results of the eight windows that were worked on last.
 - When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.

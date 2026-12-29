@@ -42,6 +42,7 @@ import {
 } from '../src/effective-behaviour.js';
 import { PROVIDER_USAGE_KEY, readProviderUsageSummary, clearProviderUsage } from '../src/provider-usage.js';
 import { OLLAMA_ORIGINS_SETTING } from '../src/result-text.js';
+import { clearRunRecord, RUN_CLEARED_KEY } from '../src/run-record.js';
 
 // DOM elements - Navigation
 const navItems = document.querySelectorAll('.nav-item');
@@ -586,7 +587,6 @@ function ollamaAddressAccepted(savedBaseUrl) {
 // Undefined while the value is being read, null when it could not be read.
 let lastRunAt;
 let runHistoryCleared = false;
-const RUN_CLEARED_KEY = 'foldnex_run_history_cleared_at';
 let providerUsageCalls;
 let rulesLoaded = false;
 let rulesFailed = false;
@@ -1599,10 +1599,8 @@ async function loadProviderUsage() {
 
 btnClearDiagnostics.addEventListener('click', async () => {
   if (!confirm('Clear the record of the last cleanup?')) return;
-  // Only run records, with the list that earlier versions kept: rules, memory
-  // and provider totals live under other keys.
-  await chrome.storage.local.remove(['foldnex_last_run', 'foldnex_run_history_v1']);
-  await chrome.storage.local.set({ [RUN_CLEARED_KEY]: Date.now() });
+  // Only run records: rules, memory and provider totals live under other keys.
+  await clearRunRecord();
   await loadRunDiagnostics();
   // The worker keeps for a while how the last operation in each window ended.
   const answer = await chrome.runtime.sendMessage({ type: 'CLEAR_FINISHED_OPERATIONS' }).catch(() => null);

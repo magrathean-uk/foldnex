@@ -122,10 +122,12 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
 
   function pruneRecent() {
     const cutoff = now() - RECENT_OUTCOME_MS;
-    for (const [windowId, outcome] of recent) if (outcome.finishedAt < cutoff) recent.delete(windowId);
-    while (recent.size > MAX_RECENT) recent.delete(recent.keys().next().value);
-    for (const [windowId, failure] of lateFailures) if (failure.at < cutoff) lateFailures.delete(windowId);
-    while (lateFailures.size > MAX_RECENT) lateFailures.delete(lateFailures.keys().next().value);
+    for (const [entries, timeOf] of [[recent, outcome => outcome.finishedAt], [lateFailures, failure => failure.at]]) {
+      // Newest first by when they ended, not by their place in the map: what an
+      // earlier worker left is added after this one's own first runs.
+      const newest = [...entries].reverse().sort(([, a], [, b]) => timeOf(b) - timeOf(a));
+      newest.forEach(([windowId, entry], index) => { if (index >= MAX_RECENT || timeOf(entry) < cutoff) entries.delete(windowId); });
+    }
   }
 
   /** Read what an earlier worker left. Whatever was in flight is interrupted, never resumed. */
@@ -241,6 +243,7 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
         if (op.dispatched && op.provider) record.provider = op.provider;
         if (outcome === 'failed' && FAILURE_CODES.includes(code)) record.code = code;
         if (op.windowId !== null) {
+          recent.delete(op.windowId);
           recent.set(op.windowId, record);
           // A reply that missed the click's deadline is still out: remember it
           // for this window (ordinary windows only; the worker never sends from a private one).
@@ -305,8 +308,13 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
 
   /** The window closed: nothing about it is kept. */
   function forgetWindow(windowId) {
-    const had = [recent, lateWaiting, lateFailures].map(entries => entries.delete(windowId)).some(Boolean);
-    if (had) changed();
+    const forget = () => {
+      const had = [recent, lateWaiting, lateFailures].map(entries => entries.delete(windowId)).some(Boolean);
+      if (had) changed();
+    };
+    forget();
+    // The closing can be what woke the worker, before it has read what an earlier one left.
+    restored.then(forget);
   }
 
   /**

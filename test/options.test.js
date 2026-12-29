@@ -8,6 +8,7 @@ import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
 import * as behaviour from '../src/effective-behaviour.js';
 import * as settingsStore from '../src/settings.js';
 import * as resultText from '../src/result-text.js';
+import * as runRecords from '../src/run-record.js';
 import { enforcePlan } from '../src/planner.js';
 import { ExactResultCache, LearningCache as RealLearningCache, MAX_RULE_CATEGORY_LENGTH } from '../src/cache-engine.js';
 import { describeCommand } from '../src/shortcuts.js';
@@ -188,6 +189,13 @@ async function openOptions({
     PROVIDER_USAGE_KEY,
     readProviderUsageSummary: async () => summary,
     clearProviderUsage: async () => { summary = {}; },
+    ...imported(runRecords),
+    // The real one, on this page's storage.
+    clearRunRecord: async () => {
+      const saved = globalThis.chrome;
+      globalThis.chrome = { storage: { local: localArea } };
+      try { await runRecords.clearRunRecord(); } finally { globalThis.chrome = saved; }
+    },
     loadSavedSettings: async () => savedSettingsResponse
       ? savedSettingsResponse(++settingsReads, { ...sync, ...local })
       : { ...sync, ...local },
