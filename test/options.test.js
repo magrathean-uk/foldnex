@@ -3644,6 +3644,180 @@ test('an exported file brings back every rule after all of them were cleared', a
   assert.match(noticeText(options), /^Import finished: 3 rules added\. 3 rules saved\.$/);
 });
 
+const exportRules = async options => {
+  let exported = null;
+  const create = URL.createObjectURL;
+  URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  return exported.text();
+};
+const ruleFor = (options, url) => RealLearningCache.matchUrl(url, RealLearningCache.buildDomainIndex(options.local[RULES_KEY]))?.category;
+
+test('an exported file keeps which of two overlapping rules wins, whatever their places in the list', async () => {
+  // The three patterns are equally long, so on /a/b/c the one saved last wins.
+  const overlapping = [
+    savedRule(1, { pattern: 'docs.example/a/*/*', category: 'First', updatedAt: 30 }),
+    savedRule(2, { pattern: 'docs.example/*/b/*', category: 'Second', updatedAt: 10 }),
+    savedRule(3, { pattern: 'docs.example/*/*/c', category: 'Third', updatedAt: 20 })
+  ];
+  const winners = options => ['a/b/c', 'x/b/c', 'a/b/x'].map(path => ruleFor(options, `https://docs.example/${path}`));
+  const options = await openOptions({ realRules: structuredClone(overlapping) });
+  assert.deepEqual(winners(options), ['First', 'Third', 'First']);
+  const file = await exportRules(options);
+  assert.deepEqual(options.local[RULES_KEY], overlapping, 'an export changes nothing');
+
+  await importFile(options, file);
+  assert.deepEqual(options.local[RULES_KEY], overlapping, 'rules that are the same keep their place and time');
+
+  await options.byId('btnClearRules').fire('click');
+  await importFile(options, file);
+  assert.deepEqual(winners(options), ['First', 'Third', 'First'], 'restored into an empty list');
+
+  // Restored over the same patterns with other names, in the other order.
+  const changed = await openOptions({ realRules: overlapping.map((rule, i) => ({ ...rule, category: `Other ${i}`, updatedAt: 1 })) });
+  await importFile(changed, file);
+  await changed.byId('btnUseFile').fire('click');
+  assert.deepEqual(winners(changed), ['First', 'Third', 'First'], 'taken from the file');
+});
+
+test('Use the file keeps the order of the file between the rules it added and the ones it replaces', async () => {
+  const entries = [{ pattern: 'docs.example/a/*/*', category: 'First' }, { pattern: 'docs.example/*/b/*', category: 'Second' }];
+  const page = 'https://docs.example/a/b/c';
+  for (const mine of entries) {
+    for (const file of [entries, [...entries].reverse()]) {
+      const options = await openOptions({ realRules: [savedRule(1, { pattern: mine.pattern, category: 'Mine' })] });
+      await importFile(options, JSON.stringify(file));
+      await options.byId('btnUseFile').fire('click');
+      assert.equal(ruleFor(options, page), file[1].category, 'the later rule of the file wins');
+      assert.match(noticeText(options), /1 rule added\..* 1 rule taken from the file\.$/);
+      await options.byId('btnUndoRules').fire('click');
+      assert.equal(ruleFor(options, page), 'Mine');
+    }
+  }
+
+  // An added rule that was changed or removed elsewhere before the answer stays so.
+  const options = await openOptions({ realRules: [savedRule(1, { pattern: entries[0].pattern, category: 'Mine' })] });
+  await importFile(options, JSON.stringify([...entries, { pattern: 'gone.example/*', category: 'Gone' }]));
+  const [mine, second] = options.local[RULES_KEY];
+  const edited = { ...second, category: 'Edited elsewhere' };
+  await options.externalRules([mine, edited]);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.category), ['First', 'Edited elsewhere']);
+  assert.deepEqual(options.local[RULES_KEY][1], edited);
+});
+
+test('of two spellings of one pattern the file restores the one that wins', async () => {
+  const twins = [
+    savedRule(1, { pattern: 'a.example/caf%c3%a9/*', category: 'Older', updatedAt: 1 }),
+    savedRule(2, { pattern: 'a.example/café/*', category: 'Newer', updatedAt: 2 }),
+    savedRule(3, { pattern: 'a.example/CAFÉ/*', category: 'Inactive', updatedAt: 3, confidence: 0.2 })
+  ];
+  const options = await openOptions({ realRules: twins });
+  assert.equal(ruleFor(options, 'https://a.example/café/x'), 'Newer');
+  const file = await exportRules(options);
+  assert.equal(JSON.parse(file).length, 3);
+  await options.byId('btnClearRules').fire('click');
+  await importFile(options, file);
+  assert.equal(ruleFor(options, 'https://a.example/café/x'), 'Newer');
+});
+
+test('a file without a confidence leaves an inactive rule inactive, and an export always names it', async () => {
+  const options = await openOptions({ realRules: [savedRule(0, { confidence: 0.3 }), savedRule(1, { confidence: undefined })] });
+  assert.deepEqual(JSON.parse(await exportRules(options)).map(rule => rule.confidence), [0.3, 1]);
+  await importFile(options, JSON.stringify([
+    { pattern: 'site0.example/*', category: 'Renamed' }, { pattern: 'new.example/*', category: 'New' }
+  ]));
+  assert.deepEqual(options.byId('rulesNoticeList').children.map(item => item.textContent),
+    ['site0.example/*: “Group 0” becomes “Renamed”']);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => [rule.category, rule.confidence]),
+    [['Renamed', 0.3], ['Group 1', undefined], ['New', 1]]);
+  assert.match(cellText(rowsOf(options)[0], 2), /Inactive.*30% is below the 60%/);
+
+  // Saving the rule in the form is a choice to use it.
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRuleCategory').value = 'By hand';
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual([options.local[RULES_KEY][0].category, options.local[RULES_KEY][0].confidence], ['By hand', 1]);
+});
+
+test('removing a damaged record that is a bare text keeps the rule with that pattern', async () => {
+  const before = [savedRule(0), 'site1.example/*', savedRule(1), savedRule(2)];
+  const options = await openOptions({ realRules: structuredClone(before) });
+  await buttonIn(rowsOf(options)[1], 'Remove').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], [before[0], before[2], before[3]]);
+  assert.equal(noticeText(options), 'Removed a record without a pattern.');
+  await options.byId('btnUndoRules').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], before);
+});
+
+test('a rule change that is saved is reported as saved when Chrome cannot clear the cached results', async () => {
+  const open = async () => {
+    const options = await openOptions({ realRules: savedRules(2) });
+    const { remove } = chrome.storage.local;
+    chrome.storage.local.remove = async keys => {
+      if ([].concat(keys).includes(ExactResultCache.STORAGE_KEY)) throw new Error('Synthetic refusal');
+      return remove(keys);
+    };
+    return options;
+  };
+  const categories = options => options.local[RULES_KEY].map(rule => rule.category);
+  const uncleared = /Chrome could not clear the cached results; they expire within 6 hours\./;
+  const checkNotice = (options, start) => {
+    assert.match(noticeText(options), start);
+    assert.match(noticeText(options), uncleared);
+    assert.equal(options.byId('rulesNotice').dataset.type, 'warning');
+  };
+
+  const removed = await open();
+  await buttonIn(rowsOf(removed)[0], 'Remove').fire('click');
+  assert.deepEqual(categories(removed), ['Group 1']);
+  checkNotice(removed, /^Removed site0\.example\/\* \(Group 0\)\./);
+  await removed.byId('btnUndoRules').fire('click');
+  assert.deepEqual(categories(removed), ['Group 0', 'Group 1']);
+  checkNotice(removed, /^Undone\./);
+
+  const typed = await open();
+  fill(typed, 'new.example/*', 'New');
+  await typed.byId('btnAddRule').fire('click');
+  assert.deepEqual(categories(typed), ['Group 0', 'Group 1', 'New']);
+  assert.match(typed.byId('addRuleStatus').textContent, /^Rule saved for "new\.example\/\*"\./);
+  assert.match(typed.byId('addRuleStatus').textContent, uncleared);
+  assert.equal(typed.byId('newRulePattern').value, '', 'the form is ready for the next rule');
+  assert.equal(visibleRows(typed), 3);
+
+  const file = JSON.stringify([{ pattern: 'new.example/*', category: 'New' }, { pattern: 'site1.example/*', category: 'Renamed' }]);
+  const kept = await open();
+  await importFile(kept, file);
+  checkNotice(kept, /^Import finished: 1 rule added\..*Keep yours or use the file\?$/);
+  await kept.byId('btnKeepMine').fire('click');
+  checkNotice(kept, /1 rule of yours kept\.$/);
+
+  const imported = await open();
+  await importFile(imported, file);
+  await imported.byId('btnUseFile').fire('click');
+  assert.deepEqual(categories(imported), ['Group 0', 'Renamed', 'New']);
+  checkNotice(imported, /1 rule taken from the file\./);
+  await imported.byId('btnUndoRules').fire('click');
+  assert.deepEqual(imported.local[RULES_KEY], savedRules(2), 'one Undo still takes back the whole import');
+});
+
+test('at the limit an import counts a changed colour only for the rules it added', async () => {
+  const options = await openOptions({ realRules: savedRules(299) });
+  await importFile(options, JSON.stringify([
+    { pattern: 'new1.example/*', category: 'Group 1', color: 'red' },
+    { pattern: 'new2.example/*', category: 'Group 2', color: 'red' },
+    { pattern: 'new3.example/*', category: 'Other', color: 'teal' }
+  ]));
+  assert.match(noticeText(options), /1 rule added.*2 not processed/);
+  assert.match(noticeText(options), /Changed: 1 rule took the colour your group already has\./);
+
+  const full = await openOptions({ realRules: savedRules(300) });
+  await importFile(full, JSON.stringify([{ pattern: 'new1.example/*', category: 'Group 1', color: 'red' }]));
+  assert.match(noticeText(full), /no rules added/);
+  assert.doesNotMatch(noticeText(full), /Changed/);
+});
+
 test('each clear action touches only its own records', async () => {
   const usage = { v: 1, epoch: 0, totals: { calls: 2 }, byProvider: {}, serviceTiers: {} };
   const options = await openOptions({

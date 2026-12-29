@@ -33,6 +33,8 @@ This changelog summarises source changes. A version entry does not establish Chr
 - A repeated cleanup of an unchanged window again says how many tabs are left ungrouped because no group is free. Before, only the first cleanup said so.
 - When Chrome refuses some or all groups, the popup says how many tabs are left ungrouped, and Settings no longer counts tabs that are still in their earlier group. After an engine failure, it and Settings no longer say that the tabs were grouped on this device when Chrome refused that too.
 - When Chrome refuses a new name or colour for a group that already has a name, the popup says that the group could not be updated. Before, it said that the group had no name.
+- An exported rules file that is restored after a clear keeps which of two overlapping rules wins. A file that names no confidence no longer turns on a rule that was inactive.
+- **Remove** on a damaged rule record removes that record only. A rule change that Chrome saved is no longer reported as failed when Chrome cannot clear the cached results, and an import at the limit of 300 rules counts changed colours only for the rules it added.
 
 ## 2026.12.2
 
