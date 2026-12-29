@@ -171,7 +171,7 @@ export async function applyPlanOffer(windowId, settings = null) {
   cancelPlanWork(offer.windowId);
   await forgetStrip(offer.windowId);
   const {
-    created, failed, attempted, skipped, titleFailed, outcome, placedGroups, tabGroups, reviewGroupId, confirmedTabs, leftOut
+    created, failed, attempted, skipped, titleFailed, titlesKept, outcome, placedGroups, tabGroups, reviewGroupId, confirmedTabs, leftOut
   } = await placeGroups(groups, offer.windowId, {
     incognito: false,
     collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
@@ -230,7 +230,9 @@ export async function applyPlanOffer(windowId, settings = null) {
       groupsAttempted: attempted || created + failed,
       groupsFailed: failed,
       groupsSkipped: skipped,
-      titlesFailed: titleFailed
+      titlesFailed: titleFailed,
+      titlesKept,
+      unplacedTabs: leftOut
     };
   }
   return {

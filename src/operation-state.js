@@ -52,7 +52,7 @@ function newOperationId() {
 function summarise(result) {
   const summary = {};
   for (const key of ['groupsCreated', 'duplicateTabsClosed', 'duplicateTabsRefused', 'duplicateTabsUnknown', 'ungroupedCount', 'remainingGroups', 'unplacedTabs', 'upkeepAttached', 'upkeepReview',
-    'tabsConfirmed', 'totalTabs', 'groupsFailed', 'titlesFailed', 'upkeepFailed', 'ungroupFailed']) {
+    'tabsConfirmed', 'totalTabs', 'groupsFailed', 'titlesFailed', 'titlesKept', 'upkeepFailed', 'ungroupFailed']) {
     const value = Number(result?.[key]);
     if (Number.isFinite(value) && value >= 0) summary[key] = value;
   }

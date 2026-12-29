@@ -103,9 +103,11 @@ export function describeRunSource(run) {
 
 /** The fallback line of a run, which also says when its reason is missing. */
 export function describeRunFallback(run) {
-  const text = describeFallback(run?.fallbackCode, run?.fallbackDetail);
-  return text === 'None' && LOCAL_BY_FAILURE.includes(run?.source)
-    ? 'Used local grouping instead: The reason was not recorded' : text;
+  const described = describeFallback(run?.fallbackCode, run?.fallbackDetail);
+  const text = described === 'None' && LOCAL_BY_FAILURE.includes(run?.source)
+    ? 'Used local grouping instead: The reason was not recorded' : described;
+  // The outcome says that Chrome applied none of it.
+  return run?.outcome === 'failed' ? text.replace(/^Used/, 'Tried') : text;
 }
 
 /**

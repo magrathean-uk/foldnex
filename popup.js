@@ -823,6 +823,12 @@ const LAST_RUN_FAILURES = {
   provider_error: ['danger', 'Last run: failed', name => `The last request to ${name} failed`, 'Try again, or test the connection in Settings.']
 };
 
+/** What became of the tabs when the engine gave no plan, as far as Chrome confirmed it. */
+const LOCAL_INSTEAD = {
+  failed: 'Chrome also refused the grouping made on this device.',
+  partial: 'Chrome took only part of the grouping made on this device.'
+};
+
 // A saved credential means configured, not authenticated. Only show a past
 // failure for the selected provider/model; never echo provider error bodies.
 function renderConfiguredProvider(lastRun, provider, model) {
@@ -839,7 +845,7 @@ function renderConfiguredProvider(lastRun, provider, model) {
   engineBadge.textContent = word;
   const httpStatus = fallbackHttpStatus(lastRun.fallbackDetail ?? lastRun.fallbackReason);
   engineProblem = {
-    text: `${reason(engineName(provider))}${httpStatus ? ` (HTTP ${httpStatus})` : ''}. The tabs were grouped on this device instead.${advice ? ` ${advice}` : ''}`,
+    text: `${reason(engineName(provider))}${httpStatus ? ` (HTTP ${httpStatus})` : ''}. ${LOCAL_INSTEAD[lastRun.outcome] || 'The tabs were grouped on this device instead.'}${advice ? ` ${advice}` : ''}`,
     fix
   };
 }

@@ -30,6 +30,9 @@ This changelog summarises source changes. A version entry does not establish Chr
 - When a rule changed in another Settings page while Settings asked whether to replace it, the answer no longer overwrites the newer rule. Settings asks again with what is saved now, for a rule you type and for an imported file.
 - Closing a window while its cleanup is running stops the cleanup at once: a request not yet sent is not sent, one under way is stopped, and another window can be cleaned up without waiting.
 - What is said about a late grouping follows what it does: **WAIT** also stands on the icon after a cleanup that Chrome refused in part, Settings no longer calls an answered request still running, a grouping that could not be looked up is not called failed, and **Apply** is only promised again while the grouping still waits.
+- A repeated cleanup of an unchanged window again says how many tabs are left ungrouped because no group is free. Before, only the first cleanup said so.
+- When Chrome refuses some or all groups, the popup says how many tabs are left ungrouped, and Settings no longer counts tabs that are still in their earlier group. After an engine failure, it and Settings no longer say that the tabs were grouped on this device when Chrome refused that too.
+- When Chrome refuses a new name or colour for a group that already has a name, the popup says that the group could not be updated. Before, it said that the group had no name.
 
 ## 2026.12.2
 

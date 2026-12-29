@@ -369,6 +369,21 @@ test('matching cloud authentication failure is historical, actionable, and never
   assert.equal(popup.byId('engineNote').classList.contains('hidden'), true);
 });
 
+test('a failed last run claims a grouping on this device only as far as Chrome took it', async () => {
+  const note = async outcome => (await openPopup({
+    sync: { provider: 'openai', openaiModel: 'selected-model', setupChoice: 'cloud' },
+    local: {
+      openaiApiKey: 'synthetic-key',
+      foldnex_last_run: { provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'timeout', outcome }
+    }
+  })).byId('engineNoteAction').textContent;
+  assert.match(await note('complete'), /\. The tabs were grouped on this device instead\. Try again/);
+  assert.match(await note('partial'), /\. Chrome took only part of the grouping made on this device\. Try again/);
+  const refused = await note('failed');
+  assert.match(refused, /\. Chrome also refused the grouping made on this device\. Try again/);
+  assert.doesNotMatch(refused, /instead/);
+});
+
 test('another provider or site cleanup cannot mark the selected cloud engine as failed', async () => {
   for (const run of [
     { provider: 'gemini_api', model: 'selected-model', strategy: 'task' },

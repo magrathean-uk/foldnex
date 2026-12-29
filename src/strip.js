@@ -243,6 +243,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
   let attempted = 0;
   let failed = 0;
   let titleFailed = 0;
+  let titlesKept = 0;
   const unplaced = [];
   // Each candidate is read again just before its placement: still in this
   // window and still where it was, otherwise the user moved it and it stays.
@@ -273,6 +274,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);
           stale.push(...group.tabIds);
           titleFailed++;
+          if (shown.title?.trim()) titlesKept++;
         }
       }
     }
@@ -311,6 +313,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
       attempted += result.attempted;
       failed += result.failed;
       titleFailed += result.titleFailed;
+      titlesKept += result.titlesKept;
       if (result.created > 0) {
         // A tab that left while Chrome refused the change is not in the new group.
         for (const [id, groupId] of result.tabGroups) {
@@ -355,6 +358,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
     attempted,
     failed,
     titleFailed,
+    titlesKept,
     confirmedTabs: placed.reduce((sum, group) => sum + group.tabIds.length, 0),
     attached,
     review: reviewed,
@@ -439,11 +443,12 @@ function matchLiveGroups(groups, liveTabMap, liveGroups) {
  * tabs join it; any other is created. `created` counts both.
  * A group is attempted when it still has a live, unpinned tab. It is failed
  * when Chrome refused it and its retry, or when its title and colour were
- * refused (it exists, untitled: `titleFailed`). Groups whose tabs all vanished
- * or were pinned meanwhile are skipped. After any trouble the window is read
- * again, so `created`, `confirmedTabs` and `placedGroups` describe the strip as
- * Chrome holds it, not what was requested, and `leftOut` counts the planned
- * tabs that are still open without their group.
+ * refused (`titleFailed`): a new one is there without a name, and `titlesKept`
+ * of them still show an earlier one. Groups whose tabs all vanished or were
+ * pinned meanwhile are skipped. After any trouble the window is read again, so
+ * `created`, `confirmedTabs` and `placedGroups` describe the strip as Chrome
+ * holds it, not what was requested, and `leftOut` counts the planned tabs that
+ * are still open and in no group.
  * `liveTabs` is a snapshot the caller has just verified, with the `liveGroups`
  * it read before it; otherwise the window is read here. No `liveGroups` at all
  * ([]) makes every group a new one.
@@ -586,7 +591,7 @@ export async function placeGroups(finalGroups, windowId, {
         console.error('[Foldnex] A group title could not be set:', retryErr?.message);
       }
     }
-    made.push({ groupId, tabIds: ids, group: grp, titled });
+    made.push({ groupId, tabIds: ids, group: grp, titled, named: Boolean(kept?.title?.trim()) });
   }
 
   let placed = made;
@@ -607,8 +612,9 @@ export async function placeGroups(finalGroups, windowId, {
       confirmedGroups = placed.length;
       titleFailed = placed.filter(entry => !entry.titled).length;
       const confirmed = new Set(placed.flatMap(entry => entry.tabIds));
+      // A refused tab can still be in the group it was in.
       leftOut = finalGroups.flatMap(group => group.tabIds || [])
-        .filter(id => byId.has(id) && !byId.get(id).pinned && !confirmed.has(id)).length;
+        .filter(id => byId.has(id) && !byId.get(id).pinned && !confirmed.has(id) && !inTabGroup(byId.get(id))).length;
     } catch { /* keep what Chrome reported */ }
   }
 
@@ -619,6 +625,7 @@ export async function placeGroups(finalGroups, windowId, {
     attempted,
     skipped,
     titleFailed,
+    titlesKept: placed.filter(entry => !entry.titled && entry.named).length,
     confirmedTabs,
     leftOut,
     // The planned groups that exist, each with the tabs Chrome confirmed in it.
