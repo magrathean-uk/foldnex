@@ -2525,6 +2525,121 @@ test('a rule that is moved to a group by an edit or a file takes the colour of t
   assert.deepEqual(colours(imported), ['green', 'green', 'green']);
 });
 
+/** Run `change` as another Settings page would, just before the next write of this one. */
+const beforeNextWrite = change => {
+  const apply = RealLearningCache.applyRules;
+  RealLearningCache.applyRules = async function (...args) {
+    RealLearningCache.applyRules = apply;
+    await change();
+    return apply.apply(this, args);
+  };
+};
+const patternsAndNames = options => options.local[RULES_KEY].map(rule => [rule.pattern, rule.category]);
+
+test('a yes to replacing a rule covers the rule that was shown, not one saved elsewhere since', async () => {
+  const options = await openOptions({ realRules: [savedRule(0), savedRule(1)] });
+  fill(options, 'site0.example/*', 'Mine');
+  await options.byId('btnAddRule').fire('click');
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Group 0”/);
+
+  // Changed while the question is open; the added rule has nothing to do with it.
+  await options.externalRules([savedRule(0, { category: 'Newer', updatedAt: 5 }), savedRule(1), savedRule(2)]);
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY][0].category, 'Newer');
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), false);
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Newer”/);
+
+  // Changed between the read and the write that follows the answer.
+  beforeNextWrite(() => options.externalRules([savedRule(0, { category: 'Newest', updatedAt: 6 }), savedRule(1), savedRule(2)]));
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY][0].category, 'Newest');
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Newest”/);
+
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.deepEqual(patternsAndNames(options), [['site0.example/*', 'Mine'], ['site1.example/*', 'Group 1'], ['site2.example/*', 'Group 2']]);
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), true);
+});
+
+test('a rule saved elsewhere with the same pattern at the moment of an add is asked about, another one is kept', async () => {
+  const options = await openOptions({ realRules: [savedRule(1)] });
+  fill(options, 'site0.example/*', 'Mine');
+  beforeNextWrite(() => options.externalRules([savedRule(1), savedRule(0)]));
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(patternsAndNames(options), [['site1.example/*', 'Group 1'], ['site0.example/*', 'Group 0']]);
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Group 0”/);
+  await options.byId('btnKeepExisting').fire('click');
+
+  fill(options, 'site5.example/*', 'Mine');
+  beforeNextWrite(() => options.externalRules([...options.local[RULES_KEY], savedRule(2)]));
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(patternsAndNames(options).map(([pattern]) => pattern), ['site1.example/*', 'site0.example/*', 'site2.example/*', 'site5.example/*']);
+});
+
+test('an edit asks again when its rule or the one it would replace changes before the write', async () => {
+  const options = await openOptions({ realRules: savedRules(3) });
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRulePattern').value = 'site1.example/*';
+  await options.byId('btnAddRule').fire('click');
+  await options.externalRules([savedRule(0), savedRule(1, { color: 'red', updatedAt: 5 }), savedRule(2)]);
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 3, 'also a changed colour is a change');
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), false);
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.deepEqual(patternsAndNames(options), [['site1.example/*', 'Group 0'], ['site2.example/*', 'Group 2']]);
+
+  await buttonIn(rowsOf(options)[1], 'Edit').fire('click');
+  options.byId('newRuleCategory').value = 'Edited';
+  beforeNextWrite(() => options.externalRules([options.local[RULES_KEY][0], savedRule(2, { category: 'Elsewhere', updatedAt: 5 })]));
+  await options.byId('btnAddRule').fire('click');
+  assert.equal(options.local[RULES_KEY][1].category, 'Elsewhere');
+  assert.match(options.byId('ruleReplaceText').textContent, /changed elsewhere.*“Elsewhere”.*“Edited”/);
+});
+
+test('a yes given before the rules were cleared elsewhere saves nothing', async () => {
+  const options = await openOptions({ realRules: savedRules(1) });
+  fill(options, 'site0.example/*', 'Mine');
+  await options.byId('btnAddRule').fire('click');
+  await RealLearningCache.resetRules();
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY]?.length ?? 0, 0);
+  assert.match(options.byId('toast').textContent, /Rules were cleared while saving/);
+});
+
+test('Use the file asks again about rules that changed elsewhere, and leaves removed ones out', async () => {
+  const options = await openOptions({ realRules: savedRules(3) });
+  await importFile(options, JSON.stringify([0, 1, 2].map(i => ({ pattern: `site${i}.example/*`, category: `File ${i}` }))));
+  await options.externalRules([savedRule(0), savedRule(1, { category: 'Newer', updatedAt: 5 }), savedRule(7)]);
+  const now = structuredClone(options.local[RULES_KEY]);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], now);
+  assert.match(noticeText(options), /changed elsewhere meanwhile, so nothing was replaced\. 1 rule removed meanwhile, not added again\. 2 rules in the file differ/);
+  assert.deepEqual(options.byId('rulesNoticeList').children.map(item => item.textContent), [
+    'site0.example/*: “Group 0” becomes “File 0”', 'site1.example/*: “Newer” becomes “File 1”'
+  ]);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(patternsAndNames(options), [['site0.example/*', 'File 0'], ['site1.example/*', 'File 1'], ['site7.example/*', 'Group 7']]);
+});
+
+test('an import does not overwrite a rule that is saved elsewhere while the file is read', async () => {
+  const options = await openOptions({ realRules: [savedRule(1)] });
+  beforeNextWrite(() => options.externalRules([savedRule(1), savedRule(0)]));
+  await importFile(options, JSON.stringify([{ pattern: 'site0.example/*', category: 'File' }]));
+  assert.deepEqual(patternsAndNames(options), [['site1.example/*', 'Group 1'], ['site0.example/*', 'Group 0']]);
+  assert.match(noticeText(options), /^Import stopped: rules changed elsewhere/);
+});
+
+test('the colour that an import itself gives an older rule of a group does not count as a change elsewhere', async () => {
+  const options = await openOptions({ realRules: [
+    savedRule(0, { category: 'Work', color: 'red' }), savedRule(1, { category: 'Work', color: 'green', updatedAt: 5 })
+  ] });
+  await importFile(options, JSON.stringify([
+    { pattern: 'new.example/*', category: 'Work' }, { pattern: 'site0.example/*', category: 'Home' }
+  ]));
+  assert.equal(options.local[RULES_KEY][0].color, 'green');
+  await options.byId('btnUseFile').fire('click');
+  assert.equal(options.local[RULES_KEY][0].category, 'Home');
+});
+
 test('stored records that are no rules are listed as invalid and can only be removed', async () => {
   const options = await openOptions({ realRules: [null, savedRule(1), { pattern: 7, note: 'hand edited' }] });
   assert.equal(rowsOf(options).length, 3);
