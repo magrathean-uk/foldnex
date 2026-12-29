@@ -8,6 +8,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 - A tab or a group that you move to another window while **Ungroup** or a cleanup is at work stays as it is there. Before, the tab could be taken out of its group in the new window, and a new tab could follow a group into it.
 - Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras are fully supported engines and stand with OpenAI and Anthropic, in name order, in Settings and in the popup. Saved choices and keys are kept. When several engines have a saved key and neither the current engine nor OpenAI does, **Cloud AI** now takes the first of them by name.
 - New setups start with current, stable models: Google Gemini 3.5 Flash-Lite instead of a moving name, Grok 4.7 instead of 4.6, GPT-OSS 120B on Groq instead of a model that Groq calls a preview, and Gemini 3.5 Flash-Lite instead of 2.5 on OpenRouter. A saved model is not changed.
+- When Chrome briefly cannot say whether a duplicate tab has closed, the cleanup no longer counts it as closed, and it closes no further copy of that page.
 - Gemini 4 models and Gemini Helium are asked for little thinking, as the Gemini 3 models are. Before, they thought at their own high default, which could outlast the 30-second limit.
 - Claude Sonnet 5.6 can fall back to another Claude model on a refusal, as Sonnet 5.5 does.
 - The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.

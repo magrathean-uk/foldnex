@@ -38,17 +38,23 @@ export const isReusedResult = result => REUSED_SOURCES.has(result?.source);
 /**
  * The closures Chrome confirmed, beside the number announced before the click
  * (`expectedClosures`, when one was) if the two differ. Refused tabs were asked
- * to close and did not: Chrome refused, or the page asked first.
+ * to close and did not: Chrome refused, or the page asked first. Of unknown
+ * ones Chrome did not say whether they closed.
  */
-function closures({ duplicateTabsClosed, duplicateTabsRefused, expectedClosures }) {
+function closures({ duplicateTabsClosed, duplicateTabsRefused, duplicateTabsUnknown, expectedClosures }) {
   const closed = whole(duplicateTabsClosed);
   const refused = whole(duplicateTabsRefused);
+  const unknown = whole(duplicateTabsUnknown);
   const announced = Number.isInteger(expectedClosures) ? expectedClosures : closed;
   const lead = closed > 0 ? ` Closed ${plural(closed, 'duplicate tab', 'duplicate tabs')}` : ' Closed no duplicate tabs';
-  if (refused > 0) {
-    return `${lead} (${announced > closed ? `${announced} expected; ` : ''}`
-      + `${plural(refused, 'tab', 'tabs')} did not close when asked and ${refused === 1 ? 'stays' : 'stay'} open`
-      + `${announced - closed - refused > 0 ? '; the rest were left open' : ''}).`;
+  if (refused > 0 || unknown > 0) {
+    const parts = [
+      announced > closed ? `${announced} expected` : '',
+      refused > 0 ? `${plural(refused, 'tab', 'tabs')} did not close when asked and ${refused === 1 ? 'stays' : 'stay'} open` : '',
+      unknown > 0 ? `Chrome did not say whether ${unknown === 1 ? '1 more' : `${unknown} more`} closed` : '',
+      announced - closed - refused - unknown > 0 ? 'the rest were left open' : ''
+    ];
+    return `${lead} (${parts.filter(Boolean).join('; ')}).`;
   }
   if (announced > closed) return `${lead} (${announced} expected; the rest changed or were protected, so they stay open).`;
   if (closed > announced) return `${lead} (${closed - announced} more than announced).`;

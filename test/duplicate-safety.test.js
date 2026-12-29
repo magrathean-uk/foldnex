@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { eliminateDuplicateTabs, executeTabGrouping } from '../src/grouper.js';
+import { describeResult } from '../src/result-text.js';
 
 import { installBrowser, makeTabs } from './plan-harness.js';
 
@@ -14,7 +15,7 @@ function fixture(extra = []) {
   const initial = tabs.map(tab => ({ ...tab }));
   globalThis.chrome = { tabs: {
     async query({ windowId }) {
-      return tabs.filter(tab => tab.windowId === windowId && !tab.missing).map(tab => ({ ...tab }));
+      return tabs.filter(tab => (windowId === undefined || tab.windowId === windowId) && !tab.missing).map(tab => ({ ...tab }));
     },
     async get(id) {
       const tab = tabs.find(item => item.id === id);
@@ -273,6 +274,64 @@ test('a close that hangs, answers without closing or is refused is not counted, 
     assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 1, refused: 1 });
     assert.deepEqual(asked, [2, 5], 'the third copy of the refused page is left alone');
     assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3, 4]);
+  }
+});
+
+test('a copy that cannot be read after its close is not counted as closed, and no further copy of its page closes', { timeout: 10000 }, async () => {
+  const failed = () => { throw new Error('Temporary failure'); };
+  const dragged = () => { throw new Error('Tabs cannot be queried right now (user may be dragging a tab).'); };
+  const cases = [
+    // [name, whether the close works, the failures of `get` and of the list of all windows, the result, the tabs left]
+    ['open, one failed read', false, [failed], [], { closed: 0, refused: 1 }, [1, 2, 3]],
+    ['open, a short drag', false, [dragged, dragged], [], { closed: 0, refused: 1 }, [1, 2, 3]],
+    ['open, no read works', false, [failed], [failed], { closed: 0, refused: 0, unknown: 1 }, [1, 2, 3]],
+    ['closed, no read works', true, [failed], [failed], { closed: 0, refused: 0, unknown: 1 }, [1, 3]],
+    ['closed, one failed read', true, [failed], [], { closed: 2, refused: 0 }, [1]],
+    ['closed, a short drag', true, [dragged, dragged], [dragged], { closed: 2, refused: 0 }, [1]]
+  ];
+  for (const incognito of [false, true]) {
+    for (const [name, closes, gets, lists, expected, left] of cases) {
+      const { tabs, initial } = fixture([
+        { id: 4, windowId: 8, index: 0, url: 'https://example.test/page' }, { id: 5, windowId: 8, index: 1, url: 'https://example.test/page' }
+      ]);
+      for (const list of [tabs, initial]) list.forEach(tab => { tab.incognito = incognito; });
+      const { get, query, remove } = chrome.tabs;
+      const failures = { get: [...gets], list: [...lists] };
+      Object.assign(chrome.tabs, {
+        async get(id) { failures.get.shift()?.(); return get(id); },
+        async query(filter) { if (filter.windowId === undefined) failures.list.shift()?.(); return query(filter); },
+        async remove(id) { if (closes) await remove(id); }
+      });
+      assert.deepEqual(await eliminateDuplicateTabs(initial, 7), expected, name);
+      assert.deepEqual(tabs.map(tab => tab.id), [...left, 4, 5], name);
+    }
+  }
+});
+
+test('a copy that moved to another window during its close is still open, not closed', async () => {
+  const { tabs, initial } = fixture();
+  const { get } = chrome.tabs;
+  chrome.tabs.remove = async id => { tabs.find(tab => tab.id === id).windowId = 8; };
+  chrome.tabs.get = async () => { chrome.tabs.get = get; throw new Error('Temporary failure'); };
+  assert.deepEqual(await eliminateDuplicateTabs(initial, 7), { closed: 0, refused: 1 });
+  assert.deepEqual(tabs.map(tab => tab.id), [1, 2, 3]);
+});
+
+test('a cleanup says of how many copies it does not know whether they closed', async () => {
+  for (const [windowId, count] of [[764, 2], [765, 5]]) {
+    const tabs = makeTabs(windowId, windowId * 100, { count });
+    // Two copies of one page, and in the larger window three tabs to group.
+    Object.assign(tabs[1], { url: tabs[0].url, title: tabs[0].title });
+    installBrowser(tabs);
+    const { query } = chrome.tabs;
+    Object.assign(chrome.tabs, {
+      async get() { throw new Error('Temporary failure'); },
+      async query(filter) { if (filter.windowId === undefined) throw new Error('Temporary failure'); return query(filter); }
+    });
+    const result = await executeTabGrouping(windowId, { provider: 'offline', groupingStrategy: 'task' });
+    assert.deepEqual([result.duplicateTabsClosed, result.duplicateTabsRefused, result.duplicateTabsUnknown], [0, 0, 1]);
+    assert.match(describeResult('cleanup', { ...result, expectedClosures: 1 }).text,
+      /Closed no duplicate tabs \(1 expected; Chrome did not say whether 1 more closed\)\./);
   }
 });
 
