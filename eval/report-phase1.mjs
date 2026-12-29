@@ -262,9 +262,11 @@ const lines = [
   '| Setting | Windows | Applied tasked, 12 | Applied tasked, 10 | Applied all tabs, 12 | Applied all tabs, 10 | p90, up to ' + BAR.maxTabs + ' tabs | Bar |',
   '| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |'
 ];
+// The p90 is missing from the JSON only when it falls on a failed request; a failure above it leaves it as it is.
+const barP90Text = ({ p90, failedCounted }) => (p90 === null && failedCounted ? 'over (a failure)' : secs(p90));
 for (const row of rows) {
   const verdict = row.bar.status === 'n/a' ? `n/a (${row.bar.reason})` : row.bar.status === 'meets' ? 'meets' : `misses (${[!row.bar.f1Ok && `F1 under ${BAR.f1}`, !row.bar.latencyOk && 'p90 over budget'].filter(Boolean).join(', ')})`;
-  lines.push(`| ${row.label} | ${row.windows} | ${f4(row.twelve.appliedTasked)} | ${f4(row.ten.appliedTasked)} | ${f4(row.twelve.appliedAll)} | ${f4(row.ten.appliedAll)} | ${row.latency.bar.failedCounted ? 'over (a failure)' : secs(row.latency.bar.p90)} | ${verdict} |`);
+  lines.push(`| ${row.label} | ${row.windows} | ${f4(row.twelve.appliedTasked)} | ${f4(row.ten.appliedTasked)} | ${f4(row.twelve.appliedAll)} | ${f4(row.ten.appliedAll)} | ${barP90Text(row.latency.bar)} | ${verdict} |`);
 }
 lines.push('', 'A setting that covers fewer than twelve windows has its means over the windows it covers.');
 
