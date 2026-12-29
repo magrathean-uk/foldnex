@@ -656,49 +656,60 @@ export class LearningCache {
   }
 
   /**
+   * The groups that rules name, by lower-case name: { name, color } as the rule
+   * saved last spells and colours them. The colour is null when none is known.
+   */
+  static groupLooks(rules) {
+    const looks = new Map();
+    for (const rule of Array.isArray(rules) ? rules : []) {
+      if (!isValidRule(rule) || rule.source !== 'manual_rule') continue;
+      const key = rule.category.trim().toLowerCase();
+      const look = looks.get(key) || { name: null, color: null, namedAt: -Infinity, colouredAt: -Infinity };
+      if (savedAt(rule) >= look.namedAt) Object.assign(look, { name: rule.category, namedAt: savedAt(rule) });
+      if (CHROME_COLORS.has(rule.color) && savedAt(rule) >= look.colouredAt) Object.assign(look, { color: rule.color, colouredAt: savedAt(rule) });
+      looks.set(key, look);
+    }
+    return looks;
+  }
+
+  /**
    * The colour of a group that rules name: the one of the rule saved last, or
    * null when no rule names the group. The rule form fills it in for a known name.
    */
   static groupColour(rules, name) {
-    return this.groupColours(rules)(name);
+    return this.groupLooks(rules).get(String(name ?? '').trim().toLowerCase())?.color ?? null;
   }
 
-  /** groupColour for many names of one list: reads the rules once and returns the lookup. */
+  /** Read the rules once when looking up colours for multiple names. */
   static groupColours(rules) {
-    const newest = new Map();
-    for (const rule of Array.isArray(rules) ? rules : []) {
-      if (!isValidRule(rule) || rule.source !== 'manual_rule' || !CHROME_COLORS.has(rule.color)) continue;
-      const name = rule.category.trim().toLowerCase();
-      if (!newest.has(name) || savedAt(rule) >= savedAt(newest.get(name))) newest.set(name, rule);
-    }
-    return name => newest.get(String(name ?? '').trim().toLowerCase())?.color ?? null;
+    const looks = this.groupLooks(rules);
+    return name => looks.get(String(name ?? '').trim().toLowerCase())?.color ?? null;
   }
 
   /**
    * Only explicitly authored URL rules may override a fresh semantic grouping.
-   * AI observations and group renames are deliberately excluded.
+   * AI observations and group renames are deliberately excluded. Rules whose
+   * names differ only in case make one group.
    */
   static async classifyExplicit(tabs) {
     const rules = (await this.getRules()).filter(rule => rule.source === 'manual_rule'
       && (rule.confidence ?? 1.0) >= RULE_MATCH_THRESHOLD);
     const domainIndex = this.buildDomainIndex(rules);
-    const groupColour = this.groupColours(rules);
+    const looks = this.groupLooks(rules);
     const matchedGroups = new Map();
     const matchedTabIds = new Set();
 
     for (const tab of tabs || []) {
       const match = this.matchUrl(tab.url, domainIndex);
       if (!match) continue;
-      if (!matchedGroups.has(match.category)) {
-        matchedGroups.set(match.category, {
-          name: match.category,
-          // Not the matching rule's own colour: older rules with this name can
-          // differ, and then the order of the tabs would choose.
-          color: groupColour(match.category) || 'blue',
-          tabs: []
-        });
+      const key = match.category.trim().toLowerCase();
+      if (!matchedGroups.has(key)) {
+        // Not the matching rule's own name and colour: older rules with this
+        // name can differ, and then the order of the tabs would choose.
+        const { name, color } = looks.get(key);
+        matchedGroups.set(key, { name, color: color || 'blue', tabs: [] });
       }
-      matchedGroups.get(match.category).tabs.push(tab);
+      matchedGroups.get(key).tabs.push(tab);
       matchedTabIds.add(tab.id);
     }
 

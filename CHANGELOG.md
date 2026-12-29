@@ -13,6 +13,8 @@ This changelog summarises source changes. A version entry does not establish Chr
 - Claude Sonnet 5.6 can fall back to another Claude model on a refusal, as Sonnet 5.5 does.
 - **Auto-group new tabs** checks a group again just before a new tab joins it. Before, a tab could join a group that it no longer fitted because its name or pages had just changed, or a group in the window that you had just moved the tab to.
 - The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.
+- Rules whose group names differ only in upper and lower case make one group, spelled as in the rule saved last. Before, each spelling took one of the ten places.
+- A late grouping that you apply takes the colour and spelling that your rules have at that moment.
 - A key that a provider repeats in an error message is removed from that message.
 - **Clear last run** in Settings stays cleared when a late answer ends at the same moment, and the popup keeps the results of the eight windows that were worked on last.
 - When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.

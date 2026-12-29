@@ -5,6 +5,7 @@
  */
 
 import { hashToken, LearningCache } from './cache-engine.js';
+import { isLockedGroup } from './planner.js';
 import { isSocialSite } from './site-clusterer.js';
 
 /**
@@ -38,6 +39,19 @@ export async function buildLockedGroups(tabs, { incognito = false } = {}) {
   }
 
   return { locked };
+}
+
+/**
+ * A plan's rule and Socials groups as they are now. A new colour or another
+ * spelling of the name does not end the plan (lockedPartitionKey), so the plan
+ * can still hold the earlier ones.
+ */
+export function withCurrentOwners(groups, locked) {
+  const owners = new Map((locked || []).map(group => [group.name.toLowerCase(), group]));
+  return groups.map(group => {
+    const owner = isLockedGroup(group) && owners.get(String(group.name || '').toLowerCase());
+    return owner ? { ...group, name: owner.name, color: owner.color, kind: owner.kind } : group;
+  });
 }
 
 /** A local key for the locked groups (rules and Socials) a plan was made around. */
@@ -90,11 +104,15 @@ export function ownerChanges(previous, current, known, liveIds) {
   const byTab = entries => new Map(entries.flatMap(entry => entry[2].map(id => [id, entry])));
   const before = byTab(previous);
   const now = byTab(current);
+  const openIn = entry => entry[2].filter(id => liveIds.has(id)).length;
   const heir = new Map();
   for (const entry of previous) {
     const same = current.find(item => key(item) === key(entry));
     const owners = new Set(entry[2].filter(id => liveIds.has(id)).map(id => now.get(id)));
     const [owner] = owners;
+    // Of earlier groups whose names differ only in case, the one with the most
+    // open tabs is the group now, and the tabs of the others move.
+    if (same && previous.filter(item => key(item) === key(entry)).sort((a, b) => openIn(b) - openIn(a))[0] !== entry) continue;
     if (same) heir.set(entry, same);
     else if (owners.size === 1 && owner && !previous.some(item => key(item) === key(owner))
       && ![...heir.values()].includes(owner)) heir.set(entry, owner);

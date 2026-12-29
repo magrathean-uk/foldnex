@@ -7,7 +7,7 @@
 import { PROVIDER_CATALOG } from './ai-engine.js';
 import { ExactResultCache, PlanOfferStore, readResetEpoch, tabSetSignature } from './cache-engine.js';
 import { MAX_GROUPS } from './group-policy.js';
-import { buildLockedGroups, lockedPartitionKey, ownerEntries, ownersKey } from './locked-groups.js';
+import { buildLockedGroups, lockedPartitionKey, ownerEntries, ownersKey, withCurrentOwners } from './locked-groups.js';
 import { createRemember, recordRun, runRecord } from './run-record.js';
 import { getRunScope, loadGroupingSettings, usesPlanRequest } from './run-scope.js';
 import { getGroupableTabs, placeGroups, readLiveGroups, readMembership, withPages } from './strip.js';
@@ -94,12 +94,18 @@ function offerMadeWith(offer) {
  * so the offer waits until the person goes back. 'fits': it can be applied.
  */
 export async function offerState(offer, groupable, settings) {
-  if (!groupable?.length || !offerMadeWith(offer)) return 'changed';
-  if (await tabSetSignature(groupable) !== offer.signature) return 'changed';
+  return (await judgeOffer(offer, groupable, settings)).state;
+}
+
+/** offerState with the rule and Socials groups (`locked`) that it read. */
+async function judgeOffer(offer, groupable, settings) {
+  const changed = { state: 'changed' };
+  if (!groupable?.length || !offerMadeWith(offer)) return changed;
+  if (await tabSetSignature(groupable) !== offer.signature) return changed;
   const { locked } = await buildLockedGroups(groupable);
-  if (lockedPartitionKey(locked) !== offer.locked) return 'changed';
-  if (!sameMembership(readMembership(groupable), offer.membership)) return 'changed';
-  return usesPlanRequest(settings) && offer.scope === getRunScope(settings).cacheScope ? 'fits' : 'settings-changed';
+  if (lockedPartitionKey(locked) !== offer.locked) return changed;
+  if (!sameMembership(readMembership(groupable), offer.membership)) return changed;
+  return { state: usesPlanRequest(settings) && offer.scope === getRunScope(settings).cacheScope ? 'fits' : 'settings-changed', locked };
 }
 
 /**
@@ -150,16 +156,18 @@ export async function applyPlanOffer(windowId, settings = null) {
     return { success: false, reason: 'changed' };
   };
   const groupable = getGroupableTabs(tabs);
-  const state = await offerState(offer, groupable, effectiveSettings);
+  const { state, locked } = await judgeOffer(offer, groupable, effectiveSettings);
   if (state === 'changed') return changed();
   if (state === 'settings-changed') return { success: false, reason: 'settings-changed' };
   const startedAt = performance.now();
   const epoch = offer.g;
 
   // The person can have named a group while the answer was out: the offer takes
-  // that name as a repeated cleanup would.
+  // that name as a repeated cleanup would. A rule can have another colour or
+  // spelling by now too. The rules applied are the ones stored below, so the
+  // next cleanup sees a change made after they were read.
   const pages = await ExactResultCache.makeContext(groupable, offer.scope);
-  const copies = offer.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
+  const copies = withCurrentOwners(offer.groups, locked).map(group => ({ ...group, tabIds: [...group.tabIds] }));
   const groups = await settleGroups(await overlayRememberedNames(copies, pages), groupable);
 
   // Immediately before the strip changes: the same window, then the same
@@ -184,7 +192,6 @@ export async function applyPlanOffer(windowId, settings = null) {
   if (complete) {
     await remember(() => PlanOfferStore.remove(offer.windowId));
     await remember(async () => {
-      const { locked } = await buildLockedGroups(live);
       const { tabSet, scope, owners } = await planBinding(live, locked, offer.scope);
       await storeResult(offer.windowId, {
         plan: {
