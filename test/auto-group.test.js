@@ -5,7 +5,7 @@ import test from 'node:test';
 
 import { attachNewTab, createBackgroundClassifier, createNewTabTracker, NEW_TABS_KEY } from '../src/background-classifier.js';
 import { WindowPlanStore } from '../src/cache-engine.js';
-import { makeArea, sleep } from './plan-harness.js';
+import { controlTimers, makeArea, sleep } from './plan-harness.js';
 
 const CODING = 9001;
 const TRAVEL = 9002;
@@ -19,6 +19,7 @@ const untitled = url => url.replace(/^https:\/\//, '');
 
 /** Two titled groups in one window, plus Chrome's worker events. `firstRun`: the browser has only just started. */
 function installWorker(windowId, sync, { firstRun = false } = {}) {
+  const time = controlTimers();
   const tabs = [
     tab(windowId * 100 + 1, windowId, 0, 'React hooks reference', CODING),
     tab(windowId * 100 + 2, windowId, 1, 'React hooks rules of hooks', CODING),
@@ -99,12 +100,12 @@ function installWorker(windowId, sync, { firstRun = false } = {}) {
     await listeners.tabUpdated(id, { status: 'complete', title }, { ...opened });
     return opened;
   };
-  return { tabs, groups, calls, listeners, requests, open, restore() { globalThis.fetch = original; } };
+  return { tabs, groups, calls, listeners, requests, open, time, restore() { globalThis.fetch = original; time.restore(); } };
 }
 
-/** Lets the background queue's debounce pass, then stops the worker's background work. */
+/** Lets every timer the worker has set run out, so that work it put off is seen, then stops it. */
 async function settle(worker, sync) {
-  await sleep(1700);
+  await worker.time.advance(5000);
   sync.groupingStrategy = 'site';
   worker.restore();
 }
@@ -173,7 +174,7 @@ test('a badge that cannot be shown keeps neither the operation lock nor the Auto
     for (const type of ['TRIGGER_GROUPING', 'UNGROUP_ALL', 'APPLY_PLAN_OFFER']) {
       const before = refused;
       assert.equal((await message({ type, windowId: 64 })).success, true, `${type} is answered and not refused as busy`);
-      await sleep(20);
+      await worker.time.advance(50);
       assert.ok(refused > before, `${type} met the badge error`);
       // The groups as they were, so that the next tab has one to join.
       for (const [item, groupId] of strip) item.groupId = groupId;

@@ -1,7 +1,29 @@
 // Shared stand-ins for the plan click tests: Chrome for one or more windows and an
 // OpenAI-compatible provider. Not a test file of its own.
 
+import { mock } from 'node:test';
+
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * Timers that run only when the test says so, from here until `restore`.
+ * `advance` lets that much time pass in steps, with the work that is ready done
+ * before and after each, so that a timer set by an earlier one runs as well.
+ */
+export function controlTimers() {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = async () => { for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  return {
+    async advance(ms) {
+      await settle();
+      for (let passed = 0; passed < ms; passed += 50) {
+        mock.timers.tick(50);
+        await settle();
+      }
+    },
+    restore() { mock.timers.reset(); }
+  };
+}
 
 export async function waitFor(check, timeoutMs = 3000) {
   const startedAt = Date.now();

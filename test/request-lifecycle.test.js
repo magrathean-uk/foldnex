@@ -19,10 +19,6 @@ function tabs(ids = [1, 2, 3]) {
   }));
 }
 
-function category(title) {
-  return /React/.test(title) ? 'dev' : /Tokyo|flight/.test(title) ? 'travel' : 'food';
-}
-
 function installStorage() {
   const local = {};
   const area = store => ({
@@ -37,36 +33,19 @@ function installStorage() {
   return local;
 }
 
-/** Controlled HTTP boundary: every response is synthetic and can be held open. */
-function installProvider({ hold = true, returnedTier = null } = {}) {
+/** An OpenAI-compatible provider that answers a plan request with one folder for all its rows. */
+function installProvider({ returnedTier }) {
   const original = globalThis.fetch;
-  const requests = [];
-  globalThis.fetch = async (url, options) => {
+  const payloads = [];
+  globalThis.fetch = async (_url, options) => {
     const payload = JSON.parse(options.body);
-    const prompt = payload.messages?.at(-1)?.content || payload.contents?.[0]?.parts?.[0]?.text;
-    const input = JSON.parse(prompt.slice(prompt.lastIndexOf('\n') + 1));
-    const kind = input.tabs ? 'label' : 'consolidate';
-    let release;
-    const gate = new Promise(resolve => { release = resolve; });
-    const request = { url, payload, kind, rows: input.tabs || input.rows, signal: options.signal, release };
-    requests.push(request);
-    if (hold) await gate;
-    const answer = kind === 'label'
-      ? Object.fromEntries(request.rows.map(([id, title]) => [id, category(title)]))
-      : { folders: request.rows.map(([id, dominant]) => ({ name: `${dominant} topics`, ids: [id] })) };
-    const gemini = Boolean(payload.contents);
-    return { ok: true, async json() {
-      return gemini
-        ? { candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }],
-          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 12, totalTokenCount: 117, cachedContentTokenCount: 20, thoughtsTokenCount: 5 } }
-        : { model: payload.model, choices: [{ message: { content: JSON.stringify(answer) } }], usage, service_tier: returnedTier ?? payload.service_tier };
-    } };
+    payloads.push(payload);
+    const prompt = payload.messages.at(-1).content;
+    const rows = JSON.parse(prompt.slice(prompt.lastIndexOf('{"tabs":'))).tabs;
+    const content = JSON.stringify({ folders: [{ name: 'Mixed', ids: rows.map(([id]) => id) }] });
+    return { ok: true, async json() { return { model: payload.model, choices: [{ message: { content } }], usage, service_tier: returnedTier }; } };
   };
-  return {
-    requests,
-    releaseAll() { for (const request of requests) request.release(); },
-    restore() { for (const request of requests) request.release(); globalThis.fetch = original; }
-  };
+  return { payloads, restore() { globalThis.fetch = original; } };
 }
 
 test('a dispatched HTTP 401 counts its plan request while recording no known usage', async () => {
@@ -110,11 +89,12 @@ test('missing credentials and unsupported model settings fail before dispatch an
 
 test('Priority off sends an explicit default tier and records the returned service tier', async () => {
   installStorage();
-  const provider = installProvider({ hold: false, returnedTier: 'flex' });
+  const provider = installProvider({ returnedTier: 'flex' });
   try {
-    await planWindowWithCloud(tabs([70, 71]), 2, settings);
-    await planWindowWithCloud(tabs([70, 71]), 2, { ...settings, openaiPriority: true });
-    assert.deepEqual(provider.requests.map(request => request.payload.service_tier), ['default', 'priority']);
+    const plain = await planWindowWithCloud(tabs([70, 71]), 2, settings);
+    const priority = await planWindowWithCloud(tabs([70, 71]), 2, { ...settings, openaiPriority: true });
+    for (const { json } of [plain, priority]) assert.deepEqual(json, { folders: [{ name: 'Mixed', ids: [0, 1] }] });
+    assert.deepEqual(provider.payloads.map(payload => payload.service_tier), ['default', 'priority']);
     assert.deepEqual((await readProviderUsageSummary()).serviceTiers, { flex: 2 });
   } finally { provider.restore(); }
 });
