@@ -333,16 +333,29 @@ test('a new tab does not follow its group into another window while upkeep reads
       const travel = tabs[2].groupId;
       const mates = tabs.filter(tab => tab.groupId === travel);
       const late = addTab(tabs, W * 100 + 50, 'Kyoto hotel deals in winter');
-      const { get } = chrome.tabs;
-      chrome.tabs.get = async id => {
-        const tab = await get(id);
-        if (moves && id === late.id) {
+      let placing = false;
+      let groupsRead = false;
+      let moved = false;
+      const { query: readGroups } = chrome.tabGroups;
+      chrome.tabGroups.query = async details => {
+        const groups = await readGroups(details);
+        if (placing && details.windowId === W) groupsRead = true;
+        return groups;
+      };
+      const { query: readTabs } = chrome.tabs;
+      chrome.tabs.query = async details => {
+        const snapshot = await readTabs(details);
+        if (moves && groupsRead && !moved && details.windowId === W && snapshot.some(tab => tab.id === late.id)) {
           for (const mate of mates) mate.windowId = W + 1;
           browser.groups.get(travel).windowId = W + 1;
+          moved = true;
         }
-        return tab;
+        return snapshot;
       };
-      const result = await executeTabGrouping(W, OPENAI);
+      const result = await executeTabGrouping(W, OPENAI, {
+        onPhase: ({ phase }) => { if (phase === 'placing') placing = true; }
+      });
+      assert.equal(moved, moves);
       assert.equal(result.source, 'plan-upkeep');
       assert.equal(late.windowId, W);
       assert.equal(late.groupId, moves ? -1 : travel);

@@ -132,11 +132,11 @@ async function groupOffline(groupableTabs, locked, {
   const memory = incognito ? null : await PlanMemory.read();
   const loaded = tableLoad ? await tableWithin(tableLoad, clickBudget.remaining() - APPLY_RESERVE_MS) : null;
   if (loaded?.unavailable) qualityFlags.push('table_unavailable');
-  const local = placeLocally(pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
+  const local = placeLocally(noFreeSlot ? [] : pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
   if (noFreeSlot) qualityFlags.push('no_free_slot');
   trace.mark('planned', { groups: local.groups.length, local: true });
   return {
-    groups: noFreeSlot ? local.groups.filter(isLockedGroup) : local.groups,
+    groups: local.groups,
     unplacedTabIds: noFreeSlot ? pool.map(tab => tab.id) : [],
     source: 'offline',
     meta: null,
@@ -346,7 +346,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
         loaded = await tableWithin(tableLoad, tableWait);
         if (loaded.unavailable) qualityFlags.push('table_unavailable');
       }
-      local = placeLocally(pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
+      local = placeLocally(limit < 1 ? [] : pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
     }
     return { ...shared, groups: local.groups, localEmbedding: local.localEmbedding };
   };
@@ -374,7 +374,6 @@ export async function groupByPlan(groupableTabs, locked, settings, {
     qualityFlags.push('no_free_slot');
     return {
       ...base,
-      groups: local.groups.filter(group => isLockedGroup(group) || lockedGroups.some(lockedGroup => lockedGroup.name === group.name)),
       unplacedTabIds: pool.map(tab => tab.id)
     };
   }

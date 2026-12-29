@@ -111,8 +111,13 @@ test('a tab moved by hand while the strip waits for its turn is not taken for th
 });
 
 /** A tracker over this session storage; `run` starts and ends a cleanup of a window at a time. */
-function makeTracker(store, clock) {
+function makeTracker(store, clock, onWrite = () => {}) {
   const area = slowArea(store);
+  const write = area.set;
+  area.set = async values => {
+    await write(values);
+    onWrite(values[OPERATION_STATE_KEY]);
+  };
   const tracker = createOperationTracker({ now: () => clock.t, session: () => area, isPrivate: async () => false });
   const run = (windowId, at, options) => {
     clock.t = at;
@@ -151,28 +156,37 @@ test('the eight outcomes that are kept are the last eight to end, not the first 
 
 test('a run that ends before a restarted worker has read the earlier outcomes is not the one to go', async () => {
   const store = {};
-  const clock = { t: 0 };
-  const first = makeTracker(store, clock);
-  for (const id of [1, 2, 3, 4, 5, 6, 7, 8]) first.run(id, 1000 + id);
-  await sleep(120);
+  const clock = { t: 1000 };
+  const saved = Promise.withResolvers();
+  const first = makeTracker(store, clock, state => {
+    if (state.recent.at(-1)?.windowId === 8) saved.resolve();
+  });
+  for (const id of [1, 2, 3, 4, 5, 6, 7, 8]) first.run(id, 1000);
+  await saved.promise;
   assert.equal(store[OPERATION_STATE_KEY].recent.length, 8);
 
   const second = makeTracker(store, clock);
-  second.run(9, 2000);
+  second.run(9, 1000); // Same timestamp, later completion.
   assert.deepEqual(await outcomes(second.tracker, WINDOWS), [2, 3, 4, 5, 6, 7, 8, 9]);
 });
 
 test('windows whose closing wakes the worker are forgotten, although their outcomes are read only later', async () => {
   const store = {};
   const clock = { t: 0 };
-  const first = makeTracker(store, clock);
+  const saved = Promise.withResolvers();
+  const first = makeTracker(store, clock, state => {
+    if (state.recent.at(-1)?.windowId === 3) saved.resolve();
+  });
   for (const id of [1, 2, 3]) first.run(id, 1000 + id);
-  await sleep(60);
+  await saved.promise;
 
-  const { tracker } = makeTracker(store, clock);
+  const forgotten = Promise.withResolvers();
+  const { tracker } = makeTracker(store, clock, state => {
+    if (state.recent.length === 1 && state.recent[0].windowId === 3) forgotten.resolve();
+  });
   tracker.forgetWindow(1);
   tracker.forgetWindow(2);
   assert.deepEqual(await outcomes(tracker, WINDOWS), [3]);
-  await sleep(30);
+  await forgotten.promise;
   assert.deepEqual(store[OPERATION_STATE_KEY].recent.map(outcome => outcome.windowId), [3]);
 });

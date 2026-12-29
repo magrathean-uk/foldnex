@@ -11,15 +11,15 @@ import { installBrowser, installProvider, makeTabs, OPENAI } from './plan-harnes
 
 const OFFLINE = { provider: 'offline', groupingStrategy: 'task' };
 
-/** A cleanup of twelve tabs of which the first `count` each have a rule of their own. */
-async function withRules(windowId, count) {
-  const tabs = makeTabs(windowId, windowId * 100, { count: 12 });
+/** A cleanup in which the first `count` tabs each have a rule of their own. */
+async function withRules(windowId, count, { total = 12, settings = OFFLINE } = {}) {
+  const tabs = makeTabs(windowId, windowId * 100, { count: total });
   const { local } = installBrowser(tabs);
   await LearningCache.ensureSchema();
   local[LearningCache.STORAGE_KEY] = tabs.slice(0, count).map((tab, index) => ({
     pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`, category: `Rule ${index}`, source: 'manual_rule', confidence: 1, userOverride: true
   }));
-  return { result: await executeTabGrouping(windowId, OFFLINE), run: local.foldnex_last_run, tabs, local };
+  return { result: await executeTabGrouping(windowId, settings), run: local.foldnex_last_run, tabs, local };
 }
 
 test('a By task cleanup of eleven groups is reported as too many, one of ten is not', async () => {
@@ -34,6 +34,39 @@ test('a By task cleanup of eleven groups is reported as too many, one of ten is 
   assert.equal(ten.result.groups.length, 10);
   assert.deepEqual(ten.result.qualityCodes, []);
   assert.equal(ten.result.unplacedTabs, 2);
+});
+
+test('a full window keeps its locked groups without running local clustering or the provider', async t => {
+  const total = 210;
+  const arrays = [];
+  const Float64 = globalThis.Float64Array;
+  const provider = installProvider();
+  t.after(() => {
+    globalThis.Float64Array = Float64;
+    provider.restore();
+  });
+  globalThis.Float64Array = new Proxy(Float64, {
+    construct(ArrayType, args) {
+      const array = new ArrayType(...args);
+      arrays.push(array.length);
+      return array;
+    }
+  });
+
+  for (const settings of [OFFLINE, OPENAI]) {
+    arrays.length = 0;
+    const { result, run } = await withRules(807, 10, { total, settings });
+    assert.deepEqual(result.groups.map(group => group.name), Array.from({ length: 10 }, (_, index) => `Rule ${index}`));
+    assert.equal(result.unplacedTabs, 200);
+    assert.ok(run.qualityFlags.includes('no_free_slot'));
+    assert.ok(!arrays.includes(200 ** 2), 'did not allocate the 320,000-byte similarity matrix');
+  }
+
+  arrays.length = 0;
+  const control = await withRules(808, 9, { total, settings: OPENAI });
+  assert.equal(control.result.groups.length, 10);
+  assert.ok(arrays.includes(201 ** 2), 'clustering still runs when a slot is free');
+  assert.equal(provider.requests.length, 0);
 });
 
 const loose = tabs => tabs.filter(tab => tab.groupId === -1).length;

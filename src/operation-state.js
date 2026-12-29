@@ -84,11 +84,17 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
   let lateWaiting = new Map(); // windowId -> {operationId, incognito:false}: a reply was promised and has not landed
   let lateFailures = new Map(); // windowId -> {operationId, code, httpStatus, at}: a promised reply that will not come (ordinary windows only)
   let writeChain = Promise.resolve();
+  let loading = true;
+  let dirtyWhileLoading = false;
 
   /** Ordinary windows only are mirrored; an unknown window is treated as private. */
   function persist() {
     const store = session();
     if (!store?.set) return writeChain;
+    if (loading) {
+      dirtyWhileLoading = true;
+      return writeChain;
+    }
     const stored = {
       active: active && active.incognito === false ? publicActive(active) : null,
       recent: [...recent.entries()].filter(([, outcome]) => outcome.incognito === false).map(([windowId, outcome]) => ({ ...outcome, windowId })),
@@ -134,17 +140,23 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
   const restored = (async () => {
     let data = null;
     try { data = (await session()?.get?.(OPERATION_STATE_KEY))?.[OPERATION_STATE_KEY]; } catch { /* nothing kept */ }
-    if (!data || typeof data !== 'object') return;
-    // First, while `recent` holds only this worker's own runs: a later run supersedes a failed reply.
+    loading = false;
+    if (!data || typeof data !== 'object') {
+      if (dirtyWhileLoading) await persist();
+      return;
+    }
+    // Older entries go first so equal timestamps still favour this worker's outcomes.
+    const earlierFailures = new Map();
+    const earlierRecent = new Map();
     for (const entry of Array.isArray(data.lateFailures) ? data.lateFailures : []) {
       const { windowId, ...failure } = entry || {};
       if (Number.isInteger(windowId) && Number.isFinite(failure.at) && !recent.has(windowId)
-        && !lateFailures.has(windowId) && active?.windowId !== windowId) lateFailures.set(windowId, failure);
+        && !lateFailures.has(windowId) && active?.windowId !== windowId) earlierFailures.set(windowId, failure);
     }
     for (const entry of Array.isArray(data.recent) ? data.recent : []) {
       if (Number.isInteger(entry?.windowId) && OUTCOMES.has(entry.outcome) && entry.incognito === false && Number.isFinite(entry.finishedAt)) {
         const { windowId, ...outcome } = entry;
-        if (!recent.has(windowId)) recent.set(windowId, outcome);
+        if (!recent.has(windowId)) earlierRecent.set(windowId, outcome);
       }
     }
     const lost = data.active;
@@ -152,8 +164,9 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     // Only a later run, recorded by this worker, outranks the lost one; the
     // window's outcome from before it does not.
     if (lost && Number.isInteger(lost.windowId) && lost.incognito === false && KINDS.has(lost.kind)
-      && !(recent.get(lost.windowId)?.startedAt > lostStartedAt)) {
-      recent.set(lost.windowId, {
+      && !recent.has(lost.windowId)) {
+      earlierRecent.delete(lost.windowId);
+      earlierRecent.set(lost.windowId, {
         operationId: String(lost.operationId || ''),
         kind: lost.kind,
         incognito: false,
@@ -163,6 +176,8 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
         summary: {}
       });
     }
+    recent = new Map([...earlierRecent, ...recent]);
+    lateFailures = new Map([...earlierFailures, ...lateFailures]);
     // A reply promised before the restart can no longer arrive, so none is restored.
     pruneRecent();
     await persist();
