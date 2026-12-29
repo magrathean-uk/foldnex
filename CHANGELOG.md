@@ -21,6 +21,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
 - When a rule changed in another Settings page while Settings asked whether to replace it, the answer no longer overwrites the newer rule. Settings asks again with what is saved now, for a rule you type and for an imported file.
 - Closing a window while its cleanup is running stops the cleanup at once: a request not yet sent is not sent, one under way is stopped, and another window can be cleaned up without waiting.
+- What is said about a late grouping follows what it does: **WAIT** also stands on the icon after a cleanup that Chrome refused in part, Settings no longer calls an answered request still running, a grouping that could not be looked up is not called failed, and **Apply** is only promised again while the grouping still waits.
 
 ## 2026.12.2
 

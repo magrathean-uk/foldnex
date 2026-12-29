@@ -173,7 +173,9 @@ function describeApply(r) {
   if (r.reason === 'changed') return { type: 'warning', text: 'The window changed, so the late grouping was dropped. Run a cleanup again.' };
   if (r.reason === 'settings-changed') return { type: 'warning', text: 'The late grouping was made with another engine, model or strategy. Switch back to apply it.' };
   if (r.reason === 'failed' || r.outcome === 'partial' || r.outcome === 'failed') {
-    if (groups === 0) return { type: 'error', text: 'Chrome refused the late grouping, so it was not applied. You can apply it again.' };
+    if (groups === 0) {
+      return { type: 'error', text: `Chrome refused the late grouping, so it was not applied. ${r.offerKept ? 'You can apply it again.' : 'It no longer waits. Run a cleanup again.'}` };
+    }
     return { type: 'warning', text: `${shortfall(r)} ${r.offerKept ? 'Apply again to finish.' : 'Run a cleanup again to finish.'}` };
   }
   if (r.success === false || r.reason) return { type: 'warning', text: 'No late grouping is waiting for this window.' };

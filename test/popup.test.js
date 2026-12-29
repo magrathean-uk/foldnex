@@ -501,6 +501,51 @@ test('finding 9: an announced offer is shown only after the verified lookup conf
   assert.equal(popup.byId('planOffer').classList.contains('hidden'), false);
 });
 
+test('an announced late grouping that cannot be looked up is not called failed, and Check again settles it', async () => {
+  for (const [offer, message, hidden] of [
+    [{ windowId: 45, groups: 2, createdAt: 3 }, 'The late grouping is ready below.', false],
+    [null, 'The late grouping did not come through; the local grouping stays.', true]
+  ]) {
+    let lookup = { ok: true, offer: null };
+    const popup = await openPopup({
+      sync: { provider: 'openai', setupChoice: 'cloud' },
+      activeWindowId: 45,
+      groupingResult: { success: true, outcome: 'complete', groupsCreated: 2, planPending: true, source: 'plan-pending', provider: 'openai' },
+      reply: request => (request.type === 'GET_PLAN_OFFER' ? lookup : undefined)
+    });
+    const isHidden = id => popup.byId(id).classList.contains('hidden');
+    await popup.byId('btnGroupTabs').click();
+    assert.match(popup.byId('statusMessage').textContent, /still answering/);
+
+    lookup = { ok: false, offer: null };
+    popup.deliver({ type: 'PLAN_OFFER_READY', windowId: 45 });
+    await sleep(10);
+    assert.equal(popup.byId('statusMessage').textContent, 'The model has answered, but its grouping could not be checked. Use Check again below.');
+    assert.deepEqual([isHidden('planOffer'), isHidden('btnApplyPlan'), isHidden('btnRetryOffer')], [false, true, false]);
+    await popup.byId('btnRetryOffer').click();
+    await sleep(10);
+    assert.match(popup.byId('statusMessage').textContent, /could not be checked/, 'a second failure changes nothing');
+
+    lookup = { ok: true, offer };
+    await popup.byId('btnRetryOffer').click();
+    await sleep(10);
+    assert.equal(popup.byId('statusMessage').textContent, message);
+    assert.deepEqual([isHidden('planOffer'), isHidden('btnApplyPlan')], [hidden, false]);
+  }
+
+  // A request that failed is reported with its reason, whatever the lookup says.
+  const failed = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 45,
+    groupingResult: { success: true, outcome: 'complete', groupsCreated: 2, planPending: true, source: 'plan-pending', provider: 'openai' },
+    reply: request => (request.type === 'GET_PLAN_OFFER' ? { ok: false, offer: null } : undefined)
+  });
+  await failed.byId('btnGroupTabs').click();
+  failed.deliver({ type: 'PLAN_OFFER_FAILED', windowId: 45, code: 'quota', httpStatus: 429 });
+  await sleep(10);
+  assert.match(failed.byId('statusMessage').textContent, /did not come through \(the engine's quota is used up, HTTP 429\)/);
+});
+
 test('finding 14: a private window\'s popup reads no offer', async () => {
   const popup = await openPopup({
     sync: { provider: 'openai', setupChoice: 'cloud' },

@@ -138,10 +138,12 @@ export function describeRunRequest(run) {
     return isOlderRun(run) ? { tokens: 'Not recorded', effort: 'Not recorded', reasoningTokens: 'Not recorded' }
       : { tokens: 'None: nothing was sent', effort: 'Not used', reasoningTokens: 'Not used' };
   }
+  // Until the answer to a late plan is in, its record holds no answer time.
+  const running = run.source === 'plan-pending' && !(Number(run.providerLatencyMs) > 0);
   const effort = String(run.reasoningEffort || '');
   return {
     tokens: reported ? `${number(run.promptTokens)} in · ${number(run.completionTokens)} out · ${number(run.cachedTokens)} cached`
-      : run.source === 'plan-pending' ? 'Not reported yet: the late plan is still running' : 'Not reported by the provider',
+      : running ? 'Not reported yet: the late plan is still running' : 'Not reported by the provider',
     effort: effort ? effort[0].toUpperCase() + effort.slice(1) : 'Provider default',
     reasoningTokens: Number.isFinite(run.reasoningTokens) ? number(run.reasoningTokens) : 'Not reported'
   };

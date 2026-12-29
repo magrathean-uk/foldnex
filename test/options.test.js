@@ -333,6 +333,9 @@ test('minor 2: diagnostics show a plan run as a model run', async () => {
   await options.updateRun({ ...run, source: 'plan-pending', promptTokens: 0, completionTokens: 0, reasoningTokens: null });
   assert.match(options.byId('diagSource').textContent, /engine’s plan is late/);
   assert.match(options.byId('diagTokens').textContent, /^Not reported yet/);
+  // The answer came, but the provider reported no usage with it.
+  await options.updateRun({ ...run, source: 'plan-pending', promptTokens: 0, completionTokens: 0, reasoningTokens: null, usageReported: false, providerLatencyMs: 7200 });
+  assert.equal(options.byId('diagTokens').textContent, 'Not reported by the provider');
   // It ended without a plan: the record says so, with the reason.
   await options.updateRun({ ...run, source: 'plan-failed', promptTokens: 0, completionTokens: 0, reasoningTokens: null, fallbackCode: 'quota' });
   assert.equal(options.byId('diagSource').textContent, 'Local grouping, because the late plan failed');
