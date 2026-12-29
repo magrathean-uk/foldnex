@@ -95,7 +95,7 @@ const CATEGORY_DEFINITIONS = [
     services: [
       service('X', ['x.com', 'twitter.com', 't.co']), service('Reddit', ['reddit.com']),
       service('Slack', ['slack.com']),
-      service('LinkedIn', [], ({ host, path }) => hostMatches(host, 'linkedin.com') && !path.startsWith('/jobs')),
+      service('LinkedIn', ['linkedin.com'], (host, path) => !path.startsWith('/jobs')),
       service('Facebook', ['facebook.com']), service('Instagram', ['instagram.com']),
       service('Threads', ['threads.com', 'threads.net']), service('Discord', ['discord.com']),
       service('Bluesky', ['bsky.app']), service('Mastodon', ['mastodon.social']),
@@ -205,8 +205,9 @@ const CATEGORY_DEFINITIONS = [
   {
     name: 'Search & Maps', color: 'blue', overflowPrefix: '',
     services: [
-      service('Maps', ['maps.google.com'], ({ host, path }) => host === 'google.com' && path.startsWith('/maps')),
-      service('Google Search', [], ({ host, path }) => host === 'google.com' && (
+      service('Maps', ['maps.google.com']),
+      service('Maps', ['google.com'], (host, path) => host === 'google.com' && path.startsWith('/maps')),
+      service('Google Search', ['google.com'], (host, path) => host === 'google.com' && (
         path === '/' || path === '/webhp' || path.startsWith('/search')
       )),
       service('Bing', ['bing.com']), service('DuckDuckGo', ['duckduckgo.com'])
@@ -225,7 +226,7 @@ const CATEGORY_DEFINITIONS = [
     name: 'Careers', color: 'green', overflowPrefix: 'Careers',
     services: [
       service('Indeed', ['indeed.com']),
-      service('LinkedIn Jobs', [], ({ host, path }) => hostMatches(host, 'linkedin.com') && path.startsWith('/jobs')),
+      service('LinkedIn Jobs', ['linkedin.com'], (host, path) => path.startsWith('/jobs')),
       service('Glassdoor', ['glassdoor.com']), service('Reed', ['reed.co.uk']),
       service('Totaljobs', ['totaljobs.com']), service('CV-Library', ['cv-library.co.uk']),
       service('Lever', ['lever.co']), service('Greenhouse', ['greenhouse.io'])
@@ -299,8 +300,19 @@ const CATEGORY_DEFINITIONS = [
   }
 ];
 
-function hostMatches(host, domain) {
-  return host === domain || host.endsWith(`.${domain}`);
+// Every listed domain has at least two labels. The last two only narrow
+// the search: check the whole domain below, in catalogue order (for example,
+// outlook.office.com before office.com). No browsing data enters this index.
+const domainEnding = host => host.split('.').slice(-2).join('.');
+const servicesByEnding = new Map();
+for (const category of CATEGORY_DEFINITIONS) {
+  for (const { name, domains, matches } of category.services) {
+    for (const domain of domains) {
+      const ending = domainEnding(domain);
+      if (!servicesByEnding.has(ending)) servicesByEnding.set(ending, []);
+      servicesByEnding.get(ending).push({ category, name, domain, matches });
+    }
+  }
 }
 
 function baseSiteLabel(host) {
@@ -407,22 +419,18 @@ function resolveSite(rawUrl) {
       };
     }
 
-    const context = { host, path: parsed.pathname, url: parsed };
-    for (const category of CATEGORY_DEFINITIONS) {
-      for (const candidate of category.services) {
-        const matched = candidate.matches?.(context)
-          || candidate.domains?.some(domain => hostMatches(host, domain));
-        if (!matched) continue;
-        return {
-          name: category.name,
-          color: category.color,
-          serviceName: candidate.name,
-          siteName: titleCaseSite(baseSiteLabel(host)),
-          known: true,
-          atomic: Boolean(category.atomic),
-          overflowPrefix: category.overflowPrefix ?? category.name
-        };
-      }
+    for (const { category, name, domain, matches } of servicesByEnding.get(domainEnding(host)) || []) {
+      if (host !== domain && !host.endsWith(`.${domain}`)) continue;
+      if (matches && !matches(host, parsed.pathname)) continue;
+      return {
+        name: category.name,
+        color: category.color,
+        serviceName: name,
+        siteName: titleCaseSite(baseSiteLabel(host)),
+        known: true,
+        atomic: Boolean(category.atomic),
+        overflowPrefix: category.overflowPrefix ?? category.name
+      };
     }
 
     const siteName = titleCaseSite(baseSiteLabel(host));
