@@ -257,8 +257,21 @@ async function digestText(value) {
   return `fnv-${(hash >>> 0).toString(16)}`;
 }
 
+// The digests made of a tab object, by the text digested, so that another title
+// or address is digested anew. Chrome gives new objects with every read, so
+// they last as long as one operation's snapshot of the window.
+const tabDigests = new WeakMap();
+
+function digestOnce(tab, text) {
+  if (!tab || typeof tab !== 'object') return digestText(text);
+  if (!tabDigests.has(tab)) tabDigests.set(tab, new Map());
+  const known = tabDigests.get(tab);
+  if (!known.has(text)) known.set(text, digestText(text));
+  return known.get(text);
+}
+
 export async function fingerprintTab(tab) {
-  return digestText(`${normalizeCompleteTitle(tab?.title)}\n${exactCacheUrlInput(tab?.url || tab?.pendingUrl || '')}`);
+  return digestOnce(tab, `${normalizeCompleteTitle(tab?.title)}\n${exactCacheUrlInput(tab?.url || tab?.pendingUrl || '')}`);
 }
 
 /**
@@ -268,7 +281,7 @@ export async function fingerprintTab(tab) {
  */
 export async function pageDigests(tab) {
   const address = String(tab?.url || tab?.pendingUrl || '').replace(/#.*$/, '');
-  return Promise.all([digestText(address), digestText(normalizeCompleteTitle(tab?.title))]);
+  return Promise.all([digestOnce(tab, address), digestOnce(tab, normalizeCompleteTitle(tab?.title))]);
 }
 
 async function fingerprintTabs(tabs) {
@@ -1493,7 +1506,7 @@ function pendingNavigation(tab) {
 export async function tabSetSignature(tabs, { titles = false } = {}) {
   const list = tabs || [];
   const digests = await Promise.all(list.map(tab =>
-    digestText(`${titles ? normalizeCompleteTitle(tab?.title) : ''}\n${String(tab?.url || tab?.pendingUrl || '')}${pendingNavigation(tab)}`)));
+    digestOnce(tab, `${titles ? normalizeCompleteTitle(tab?.title) : ''}\n${String(tab?.url || tab?.pendingUrl || '')}${pendingNavigation(tab)}`)));
   return digestText(list.map((tab, index) => `${tab?.id}:${digests[index]}`).sort().join('|'));
 }
 
