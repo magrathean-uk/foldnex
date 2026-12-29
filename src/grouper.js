@@ -25,7 +25,7 @@ import { buildLockedGroups, ownerChanges, ownersKey, readOwners } from './locked
 import { enforcePlan, ensureUniqueNames, isLockedGroup, isReviewGroup, REVIEW_GROUP_NAME, transferNames } from './planner.js';
 import { completeLateRun, createRemember, recordRun, runRecord, usageFields } from './run-record.js';
 import { getRunScope, loadGroupingSettings, usesPlanRequest } from './run-scope.js';
-import { clusterTabsBySite } from './site-clusterer.js';
+import { clusterTabsBySite, isSocialSite } from './site-clusterer.js';
 import {
   changeOutcome, createStripEditor, getGroupableTabs, inTabGroup, joinSplitViews, placeGroups, placeUpkeepOnStrip, readMembership, ungroupTabs, withPages
 } from './strip.js';
@@ -704,12 +704,16 @@ const PLAIN_CHOICE = Object.freeze({
 async function planBySite({ tabs, incognito, kept }) {
   if (kept) return { ...PLAIN_CHOICE, groups: kept, source: 'kept-changes' };
   let groups = clusterTabsBySite(tabs);
+  // From the same read as the groups, because a rule can go while a cleanup runs.
+  let ruled = new Set();
   if (!incognito) {
     groups = await LearningCache.applyGroupPreferences(groups, tabs);
-    const { matchedGroups } = await LearningCache.classifyExplicit(tabs);
+    const { matchedGroups, matchedTabIds } = await LearningCache.classifyExplicit(tabs);
     groups = mergeExplicitGroups(groups, matchedGroups);
+    ruled = matchedTabIds;
   }
-  return { ...PLAIN_CHOICE, groups: joinSplitViews(groups, tabs), source: 'site-category' };
+  const isOwned = tab => ruled.has(tab.id) || isSocialSite(tab.url);
+  return { ...PLAIN_CHOICE, groups: joinSplitViews(groups, tabs, isOwned), source: 'site-category' };
 }
 
 /**

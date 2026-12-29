@@ -468,9 +468,20 @@ export function getSiteCategory(rawUrl) {
   return { name: category.name, color: category.color };
 }
 
+/** The page that a view-source: tab shows; any other address unchanged. */
+const shownPage = rawUrl => String(rawUrl || '').replace(/^view-source:/i, '');
+
 /** True for services that must remain in the stable Socials group. A view-source: tab is the page it shows, as for rules. */
 export function isSocialSite(rawUrl) {
-  return resolveSite(String(rawUrl || '').replace(/^view-source:/i, '')).name === 'Socials';
+  return resolveSite(shownPage(rawUrl)).name === 'Socials';
+}
+
+/** The category of a tab: the one of its address, but the source of a social page stays in Socials. */
+function categoryOf(tab) {
+  const url = tab.url || tab.pendingUrl || '';
+  const page = shownPage(url);
+  const shown = resolveSite(page);
+  return page === url || shown.name === 'Socials' ? shown : resolveSite(url);
 }
 
 function overflowGroupName(category, serviceName) {
@@ -482,6 +493,8 @@ function makeGroup(name, color, entries) {
   return {
     name,
     color,
+    // Marks its grey as chosen, in every batch, so that it is never rotated.
+    ...(entries[0].category.name === 'Review Later' && { kind: 'review' }),
     tabIds: entries.map(entry => entry.tab.id),
     firstIndex: Math.min(...entries.map(entry => entry.position))
   };
@@ -492,7 +505,7 @@ export function clusterTabsBySite(tabs) {
   const entries = tabs.map((tab, position) => ({
     tab,
     position,
-    category: resolveSite(tab.url || tab.pendingUrl || '')
+    category: categoryOf(tab)
   }));
 
   const unknownSiteCounts = new Map();

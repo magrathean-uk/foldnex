@@ -10,6 +10,8 @@ This changelog summarises source changes. A version entry does not establish Chr
 - New setups start with current, stable models: Google Gemini 3.5 Flash-Lite instead of a moving name, Grok 4.7 instead of 4.6, GPT-OSS 120B on Groq instead of a model that Groq calls a preview, and Gemini 3.5 Flash-Lite instead of 2.5 on OpenRouter. A saved model is not changed.
 - When Chrome briefly cannot say whether a duplicate tab has closed, the cleanup no longer counts it as closed, and it closes no further copy of that page.
 - Gemini 4 models and Gemini Helium are asked for little thinking, as the Gemini 3 models are. Before, they thought at their own high default, which could outlast the 30-second limit.
+- By site category keeps both halves of a split view in the group of a rule or Socials when one half belongs there, as By task does. Before, the active half decided.
+- By site category keeps each Review Later group grey when there are several, and puts the source view of a social page in Socials.
 - Claude Sonnet 5.6 can fall back to another Claude model on a refusal, as Sonnet 5.5 does.
 - **Auto-group new tabs** checks a group again just before a new tab joins it. Before, a tab could join a group that it no longer fitted because its name or pages had just changed, or a group in the window that you had just moved the tab to.
 - The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.
