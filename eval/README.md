@@ -38,6 +38,8 @@ Model files never go into this repo.
 | `node eval/probe.mjs <models dir>` | A record: it can no longer run. The pilot on its two windows. |
 | `node eval/probe-llm.mjs prompts\|score <dir>` | A record: it can no longer run. Model prompts and scoring for the pilot answers. |
 
+The three scripts that call paid models read their options through `run-options.mjs`. An option without a value (`--out --dry-run`), an option or a window given twice, a `--repeats` that is not a whole number, `--matrix` with `--summary-only` and a model setting beside `--matrix` stop the script before anything is sent. The name of a recording holds the second the run started and a random part, so two runs never share a file. The first `run-upkeep-plans.mjs --stub` recording in a folder is `upkeep-stub.json`, and only the ones after it have that part.
+
 ## Phase 1 matrix
 
 The plan request is the product's (`buildPlanSystem`, `buildPlanUser`, `planJsonSchema` and `PLAN_EXAMPLE_NAME` in `src/ai-engine.js`). It is the pilot prompt of `probe-llm.mjs` with a new example folder name ("Wedding Plans"; the pilot's "Japan Trip" was a gold group of `life`). `check.mjs` fails if any word of the example name is in a gold task name or the whole name in a tab title. The Phase 0 recordings in `results/provider/full/` used the pilot wording, so the report marks them as not judged against the bar. Every newer recording names its example, also one made without `--matrix`; a file without that name counts as the pilot wording.
@@ -119,6 +121,7 @@ request), `provider-summary.mjs` (the provider table: one row per engine, model,
 | --- | --- |
 | `lib.mjs`, `scoring.mjs`, `local-cluster.mjs`, `frozen.mjs`, `fixtures/` | `test/plan.test.js` and `test/local-engine.test.js`; `lib.mjs` also `test/embedder.test.js` |
 | `run-engine.mjs`, `phase1-lib.mjs` | `test/anthropic.test.js` starts the script with `--stub` |
+| `run-options.mjs`, `run-provider.mjs`, `run-engine.mjs`, `run-upkeep-plans.mjs`, `provider-claude.mjs`, `local-refcheck.mjs` and the Phase 1 Sonnet recording in `results/provider/phase1/` | `test/eval-runs.test.js` |
 | `results/provider/full/` | `test/plan.test.js` replays the recorded plans |
 | `local-channels.mjs` | `test/eval-channels.test.js` |
 | `check.mjs`, `check-imports.mjs`, `run-provider.mjs` with `provider-claude.mjs` and `provider-summary.mjs`, and every script in the live list of `check-imports.mjs` | `test/eval-checks.test.js` |

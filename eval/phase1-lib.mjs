@@ -1,6 +1,7 @@
 // Shared by the Phase 1 scripts (run-provider --matrix, run-engine, report-phase1). Not product code.
 // The plan request itself comes from src/ai-engine.js; this file only holds the
 // recording format: one unit per window and repeat, in the format the Phase 0 tooling reads.
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MAX_GROUPS } from '../src/group-policy.js';
@@ -101,7 +102,8 @@ export function stabilityOf(units, windows) {
 /** Strip the in-memory assignment before a unit is written. */
 export const forFile = ({ _assignment, ...unit }) => unit;
 
-export const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+/** The start of a run in its file names: the second, and a random part because two runs can start in the same second. */
+export const stamp = () => `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${randomBytes(4).toString('hex')}`;
 
 export function writeRun(dir, name, run) {
   fs.mkdirSync(dir, { recursive: true });
