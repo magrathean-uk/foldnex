@@ -29,9 +29,14 @@ export function describeToolbar({ enabled, setupAnswered }) {
   return line(setupAnswered ? STATE_LINES.toolbar.on : STATE_LINES.toolbar.waiting);
 }
 
-/** The line beside the button that lets an engine chosen on another computer be used on this one. */
-export function describeEngineElsewhere(name) {
-  return `${name} was chosen for By task on another computer. Tabs on this computer are grouped on this device, and nothing is sent to ${name}, until you choose to use it here too.`;
+/**
+ * The line beside the button that lets an engine chosen on another computer be used
+ * on this one. `unnoted`: it was chosen here, but Chrome refused the record of that.
+ */
+export function describeEngineElsewhere(name, { unnoted = false } = {}) {
+  const origin = unnoted ? `${name} is saved for By task, but Chrome did not store that it was chosen on this computer.`
+    : `${name} was chosen for By task on another computer.`;
+  return `${origin} Tabs on this computer are grouped on this device, and nothing is sent to ${name}, until you choose to use it here too.`;
 }
 
 const FALLBACK_REASONS = {

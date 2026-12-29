@@ -602,14 +602,16 @@ function httpFailure(provider, status, message) {
   return Object.assign(new Error(message), { status }, provider === 'ollama' && status === 403 ? { code: 'origin' } : {});
 }
 
-async function fetchModelPage(provider, url, headers) {
+async function fetchModelPage(provider, url, headers, signal) {
   // Access is checked before every page: a grant removed meanwhile ends the walk.
   await requireHostAccess(provider, url);
+  // So does a caller that no longer wants the list.
+  if (signal?.aborted) throw abortReason(signal);
   const fixedErrors = provider === 'anthropic';
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), MODEL_LIST_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { headers, signal: controller.signal, redirect: 'error' });
+    const response = await fetch(url, { headers, signal: anySignal([controller.signal, signal]), redirect: 'error' });
     if (!response.ok) {
       if (fixedErrors) throw anthropicHttpError(response.status);
       throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response, headers['x-goog-api-key'] || headers.Authorization?.replace('Bearer ', '') || '')}`);
@@ -618,11 +620,12 @@ async function fetchModelPage(provider, url, headers) {
       return await response.json();
     } catch (error) {
       // A body read cut off by the timeout is a timeout, not an unreadable answer.
-      if (error?.name === 'AbortError' || controller.signal.aborted) throw error;
+      if (error?.name === 'AbortError' || controller.signal.aborted || signal?.aborted) throw error;
       if (fixedErrors) throw fixedAnthropicError('Anthropic · Claude response could not be read', 'unreadable');
       throw error;
     }
   } catch (error) {
+    if (signal?.aborted) throw abortReason(signal);
     if (error.name === 'AbortError') throw new Error('Model catalogue request timed out');
     throw fixedErrors ? safeAnthropicError(error) : error;
   } finally {
@@ -641,9 +644,10 @@ function cleanModelIds(ids) {
 /**
  * Ask the selected provider for every model visible to the configured account.
  * Provider catalogs change frequently, so the options page uses this instead of
- * shipping a long, stale hard-coded list.
+ * shipping a long, stale hard-coded list. `signal` ends the request and the
+ * walk through further pages.
  */
-export async function listProviderModels(provider, { apiKey = '', baseUrl = '', onProfiles = null } = {}) {
+export async function listProviderModels(provider, { apiKey = '', baseUrl = '', onProfiles = null, signal = null } = {}) {
   const config = PROVIDER_CATALOG[provider];
   if (!sendsPlanRequest(provider)) {
     throw new Error('This provider does not expose a remote model catalogue');
@@ -660,7 +664,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
     do {
       const query = new URLSearchParams({ pageSize: '1000' });
       if (pageToken) query.set('pageToken', pageToken);
-      const data = await fetchModelPage(provider, `${GEMINI_API_BASE}/models?${query}`, headers);
+      const data = await fetchModelPage(provider, `${GEMINI_API_BASE}/models?${query}`, headers, signal);
       for (const model of data.models || []) {
         if (model.supportedGenerationMethods?.includes('generateContent')) {
           modelIds.push(model.name || model.baseModelId);
@@ -675,7 +679,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
     return cleanModelIds(modelIds);
   }
 
-  if (provider === 'anthropic') return listAnthropicModels(apiKey, onProfiles);
+  if (provider === 'anthropic') return listAnthropicModels(apiKey, onProfiles, signal);
 
   if (!apiKey && !config.keyOptional && !config.modelListKeyOptional) {
     throw new Error(`Enter a ${config.name} API key to load models`);
@@ -689,7 +693,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
     headers['X-OpenRouter-Title'] = 'Foldnex';
   }
 
-  const data = await fetchModelPage(provider, `${effectiveBaseUrl}/models`, headers);
+  const data = await fetchModelPage(provider, `${effectiveBaseUrl}/models`, headers, signal);
   return cleanModelIds((data.data || data.models || []).map(model => (
     typeof model === 'string' ? model : model.id || model.name
   )));
@@ -712,7 +716,7 @@ export function anthropicHeaders(apiKey, { fallback = false, json = false } = {}
  * the same bound as the Gemini catalogue. Only Claude chat models are listed;
  * their capabilities (effort, thinking) are kept for this page's controls.
  */
-async function listAnthropicModels(apiKey, onProfiles) {
+async function listAnthropicModels(apiKey, onProfiles, signal) {
   if (!apiKey) throw new Error('Enter an Anthropic API key to load models');
   const ids = [];
   const profiles = new Map();
@@ -722,7 +726,7 @@ async function listAnthropicModels(apiKey, onProfiles) {
   do {
     const query = new URLSearchParams({ limit: '1000' });
     if (afterId) query.set('after_id', afterId);
-    const data = await fetchModelPage('anthropic', `${ANTHROPIC_API_BASE}/models?${query}`, anthropicHeaders(apiKey));
+    const data = await fetchModelPage('anthropic', `${ANTHROPIC_API_BASE}/models?${query}`, anthropicHeaders(apiKey), signal);
     for (const model of Array.isArray(data?.data) ? data.data : []) {
       const id = typeof model?.id === 'string' ? model.id.trim() : '';
       if (!/^claude-[a-z0-9.-]+$/i.test(id) || (model.type && model.type !== 'model')) continue;

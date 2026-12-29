@@ -22,6 +22,10 @@ This changelog summarises source changes. A version entry does not establish Chr
 - In forced colours (high contrast), the selected strategy and the selected cover of a rule are filled, in the popup and in Settings. Before, nothing showed which one was chosen.
 - **Rules** also finds overlaps between patterns that meet only on some pages, such as `docs.example/*/edit` and `docs.example/team/*`, or a site and a nearer site below it. The list, Settings and the guide say which rule wins: the exact site, then the nearer site, then the longer pattern.
 - When Chrome refuses to clear or export the rules, Settings says so. Before, nothing happened.
+- When Chrome refuses part of a choice, Settings shows the engine that cleanups really use, or none when that cannot be read. When it refuses a choice in the popup, the popup shows the saved one again; before, its button could stay off.
+- OpenAI stays chosen when an old server address that could not be removed is still stored.
+- Choosing another engine ends the loading of the model list before it, and allowing access loads a list once.
+- A connection test result goes when Chrome Sync changes **Priority processing**, because it described the other setting.
 - A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
 - When a rule changed in another Settings page while Settings asked whether to replace it, the answer no longer overwrites the newer rule. Settings asks again with what is saved now, for a rule you type and for an imported file.
 - Closing a window while its cleanup is running stops the cleanup at once: a request not yet sent is not sent, one under way is stopped, and another window can be cleaned up without waiting.

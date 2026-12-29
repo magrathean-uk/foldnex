@@ -25,6 +25,7 @@ import { usesPlanRequest } from './src/run-scope.js';
 import { getGroupableTabs } from './src/strip.js';
 import { describeLateFailure, describeOfferOrigin, describeResult, isReusedResult, OLLAMA_ORIGINS_SETTING, plural } from './src/result-text.js';
 import {
+  choiceMovedOn,
   confirmEngineHere,
   ENGINE_HERE_KEY,
   engineToConfirm,
@@ -901,6 +902,9 @@ function renderFreshAction() {
   btnFreshPlan.textContent = sends ? 'Ask for a new plan' : 'Group again from scratch';
 }
 
+// An engine chosen in this popup that Chrome saved without the record of this computer.
+let unnotedEngine = null;
+
 const OPENAI_MOVED = 'Foldnex now groups on this device. Your OpenAI engine was set to another server, and that address is no longer used, so nothing is sent to OpenAI.';
 
 /** The notice under the engine row that waits for an answer: use an engine chosen elsewhere, or dismiss why OpenAI was left. */
@@ -908,7 +912,7 @@ function renderEngineNotice() {
   const elsewhere = popupIncognito ? null : engineToConfirm(loadedSettings);
   const moved = !popupIncognito && loadedSettings?.[OPENAI_ADDRESS_NOTICE_KEY] === true && resolveProvider(loadedSettings.provider) === 'offline';
   engineNotice.classList.toggle('hidden', !elsewhere && !moved);
-  setText(engineNoticeText, elsewhere ? describeEngineElsewhere(engineName(elsewhere)) : moved ? OPENAI_MOVED : '');
+  setText(engineNoticeText, elsewhere ? describeEngineElsewhere(engineName(elsewhere), { unnoted: elsewhere === unnotedEngine }) : moved ? OPENAI_MOVED : '');
   setText(btnEngineNotice, elsewhere ? `Use ${engineName(elsewhere)} here too` : 'Dismiss');
 }
 
@@ -1079,10 +1083,16 @@ async function refreshStats() {
     }
 
     const { oneClickIconMode } = await chrome.storage.sync.get('oneClickIconMode');
-    toggleOneClickMode.checked = Boolean(oneClickIconMode);
+    showOneClickMode(oneClickIconMode);
   } catch (err) {
     console.warn('[Foldnex] Error loading stats:', err);
   }
+}
+
+/** Run from toolbar as it is saved; the switch opens again if an earlier value could not be read. */
+function showOneClickMode(saved) {
+  toggleOneClickMode.checked = Boolean(saved);
+  toggleOneClickMode.disabled = false;
 }
 
 /** When the last cleanup ran: relative today, then a date such as 14 Nov 2026. */
@@ -1174,7 +1184,8 @@ async function chooseCloudSetup() {
   const secrets = await loadSettings();
   const keyed = keyedCloudProvider(secrets);
   if (keyed) {
-    await saveEngineChoice({ provider: keyed, setupChoice: setupAnswerFor({ provider: keyed }) });
+    unnotedEngine = null;
+    await saveEngineChoice({ provider: keyed, setupChoice: setupAnswerFor({ provider: keyed }) }, { onUnrecorded: () => { unnotedEngine = keyed; } });
     if (keyed !== guess && !(await hasProviderHostAccess(keyed))) {
       // The fresh read picked an engine needing access the click did not ask for, Chrome has
       // not granted it and the gesture is spent: Settings asks from a new click.
@@ -1215,7 +1226,7 @@ setupChoices.forEach(choice => choice.addEventListener('click', async () => {
   try {
     await chooseSetup(choice.dataset.choice);
   } catch (error) {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   } finally {
     setupBusy = false;
   }
@@ -1506,12 +1517,38 @@ btnUngroup.addEventListener('click', async () => {
   }
 });
 
-// Event: Provider changed
+const CHOICE_NOT_SAVED = 'Could not save this choice. Try again or open Settings.';
+
+/** Put the strategy and engine of the last read back, for a choice that Chrome refused. */
+function showLoadedChoice() {
+  const { provider, groupingStrategy } = runSettings();
+  strategyInputs.forEach(input => { input.checked = input.value === (groupingStrategy === 'site' ? 'site' : 'task'); });
+  providerSelect.value = provider;
+}
+
+/**
+ * Store a strategy or an engine, then show what is saved. When Chrome refuses, the
+ * controls go back, and the read that follows either confirms them or says that the
+ * settings cannot be read, with Retry. `engine` is the one the choice leads to: the
+ * notice about it says so when only its record of this computer is missing.
+ */
+async function storeChoice(engine, write, access = null) {
+  unnotedEngine = null;
+  try {
+    await write({ onUnrecorded: () => { unnotedEngine = engine; } });
+  } catch {
+    showLoadedChoice();
+    showStatus(CHOICE_NOT_SAVED, 'error');
+  }
+  await access;
+  await refreshEngineStatus();
+}
+
+// Event: Strategy or engine changed
 strategyInputs.forEach(input => input.addEventListener('change', async () => {
   if (!input.checked) return;
   setReady('engine', 'pending');
-  await saveGroupingStrategy(input.value);
-  await refreshEngineStatus();
+  await storeChoice(resolveProvider(loadedSettings?.provider), options => saveGroupingStrategy(input.value, options));
 }));
 
 providerSelect.addEventListener('change', async (e) => {
@@ -1533,12 +1570,10 @@ providerSelect.addEventListener('change', async (e) => {
       return;
     }
   }
-  await saveEngineChoice({
+  await storeChoice(newProvider, options => saveEngineChoice({
     provider: newProvider,
     setupChoice: setupAnswerFor({ provider: newProvider, [OLLAMA_BASE_URL_KEY]: loadedSettings?.[OLLAMA_BASE_URL_KEY] })
-  });
-  await access;
-  await refreshEngineStatus();
+  }, options), access);
 });
 
 // A grant or removal made elsewhere (Settings, chrome://extensions) shows at once.
@@ -1548,7 +1583,16 @@ chrome.permissions?.onRemoved?.addListener(() => refreshEngineStatus());
 // Event: Toggle Direct 1-Click Toolbar Mode
 toggleOneClickMode.addEventListener('change', async (e) => {
   const enabled = e.target.checked;
-  await chrome.storage.sync.set({ oneClickIconMode: enabled });
+  try {
+    await chrome.storage.sync.set({ oneClickIconMode: enabled });
+  } catch {
+    const stored = await chrome.storage.sync.get('oneClickIconMode').catch(() => null);
+    showOneClickMode(stored ? stored.oneClickIconMode : !enabled);
+    // What is saved is unknown: the switch stays closed until a read or a change says it.
+    toggleOneClickMode.disabled = !stored;
+    showStatus(stored ? CHOICE_NOT_SAVED
+      : 'Could not save this choice or read what is saved. Close and reopen this popup.', 'error');
+  }
 });
 
 // Event: the engine row opens the strategy and engine choice in place.
@@ -1568,7 +1612,7 @@ btnUseOffline.addEventListener('click', async () => {
     // The note and this button go with the problem.
     btnEngineRow.focus({ preventScroll: true });
   } catch {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   }
   await refreshEngineStatus();
 });
@@ -1584,7 +1628,7 @@ btnEngineNotice.addEventListener('click', async () => {
     // The notice and this button go with the answer.
     btnEngineRow.focus({ preventScroll: true });
   } catch {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   }
   await access;
   await refreshEngineStatus();
@@ -1606,17 +1650,21 @@ function engineChanged() {
 // Reactive Storage Synchronization across windows/popups
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === 'sync') {
+    if (choiceMovedOn(changes, unnotedEngine)) unnotedEngine = null;
     if (changes.provider || changes.groupingStrategy || providerPreferenceKeys.some(key => changes[key])) engineChanged();
     else if (changes[OPENAI_ADDRESS_NOTICE_KEY]) refreshEngineStatusSoon();
     if (changes.setupChoice || changes.provider || changes[OLLAMA_BASE_URL_KEY]) {
       refreshSetupCard().catch(() => {});
     }
     if (changes.oneClickIconMode !== undefined) {
-      toggleOneClickMode.checked = Boolean(changes.oneClickIconMode.newValue);
+      showOneClickMode(changes.oneClickIconMode.newValue);
     }
   }
   if (areaName === 'local') {
-    if (changes[ENGINE_HERE_KEY]) engineChanged();
+    if (changes[ENGINE_HERE_KEY]) {
+      unnotedEngine = null;
+      engineChanged();
+    }
     if (changes.foldnex_last_run) latestPopupRun = null;
     // The popup's own cleanup reads its record once, when it has ended.
     const runChanged = changes.foldnex_last_run && !cleanupRunning;

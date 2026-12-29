@@ -973,6 +973,85 @@ test('fresh OpenAI dropdown opens its setup without changing the active engine',
   assert.ok(popup.created.some(({ url }) => url.endsWith('options/options.html#openai')));
 });
 
+/** Change one of the popup's engine controls as a person does. */
+async function choose(element, values) {
+  Object.assign(element, values);
+  await Promise.all(element.listeners.change.map(listener => listener({ target: element })));
+}
+
+test('a preference that Chrome refuses to save returns to the stored value, and the popup stays usable', async () => {
+  const popup = await openPopup({ sync: { provider: 'offline', setupChoice: 'offline', groupingStrategy: 'task' }, local: { groqApiKey: 'synthetic-key' } });
+  const strategies = popup.root.querySelectorAll('input[name="groupingStrategy"]');
+  const strategy = value => strategies.find(input => input.value === value);
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+  globalThis.chrome.storage.sync.set = async () => { throw new Error('quota'); };
+
+  strategy('task').checked = false;
+  await choose(strategy('site'), { checked: true });
+  assert.deepEqual(strategies.filter(input => input.checked).map(input => input.value), ['task']);
+  assert.match(popup.byId('statusMessage').textContent, /^Could not save this choice/);
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+
+  await choose(popup.byId('providerSelect'), { value: 'groq' });
+  assert.equal(popup.byId('providerSelect').value, 'offline');
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+
+  await choose(popup.byId('toggleOneClickMode'), { checked: true });
+  assert.equal(popup.byId('toggleOneClickMode').checked, false);
+  assert.equal(popup.byId('toggleOneClickMode').disabled, false);
+});
+
+test('the notice says where an engine was chosen when Chrome refuses only the record of this computer', async () => {
+  const popup = await openPopup({
+    sync: { provider: 'offline', setupChoice: 'offline', groupingStrategy: 'task' },
+    local: { groqApiKey: 'synthetic-key', foldnex_engine_here_v1: { provider: 'offline', groupingStrategy: 'task' } }
+  });
+  const { local, sync } = globalThis.chrome.storage;
+  const { set } = local;
+  const notice = () => popup.byId('engineNoticeText').textContent;
+  local.set = async values => { if (values.foldnex_engine_here_v1) throw new Error('synthetic write failure'); return set(values); };
+  await choose(popup.byId('providerSelect'), { value: 'groq' });
+  await sleep(20);
+  assert.match(notice(), /^Groq is saved for By task, but Chrome did not store that it was chosen on this computer/);
+
+  const strategies = popup.root.querySelectorAll('input[name="groupingStrategy"]');
+  const pick = value => { strategies.forEach(input => { input.checked = input.value === value; }); return choose(strategies.find(input => input.value === value), { checked: true }); };
+  await pick('site');
+  await sleep(20);
+  assert.equal(notice(), '');
+  await pick('task');
+  await sleep(20);
+  assert.match(notice(), /^Groq is saved for By task, but Chrome did not store/);
+
+  // Another computer changes the engine and changes it back: that choice was not made here.
+  await sync.set({ provider: 'offline' });
+  await sleep(20);
+  await sync.set({ provider: 'groq' });
+  await sleep(20);
+  assert.match(notice(), /^Groq was chosen for By task on another computer/);
+});
+
+test('when the stored preference cannot be read either, the popup shows no unsaved choice and offers Retry', async () => {
+  const popup = await openPopup({ sync: { provider: 'offline', setupChoice: 'offline', groupingStrategy: 'task' }, local: { groqApiKey: 'synthetic-key' } });
+  const { sync } = globalThis.chrome.storage;
+  const { get, set } = sync;
+  sync.set = sync.get = async () => { throw new Error('synthetic storage failure'); };
+  await choose(popup.byId('providerSelect'), { value: 'groq' });
+  assert.equal(popup.byId('providerSelect').value, 'offline');
+  assert.equal(popup.byId('btnGroupTabs').disabled, true);
+  assert.match(popup.byId('decisionWindow').textContent, /^Could not read the engine settings/);
+  assert.equal(popup.byId('btnRetryScan').classList.contains('hidden'), false);
+  await choose(popup.byId('toggleOneClickMode'), { checked: true });
+  assert.equal(popup.byId('toggleOneClickMode').checked, false);
+  assert.equal(popup.byId('toggleOneClickMode').disabled, true);
+
+  Object.assign(sync, { get, set });
+  await popup.byId('btnRetryScan').click();
+  await sleep(20);
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+  assert.equal(popup.byId('toggleOneClickMode').disabled, false);
+});
+
 test('saved or explicitly cleared OpenAI configurations select immediately', async () => {
   for (const local of [{ openaiApiKey: '' }, { openaiOAuthToken: '' }, { openaiApiKey: 'synthetic-key' }]) {
     const popup = await openPopup({ sync: { provider: 'offline' }, local });
