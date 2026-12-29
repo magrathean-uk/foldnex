@@ -412,6 +412,159 @@ test('an Auto-group attach in flight rechecks the live tab and target group befo
   }
 });
 
+test('a target group that changes while Auto-group decides is judged again, and a tab that still fits joins it', async () => {
+  // At the first query of the groups nothing is decided yet; at the second the target is.
+  assert.deepEqual(await attachInFlight(183, async ({ browser }) => { browser.groups[0].title = 'Review Later'; }, { gateAt: 2 }), [], 'renamed to Review Later');
+  assert.deepEqual(await attachInFlight(184, async ({ tabs }) => {
+    // Its pages are now a rule's or Socials': no group for this tab.
+    tabs.slice(0, 2).forEach((item, i) => Object.assign(item, { url: `https://x.com/home/${i}`, title: 'Home / X' }));
+  }, { gateAt: 2 }), [], 'mostly Socials');
+  assert.deepEqual(await attachInFlight(185, async ({ tabs, browser }) => {
+    browser.groups[0].windowId += 1000;
+    tabs.slice(0, 3).forEach(item => { item.windowId += 1000; });
+  }, { gateAt: 2 }), [], 'moved to another window');
+});
+
+test('an attach refused because its group changed is tried once more, and joins the group if it still fits', async () => {
+  const W = 186;
+  const tabs = makeTopicTabs(W, W * 100, { dev: 4 });
+  tabs.slice(0, 3).forEach(item => { item.groupId = 81; });
+  const fresh = tabs[3];
+  const browser = installBrowser(tabs, { sync: { autoGroupNewTabs: true, groupingStrategy: 'task' }, chromeGroups: [{ id: 81, windowId: W, title: 'Coding' }] });
+  const results = [];
+  const { classifier, tracker } = recordingClassifier({ retryMs: 10, attach: async (id, options) => {
+    if (results.length === 0) {
+      const { query } = chrome.tabGroups;
+      let reads = 0;
+      chrome.tabGroups.query = async details => {
+        // A page of the group moves on once the decision is made.
+        if (++reads === 2) tabs[0].url = 'https://www.dev-site-0.com/next';
+        return query(details);
+      };
+    }
+    const result = await attachNewTab(id, options);
+    results.push(result.reason ?? 'placed');
+    return result;
+  } });
+  await tracker.markNew(fresh.id, { windowId: W });
+  await classifier.noteTabUpdated(fresh.id, { status: 'complete' }, { ...fresh }, { autoGroup: true });
+  assert.ok(await waitFor(() => results.length === 2));
+  await sleep(40);
+  assert.deepEqual(results, ['moved', 'placed']);
+  assert.deepEqual(browser.calls.group, [{ groupId: 81, tabIds: [fresh.id] }]);
+});
+
+test('new tabs that load together all join their group, also while a title in it keeps changing', async () => {
+  const W = 191;
+  const tabs = makeTopicTabs(W, W * 100, { dev: 9 });
+  tabs.slice(0, 3).forEach(item => { item.groupId = 81; });
+  const fresh = tabs.slice(3);
+  const browser = installBrowser(tabs, { sync: { autoGroupNewTabs: true, groupingStrategy: 'task' }, chromeGroups: [{ id: 81, windowId: W, title: 'Coding' }] });
+  const { query } = chrome.tabGroups;
+  const { title } = tabs[0];
+  let reads = 0;
+  chrome.tabGroups.query = async details => {
+    tabs[0].title = `(${++reads}) ${title}`;
+    await sleep(1);
+    return query(details);
+  };
+  const { classifier, tracker } = recordingClassifier({ attach: attachNewTab, retryMs: 10_000 });
+  try {
+    for (const item of fresh) await tracker.markNew(item.id, { windowId: W });
+    await Promise.all(fresh.map(item => classifier.noteTabUpdated(item.id, { status: 'complete' }, { ...item }, { autoGroup: true })));
+    assert.deepEqual(browser.calls.group.map(call => call.tabIds[0]).sort(), fresh.map(item => item.id), 'at the first try');
+    assert.ok(browser.calls.group.every(call => call.groupId === 81));
+  } finally {
+    classifier.pause();
+  }
+});
+
+/** One new tab whose first load is being recorded; `during` runs while the write to session storage is held. */
+async function whileFirstLoadIsRecorded(during) {
+  const W = 187;
+  const page = { ...makeTopicTabs(W, W * 100, { dev: 1 })[0], groupId: -1 };
+  const store = {};
+  const area = makeArea(store);
+  let held = null;
+  let reached;
+  const writing = new Promise(resolve => { reached = resolve; });
+  const tracker = createNewTabTracker({ area: () => ({ ...area, async set(values) { if (held) { reached(); await held; } return area.set(values); } }) });
+  const tabs = [page];
+  installBrowser(tabs, { sync: { autoGroupNewTabs: true, groupingStrategy: 'task' } });
+  const attached = [];
+  const classifier = createBackgroundClassifier({
+    tracker, retryMs: 10, attach: async (id, { windowId }) => { attached.push([id, windowId]); return { placed: false, reason: 'no_match' }; }
+  });
+  await tracker.markNew(page.id, { windowId: W });
+  let release;
+  held = new Promise(resolve => { release = resolve; });
+  const event = classifier.noteTabUpdated(page.id, { status: 'complete' }, { ...page }, { autoGroup: true });
+  await writing;
+  const others = during({ classifier, page });
+  await sleep(10);
+  release();
+  await Promise.all([event, others]);
+  await sleep(40);
+  return attached.map(([id, windowId]) => [id - page.id, windowId - W]);
+}
+
+test('a tab placed, taken out, sent on or under new settings while its first load is recorded is not attached', async () => {
+  const on = { autoGroup: true };
+  assert.deepEqual(await whileFirstLoadIsRecorded(() => {}), [[0, 0]], 'control: attached once, in its own window');
+  assert.deepEqual(await whileFirstLoadIsRecorded(async ({ classifier, page }) => {
+    await classifier.noteTabUpdated(page.id, { groupId: 7 }, { ...page, groupId: 7 }, on);
+    await classifier.noteTabUpdated(page.id, { groupId: -1 }, { ...page }, on);
+  }), [], 'taken out of a group');
+  assert.deepEqual(await whileFirstLoadIsRecorded(({ classifier, page }) => {
+    const url = 'https://www.elsewhere.example/next';
+    return classifier.noteTabUpdated(page.id, { url, status: 'loading' }, { ...page, url, status: 'loading' }, on);
+  }), [], 'another page is loading');
+  assert.deepEqual(await whileFirstLoadIsRecorded(({ classifier }) => classifier.clear()), [], 'the settings changed');
+});
+
+test('a tab moved to another window before Auto-group reads it joins no group there', async () => {
+  const [W, OTHER] = [188, 189];
+  const tabs = makeTopicTabs(W, W * 100, { dev: 1 });
+  const there = makeTopicTabs(OTHER, OTHER * 100, { dev: 3 });
+  there.forEach(item => { item.groupId = 82; });
+  tabs.push(...there);
+  const browser = installBrowser(tabs, { sync: { autoGroupNewTabs: true, groupingStrategy: 'task' }, chromeGroups: [{ id: 82, windowId: OTHER, title: 'Coding' }] });
+  const { get } = chrome.storage.sync;
+  let moved = false;
+  chrome.storage.sync.get = async keys => {
+    // The settings are read before the tab.
+    if (!moved) { moved = true; tabs[0].windowId = OTHER; }
+    return get(keys);
+  };
+  const { classifier, tracker } = recordingClassifier({ attach: attachNewTab });
+  await tracker.markNew(tabs[0].id, { windowId: W });
+  await classifier.noteTabUpdated(tabs[0].id, { status: 'complete' }, { ...tabs[0] }, { autoGroup: true });
+  assert.equal(moved, true);
+  assert.deepEqual(browser.calls.group, []);
+});
+
+test('one change of settings retires the noted new tabs once', async () => {
+  const W = 190;
+  const tabs = makeTopicTabs(W, W * 100, { dev: 1 });
+  const { session, sync } = installBrowser(tabs, { sync: { provider: 'openai', groupingStrategy: 'task', autoGroupNewTabs: true, setupChoice: 'cloud' } });
+  session.foldnex_session_started_v1 = true;
+  const listeners = installWorkerEvents();
+  await import('../background.js?retire-once');
+  await listeners.tabCreated({ ...tabs[0] });
+  assert.deepEqual(session.foldnex_new_tabs_v1.fresh, [tabs[0].id]);
+  const writes = [];
+  const { set } = chrome.storage.session;
+  chrome.storage.session.set = async values => {
+    if ('foldnex_new_tabs_v1' in values) writes.push(structuredClone(values.foldnex_new_tabs_v1.fresh));
+    return set(values);
+  };
+  sync.provider = 'offline';
+  listeners.storageChanged({ provider: { oldValue: 'openai', newValue: 'offline' }, openaiModel: { newValue: 'gpt-6' } }, 'sync');
+  await sleep(50);
+  assert.deepEqual(writes, [[]]);
+  sync.groupingStrategy = 'site';
+});
+
 test('a retitle or navigation delivered while Auto-group queries its target group stops the move', async () => {
   assert.deepEqual(await attachInFlight(180, async () => {}, { gateAt: 2 }), [{ groupId: 81, tabIds: [18003] }], 'control');
   assert.deepEqual(await attachInFlight(181, async ({ fresh }) => { fresh.title = 'Sourdough starter'; }, { gateAt: 2 }), [], 'retitled');

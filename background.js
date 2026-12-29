@@ -263,15 +263,6 @@ async function followDirectRun(windowId, answer) {
   await chrome.runtime.openOptionsPage();
 }
 
-/**
- * Auto-group, the engine or a credential changed. No engine works in the
- * background, so an attach in flight under the old settings is dropped.
- */
-async function backgroundOptInChanged(revision) {
-  if (revision !== backgroundSettingsRevision) return;
-  await backgroundClassifier.clear();
-}
-
 /** Candidate keys of the stored plan group covering at least half of these tabs. */
 async function planKeysForTabs(windowId, tabIds) {
   const plan = await WindowPlanStore.get(windowId);
@@ -673,11 +664,10 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   const backgroundChanged = (areaName === 'sync' && Object.keys(changes).some(key => BACKGROUND_SETTING_KEYS.has(key) || BACKGROUND_SECRET_KEYS.has(key)))
     || (areaName === 'local' && Object.keys(changes).some(key => BACKGROUND_SECRET_KEYS.has(key) || key === 'foldnex_reset_epoch'));
   if (backgroundChanged) {
-    // Abort before any asynchronous settings read. Allowed-to-allowed engine
-    // and endpoint changes must not carry an older tab admission into a request.
-    backgroundClassifier.invalidate();
-    const revision = ++backgroundSettingsRevision;
-    backgroundOptInChanged(revision).catch(err => {
+    // Auto-group, the engine or a credential changed: new tabs noted, and an
+    // attach begun, under the old settings are dropped at once.
+    backgroundSettingsRevision++;
+    backgroundClassifier.clear().catch(err => {
       console.warn('[Foldnex] Could not apply the background setting:', err?.message);
     });
   }

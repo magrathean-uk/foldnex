@@ -11,6 +11,7 @@ This changelog summarises source changes. A version entry does not establish Chr
 - When Chrome briefly cannot say whether a duplicate tab has closed, the cleanup no longer counts it as closed, and it closes no further copy of that page.
 - Gemini 4 models and Gemini Helium are asked for little thinking, as the Gemini 3 models are. Before, they thought at their own high default, which could outlast the 30-second limit.
 - Claude Sonnet 5.6 can fall back to another Claude model on a refusal, as Sonnet 5.5 does.
+- **Auto-group new tabs** checks a group again just before a new tab joins it. Before, a tab could join a group that it no longer fitted because its name or pages had just changed, or a group in the window that you had just moved the tab to.
 - The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.
 - A key that a provider repeats in an error message is removed from that message.
 - When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
