@@ -18,15 +18,17 @@
  */
 
 import { MAX_GROUPS, isGenericGroupName } from './group-policy.js';
-import { CATEGORY_BY_KEY, CATEGORY_KEYS, FUNCTION_WORDS, GROUP_COLOUR_ORDER, GROUP_NAME_LIMIT, REVIEW_GROUP_NAME } from './label-vocabulary.js';
+import { CATEGORY_BY_KEY, FUNCTION_WORDS, GROUP_COLOUR_ORDER, REVIEW_GROUP_NAME } from './label-vocabulary.js';
 import {
   assemblePlan,
-  categoryFromSite,
-  categoryFromTitle,
+  clampName,
   isLockedGroup,
   keepLargest,
+  leadingCategory,
   mergedName,
+  mostFrequent,
   surfaceName,
+  tabUrl,
   titleTokenDetails,
   validateGroupName
 } from './planner.js';
@@ -78,10 +80,6 @@ function brandCoverage(tabs) {
     }
   }
   return out;
-}
-
-function tabUrl(tab) {
-  return String(tab?.url || tab?.pendingUrl || '');
 }
 
 /**
@@ -437,39 +435,6 @@ export function attachTabs(groups, newTabs, tabsById, { vectors = null, theta } 
 // Names
 // ---------------------------------------------------------------------------
 
-function clamp(name) {
-  const chars = [...String(name || '').trim()];
-  return chars.length <= GROUP_NAME_LIMIT ? chars.join('') : chars.slice(0, GROUP_NAME_LIMIT).join('').trim();
-}
-
-/** The most frequent key of a count map, ties by `order`: {key, count}. */
-function leader(counts, order) {
-  let key = null;
-  let count = 0;
-  for (const candidate of order) {
-    const value = counts.get(candidate) || 0;
-    if (value > count) {
-      key = candidate;
-      count = value;
-    }
-  }
-  return { key, count };
-}
-
-/** Tabs per category, and how many of them have it from their site and not from a title word. */
-function categoryCounts(tabs) {
-  const counts = new Map();
-  const fromSite = new Map();
-  for (const tab of tabs) {
-    // The site taxonomy, then title words: what a tab says about itself.
-    const site = categoryFromSite(tabUrl(tab));
-    const key = site || categoryFromTitle(tab?.title);
-    if (key) counts.set(key, (counts.get(key) || 0) + 1);
-    if (site) fromSite.set(site, (fromSite.get(site) || 0) + 1);
-  }
-  return { counts, fromSite };
-}
-
 function siteCounts(tabs) {
   const counts = new Map();
   const colors = new Map();
@@ -528,20 +493,19 @@ function wordCandidates(memberDetails, idf) {
  */
 function nameGroup(group, memberTabs, memberDetails, idf, tabsById, taken, index, brands = new Map()) {
   const size = memberTabs.length;
-  const { counts, fromSite } = categoryCounts(memberTabs);
-  const category = leader(counts, CATEGORY_KEYS);
+  const category = leadingCategory(memberTabs);
   const sites = siteCounts(memberTabs);
-  const site = leader(sites.counts, sites.order);
+  const site = mostFrequent(sites.counts, sites.order);
   const plurality = category.key;
   const fallbackColor = CATEGORY_BY_KEY.get(plurality)?.color || GROUP_COLOUR_ORDER[index % GROUP_COLOUR_ORDER.length];
   const byCategory = () => ({ name: CATEGORY_BY_KEY.get(plurality).name, color: CATEGORY_BY_KEY.get(plurality).color, dominant: plurality });
-  const bySite = () => ({ name: clamp(site.key), color: CATEGORY_BY_KEY.get(plurality)?.color || sites.colors.get(site.key) || fallbackColor, dominant: plurality });
+  const bySite = () => ({ name: clampName(site.key), color: CATEGORY_BY_KEY.get(plurality)?.color || sites.colors.get(site.key) || fallbackColor, dominant: plurality });
 
   const words = wordCandidates(memberDetails, idf);
-  const byWord = ({ name }) => ({ name: clamp(name), color: fallbackColor, dominant: plurality });
+  const byWord = ({ name }) => ({ name: clampName(name), color: fallbackColor, dominant: plurality });
   const candidates = [];
   if (category.key && category.count * 2 > size) {
-    const backedBySite = (fromSite.get(category.key) || 0) * 2 >= size;
+    const backedBySite = category.fromSite * 2 >= size;
     if (!backedBySite) candidates.push(...words.filter(word => word.count === size).map(byWord));
     candidates.push(byCategory());
   }
