@@ -145,8 +145,10 @@ const pendingEngineNote = document.getElementById('pendingEngineNote');
 const onDeviceSettings = document.getElementById('onDeviceSettings');
 const prefModelUnloadAfter = document.getElementById('prefModelUnloadAfter');
 
-/** The stored rules as the list shows them: { key, rule, state, pattern, category }. */
+/** The stored rules as the list shows them: { key, rule, state, detail, row, pattern, category }. */
 let ruleEntries = [];
+/** The colour of a group named in those rules, or null. */
+let listedColour = LearningCache.groupColours([]);
 
 const hostAccessDenied = provider => `Chrome did not allow access to ${providerHost(provider)}, so cleanups run locally and nothing is sent. Save or Test connection asks again.`;
 const OLLAMA_ADDRESS_REFUSED = 'Use an address on this computer that starts with http://, such as http://localhost:11434/v1, with no credentials, query or fragment.';
@@ -322,6 +324,7 @@ function describeRuleChange(saved, entry, name) {
  */
 function compareImport(entries, stored) {
   const saved = new Map(stored.map(rule => [ruleKey(rule), rule]));
+  const groupColour = LearningCache.groupColours(stored);
   const seen = new Set();
   const plan = { fresh: [], differing: [], same: 0, repeated: 0, keptColours: 0 };
   for (const entry of entries) {
@@ -333,7 +336,7 @@ function compareImport(entries, stored) {
     if (current) {
       // Only a colour that the file changes within the same group may change the
       // group; otherwise the group keeps its colour, also for a rule that joins it.
-      const group = LearningCache.groupColour(stored, rule.category);
+      const group = groupColour(rule.category);
       const joins = String(current.category ?? '').trim().toLowerCase() !== rule.category.toLowerCase();
       const recolours = !joins && knownColour(entry.color) !== (current.color || 'blue');
       const taken = group && !recolours ? { ...entry, color: group } : entry;
@@ -344,7 +347,7 @@ function compareImport(entries, stored) {
     }
     // A group has one colour, so a new rule for a group that exists takes that
     // colour instead of changing the rules already there.
-    const used = LearningCache.groupColour(stored, rule.category);
+    const used = groupColour(rule.category);
     if (used && entry.color && knownColour(entry.color) !== used) plan.keptColours++;
     plan.fresh.push(used ? { ...entry, color: used } : entry);
   }
@@ -1972,13 +1975,15 @@ async function readLearnedRules() {
   const recovered = rulesFailed;
   rulesFailed = false;
   if (recovered) renderReadFailure();
-  const states = LearningCache.describeRules(rules);
-  // Nothing changed (for instance the notification for our own write): no DOM work.
-  const signature = JSON.stringify([rules, states]);
+  // Nothing changed (for instance the notification for our own write): the
+  // descriptions depend on the rules alone, so they and the rows stay.
+  const signature = JSON.stringify(rules);
   if (rulesLoaded && signature === loadedRulesSignature) {
     if (recovered) renderFigures();
     return;
   }
+  const states = LearningCache.describeRules(rules);
+  listedColour = LearningCache.groupColours(rules);
   loadedRulesSignature = signature;
   const repeats = new Map();
   ruleEntries = rules.map((rule, i) => {
@@ -1986,7 +1991,7 @@ async function readLearnedRules() {
     const earlier = repeats.get(key) || 0;
     repeats.set(key, earlier + 1);
     return {
-      rule, key, state: states[i],
+      rule, key, state: states[i], detail: ruleStateDetail(states[i]),
       // Records can share a key, for instance two without a pattern; their rows cannot.
       row: `${key} ${earlier}`,
       pattern: typeof rule?.pattern === 'string' ? rule.pattern : '',
@@ -2006,7 +2011,7 @@ function ruleStateDetail(state) {
   if (!state.active) return state.detail || '';
   if (state.shadowedBy) return `Overlaps “${state.shadowedBy}”, which wins where both match.`;
   if (state.overlaps?.length) {
-    return `Overlaps ${plural(state.overlaps.length, 'other rule')}; the more exact one wins where both match.`;
+    return `Overlaps ${plural(state.overlaps.length, 'other rule')}; where both match, the exact site wins, then the nearer site, then the longer pattern.`;
   }
   return '';
 }
@@ -2014,7 +2019,7 @@ function ruleStateDetail(state) {
 /**
  * Safe DOM rendering of rules table (Zero innerHTML, eliminates DOM XSS)
  */
-function buildRuleRow({ rule, state, row, pattern, category }) {
+function buildRuleRow({ rule, state, detail, row, pattern, category }) {
   const tr = document.createElement('tr');
 
   // Pattern (safe code element)
@@ -2050,7 +2055,6 @@ function buildRuleRow({ rule, state, row, pattern, category }) {
   const word = document.createElement('span');
   word.textContent = state.active ? 'Active' : 'Inactive';
   tdStatus.appendChild(word);
-  const detail = ruleStateDetail(state);
   if (detail) {
     const note = document.createElement('small');
     note.textContent = detail;
@@ -2084,7 +2088,7 @@ function renderRules(entries) {
   document.getElementById('rulesTable')?.classList.toggle('hidden', entries.length === 0);
 
   const wanted = entries.map(entry => {
-    const signature = JSON.stringify([entry.pattern, entry.category, entry.rule?.color, entry.state.code, ruleStateDetail(entry.state)]);
+    const signature = JSON.stringify([entry.pattern, entry.category, entry.rule?.color, entry.state.code, entry.detail]);
     let built = ruleRows.get(entry.row);
     if (!built || built.signature !== signature) {
       built = { signature, tr: buildRuleRow(entry) };
@@ -2261,7 +2265,7 @@ function startRuleEdit(rule) {
   setRuleScope(SITE_AND_BELOW.test(rule.pattern));
   newRuleCategory.value = rule.category;
   // What a save without a choice of colour keeps: older rules of one group can differ.
-  newRuleColor.value = LearningCache.groupColour(ruleEntries.map(entry => entry.rule), rule.category) || rule.color || 'blue';
+  newRuleColor.value = listedColour(rule.category) || rule.color || 'blue';
   colourChosen = false;
   renderNewRuleColor();
   addRuleTitle.textContent = 'Edit a rule';
@@ -2385,7 +2389,7 @@ ruleScopeInputs.forEach(input => input.addEventListener('change', () => {
 }));
 newRuleCategory.addEventListener('input', () => {
   if (!colourChosen) {
-    newRuleColor.value = LearningCache.groupColour(ruleEntries.map(entry => entry.rule), newRuleCategory.value)
+    newRuleColor.value = listedColour(newRuleCategory.value)
       || editingRule?.color || 'blue';
     renderNewRuleColor();
   }
@@ -2394,34 +2398,61 @@ newRuleCategory.addEventListener('input', () => {
 
 // Clear All Rules
 btnClearRules.addEventListener('click', async () => {
-  const saved = (await LearningCache.getStoredRules()).length;
-  if (confirm(`Clear ${plural(saved, 'saved rule')} and all grouping memory (remembered windows, group renames and cached results) on this device? This cannot be undone.`)) {
-    clearRulesNotice();
-    await LearningCache.resetRules();
-    showToast('Rules and grouping memory cleared.');
-    await loadLearnedRules();
+  let saved;
+  try {
+    saved = (await LearningCache.getStoredRules()).length;
+  } catch {
+    showClearRefused('Nothing was cleared: Chrome could not read the saved rules. Try again.');
+    return;
   }
+  if (!confirm(`Clear ${plural(saved, 'saved rule')} and all grouping memory (remembered windows, group renames and cached results) on this device? This cannot be undone.`)) return;
+  clearRulesNotice();
+  try {
+    await LearningCache.resetRules();
+  } catch {
+    // A reset has several steps, so part of it can be done.
+    await loadLearnedRules();
+    showClearRefused('Not everything was cleared: Chrome refused a change. The list shows the rules that are still saved. Try again.');
+    return;
+  }
+  showToast('Rules and grouping memory cleared.');
+  await loadLearnedRules();
 });
 
+/** The button stands below the list and the notice above it, so the notice is brought into view. */
+function showClearRefused(message) {
+  showRulesNotice(message, 'error');
+  document.getElementById('rulesNotice')?.scrollIntoView?.({ block: 'center' });
+}
+
 // Export Rules JSON
+const EXPORT_REFUSED = 'Export failed: Chrome could not read the rules or make the file. Nothing was exported. Try again.';
 btnExportRules.addEventListener('click', async () => {
-  const rules = await LearningCache.getRules();
-  const cleanExport = rules.map(r => ({
-    pattern: r.pattern,
-    category: r.category,
-    color: r.color,
-    confidence: r.confidence,
-    matchCount: r.matchCount,
-    userOverride: r.userOverride,
-    source: r.source || 'manual_rule'
-  }));
-  const blob = new Blob([JSON.stringify(cleanExport, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `foldnex-rules-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  URL.revokeObjectURL(url);
+  try {
+    const rules = await LearningCache.getRules();
+    const cleanExport = rules.map(r => ({
+      pattern: r.pattern,
+      category: r.category,
+      color: r.color,
+      confidence: r.confidence,
+      matchCount: r.matchCount,
+      userOverride: r.userOverride,
+      source: r.source || 'manual_rule'
+    }));
+    const blob = new Blob([JSON.stringify(cleanExport, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `foldnex-rules-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  } catch {
+    // An import that can still be undone or answered keeps its notice.
+    if (rulesUndo || importChoice) showToast(EXPORT_REFUSED, 'error');
+    else showRulesNotice(EXPORT_REFUSED, 'error');
+    return;
+  }
+  if (document.getElementById('rulesNoticeText').textContent === EXPORT_REFUSED) clearRulesNotice();
   showToast('Rules exported.');
 });
 

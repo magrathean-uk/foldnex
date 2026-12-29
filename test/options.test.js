@@ -1873,6 +1873,97 @@ test('a cancelled reset keeps every rule and its confirmation names rules and gr
   assert.match(prompts[0], /grouping memory/);
 });
 
+test('a refused clear says what happened and lists the rules that are still saved', async () => {
+  let refuseReads = false;
+  const options = await openOptions({
+    realRules: savedRules(3), localGetHook: () => { if (refuseReads) throw new Error('refused'); }
+  });
+  const shown = () => [options.byId('rulesNotice').dataset.type, options.byId('rulesNotice').classList.contains('hidden')];
+  refuseReads = true;
+  await options.byId('btnClearRules').fire('click');
+  assert.match(noticeText(options), /^Nothing was cleared: Chrome could not read the saved rules/);
+  assert.deepEqual(shown(), ['error', false]);
+  refuseReads = false;
+
+  const { local } = globalThis.chrome.storage;
+  const { remove } = local;
+  local.remove = async () => { throw new Error('refused'); };
+  try { await options.byId('btnClearRules').fire('click'); } finally { local.remove = remove; }
+  assert.match(noticeText(options), /^Not everything was cleared: Chrome refused a change/);
+  assert.deepEqual(shown(), ['error', false]);
+  assert.notEqual(options.byId('toast').textContent, 'Rules and grouping memory cleared.');
+  assert.equal(options.local[RULES_KEY].length, 3);
+  assert.equal(visibleRows(options), 3);
+
+  await options.byId('btnClearRules').fire('click');
+  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true, 'a clear that works answers the refusal');
+  assert.equal(options.byId('toast').textContent, 'Rules and grouping memory cleared.');
+});
+
+test('a refused export says so and claims no file', async () => {
+  let refuseReads = false;
+  const options = await openOptions({
+    realRules: savedRules(2), localGetHook: () => { if (refuseReads) throw new Error('refused'); }
+  });
+  const create = URL.createObjectURL;
+  for (const refuse of ['read', 'file']) {
+    options.byId('rulesNotice').classList.add('hidden');
+    refuseReads = refuse === 'read';
+    URL.createObjectURL = () => { throw new Error('refused'); };
+    try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+    assert.match(noticeText(options), /^Export failed: .*Nothing was exported/, refuse);
+    assert.equal(options.byId('rulesNotice').dataset.type, 'error', refuse);
+    assert.equal(options.byId('rulesNotice').classList.contains('hidden'), false, refuse);
+    assert.notEqual(options.byId('toast').textContent, 'Rules exported.', refuse);
+  }
+  refuseReads = false;
+  URL.createObjectURL = () => 'blob:test';
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true, 'an export that works answers the refusal');
+  assert.equal(options.byId('toast').textContent, 'Rules exported.');
+
+  await importFile(options, JSON.stringify([{ pattern: 'new.example/*', category: 'New' }]));
+  const summary = noticeText(options);
+  URL.createObjectURL = () => { throw new Error('refused'); };
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  assert.equal(noticeText(options), summary, 'the import can still be undone');
+  assert.equal(options.byId('btnUndoRules').classList.contains('hidden'), false);
+  assert.match(options.byId('toast').textContent, /^Export failed/);
+});
+
+test('rules are described once for each change, with the same words as a fresh description', async () => {
+  const rules = [
+    savedRule(1, { pattern: '*.corp.example/projects/*' }), savedRule(2, { pattern: '*.dev.corp.example/*' }),
+    savedRule(3, { pattern: 'low.example/*', confidence: 0.4 })
+  ];
+  const describe = RealLearningCache.describeRules;
+  let calls = 0;
+  RealLearningCache.describeRules = function (list) { calls++; return describe.call(this, list); };
+  try {
+    const options = await openOptions({ realRules: rules });
+    const texts = () => [...rowsOf(options)].map(row => cellText(row, 2));
+    const before = texts();
+    assert.equal(calls, 1);
+    assert.match(before[0], /Overlaps 1 other rule; where both match, the exact site wins, then the nearer site, then the longer pattern/);
+    await options.externalRules(structuredClone(rules));
+    options.byId('searchRulesInput').value = 'corp';
+    await options.byId('searchRulesInput').fire('input');
+    options.byId('searchRulesInput').value = '';
+    await options.byId('searchRulesInput').fire('input');
+    assert.equal(calls, 1, 'the same rules and a filter need no new description');
+    assert.deepEqual(texts(), before);
+
+    const changed = [rules[0], savedRule(3, { pattern: 'low.example/*' })];
+    await options.externalRules(changed);
+    assert.equal(calls, 2);
+    const reopened = await openOptions({ realRules: structuredClone(changed) });
+    assert.deepEqual(texts(), [...rowsOf(reopened)].map(row => cellText(row, 2)));
+    assert.doesNotMatch(texts().join(), /Overlaps|below/);
+  } finally {
+    RealLearningCache.describeRules = describe;
+  }
+});
+
 test('a later explicit offline choice supersedes Cloud setup and survives reopening at #engine', async () => {
   // An older Cloud answer beside a local engine does not bring OpenAI forward: #engine shows the engine in use.
   const contradictory = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#engine' });

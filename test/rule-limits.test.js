@@ -142,6 +142,8 @@ test('rules of one group share the colour chosen last, and an entry without a co
   assert.deepEqual(colours().slice(1), [['Work', 'green'], ['work', 'green'], ['Work', 'green'], ['Work', 'green']]);
   assert.equal(LearningCache.groupColour(local[KEY], ' WORK '), 'green');
   assert.equal(LearningCache.groupColour(local[KEY], 'Unknown'), null);
+  const colourOf = LearningCache.groupColours(local[KEY]);
+  assert.deepEqual([' WORK ', 'Group 0', 'Unknown', undefined].map(colourOf), ['green', 'blue', null, null]);
 });
 
 test('a rule cannot send tabs to Review Later, and an import counts why', async () => {

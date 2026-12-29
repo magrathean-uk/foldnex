@@ -400,7 +400,7 @@
               </div>
               <div class="note"><b>Regular windows only.</b> Private windows always use Offline smart mode and do not read rules.</div>
               <div class="note"><b>Kept out of requests.</b> A tab matched by an active rule goes to that rule’s group and is left out of provider requests. Inactive rules match nothing, so their tabs are treated like any other tab.</div>
-              <div class="note"><b>Matching.</b> A rule covers its own site, or with <code>*.</code> in front also everything below it. Where two rules match a tab, the one for the exact site wins, then the longer pattern, then the rule saved last.</div>
+              <div class="note"><b>Matching.</b> A rule covers its own site, or with <code>*.</code> in front also everything below it. Where two rules match a tab, the one for the exact site wins, then the one for the nearer site, then the longer pattern, then the rule saved last.</div>
               <div class="note"><b>Window memory.</b> An unchanged window keeps its grouping: an offline result for up to six hours, a model’s plan until Chrome restarts. To plan it anew, use the button beside the result in the popup.</div>
             </section>
           </div>

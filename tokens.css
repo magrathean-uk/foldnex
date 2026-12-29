@@ -205,6 +205,9 @@ button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible
   .slider::before { background: ButtonText; }
   .switch input:checked + .slider { background: Highlight; }
   .switch input:checked + .slider::before { background: HighlightText; }
-  .strategy-choice input:checked + span { border-color: Highlight; }
+  /* Each page restyles these segments in a later sheet, and tints and shadows
+   * are dropped here, so only a filled segment still shows the choice. */
+  .strategy-choice input:checked + span { forced-color-adjust: none; background: Highlight !important; color: HighlightText !important; box-shadow: none !important; }
+  .strategy-choice input:checked + span small { color: HighlightText !important; }
   .strategy-choice input:focus-visible + span { outline: var(--focus-width) solid CanvasText; outline-offset: var(--focus-offset); }
 }
