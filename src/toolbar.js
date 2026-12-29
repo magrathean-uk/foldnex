@@ -233,9 +233,10 @@ export function createToolbar({
     finish(windowId, kind, result, options) {
       const shown = describeOutcome(kind, result, options);
       const state = stateOf(windowId);
-      if (shown.persistent === 'pending') state.pending = true;
-      if (shown.persistent === 'offer') state.offered = true;
-      // The waiting states are not transient: they are shown from the window's own flags.
+      // The waiting states are not transient: they are shown from the window's own
+      // flags, also after the badge of a cleanup that Chrome refused in part.
+      if (!options?.error && result?.planPending) state.pending = true;
+      if (!options?.error && result?.planOffer) state.offered = true;
       return show(windowId, shown.persistent ? { ...shown, expires: EXPIRY_MS.done, title: shown.title } : shown);
     },
     /** A click or shortcut in this window was refused because another window is being worked on. */

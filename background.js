@@ -4,7 +4,7 @@
  */
 
 import { executeTabGrouping, ungroupAllTabs } from './src/grouper.js';
-import { applyPlanOffer, cancelPlanWork, getPlanOffer } from './src/late-plan.js';
+import { applyPlanOffer, getPlanOffer, stopWindowWork } from './src/late-plan.js';
 import { scrubRunRecordNames } from './src/run-record.js';
 import { forgetStrip } from './src/window-memory.js';
 import {
@@ -263,15 +263,6 @@ async function followDirectRun(windowId, answer) {
   await chrome.runtime.openOptionsPage();
 }
 
-/**
- * Auto-group, the engine or a credential changed. No engine works in the
- * background, so an attach in flight under the old settings is dropped.
- */
-async function backgroundOptInChanged(revision) {
-  if (revision !== backgroundSettingsRevision) return;
-  await backgroundClassifier.clear();
-}
-
 /** Candidate keys of the stored plan group covering at least half of these tabs. */
 async function planKeysForTabs(windowId, tabIds) {
   const plan = await WindowPlanStore.get(windowId);
@@ -507,8 +498,8 @@ chrome.tabGroups.onRemoved.addListener((group) => {
 });
 
 chrome.windows.onRemoved.addListener((windowId) => {
-  // A late plan for a closed window is dropped, never stored or announced.
-  cancelPlanWork(windowId);
+  // The request of a closed window is not sent or is stopped, and its late plan is never stored or announced.
+  stopWindowWork(windowId);
   operations.forgetWindow(windowId);
   WindowPlanStore.remove(windowId).catch(err => {
     console.warn('[Foldnex] Failed to clear a closed window plan:', err);
@@ -602,9 +593,10 @@ async function recallToolbar() {
  * are), and one whose offer is gone, stale or private goes back to the direct
  * click. The waiting badge follows the offer in both modes; popup mode leaves
  * checking (and dropping) a stale offer to the popup, except after a worker
- * start, which must not bring its badge back. `windowId` adds one window to
- * those known to have an offer. Serialised, and left alone while an operation
- * runs. An offer lookup that fails changes nothing and is tried again.
+ * start, which must not bring its badge back. With `windowId` only that window
+ * is looked up, beside any whose check is still due; without it, every window
+ * known to have an offer. Serialised, and left alone while an operation runs.
+ * An offer lookup that fails changes nothing and is tried again.
  */
 function checkToolbar(windowId) {
   if (Number.isInteger(windowId) && !offerChecks.has(windowId)) offerChecks.set(windowId, false);
@@ -614,7 +606,8 @@ function checkToolbar(windowId) {
     await followToolbarMode(direct).catch(err => {
       console.warn('[Foldnex] Could not set the toolbar mode on every tab:', err?.message);
     });
-    const checks = new Map([...[...offerWindows].map(id => [id, false]), ...offerChecks]);
+    const known = Number.isInteger(windowId) ? [] : [...offerWindows];
+    const checks = new Map([...known.map(id => [id, false]), ...offerChecks]);
     offerChecks.clear();
     for (const [id, verify] of checks) {
       let offered = false;
@@ -673,11 +666,10 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   const backgroundChanged = (areaName === 'sync' && Object.keys(changes).some(key => BACKGROUND_SETTING_KEYS.has(key) || BACKGROUND_SECRET_KEYS.has(key)))
     || (areaName === 'local' && Object.keys(changes).some(key => BACKGROUND_SECRET_KEYS.has(key) || key === 'foldnex_reset_epoch'));
   if (backgroundChanged) {
-    // Abort before any asynchronous settings read. Allowed-to-allowed engine
-    // and endpoint changes must not carry an older tab admission into a request.
-    backgroundClassifier.invalidate();
-    const revision = ++backgroundSettingsRevision;
-    backgroundOptInChanged(revision).catch(err => {
+    // Auto-group, the engine or a credential changed: new tabs noted, and an
+    // attach begun, under the old settings are dropped at once.
+    backgroundSettingsRevision++;
+    backgroundClassifier.clear().catch(err => {
       console.warn('[Foldnex] Could not apply the background setting:', err?.message);
     });
   }

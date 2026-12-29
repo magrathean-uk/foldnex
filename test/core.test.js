@@ -121,11 +121,7 @@ const DEFAULT_FOLDER_NAMES = {
   food: 'Home Cooking', travel: 'Japan Trip', dev: 'React App', video: 'Video Production', design: 'Design References'
 };
 
-/**
- * OpenAI-compatible provider: label requests get keyForTitle per row,
- * consolidation requests get one folder per row named by folderName(row).
- */
-/** A plan answer: one folder per labelFor category, named like a consolidation folder. */
+/** A plan answer: one folder per labelFor category. */
 function topicPlan(rows, labelFor = keyForTitle) {
   const byKey = new Map();
   for (const [id, title] of rows) {
@@ -136,10 +132,9 @@ function topicPlan(rows, labelFor = keyForTitle) {
   return [...byKey].map(([key, ids]) => ({ name: DEFAULT_FOLDER_NAMES[key] || `${key[0].toUpperCase()}${key.slice(1)} Topic`, ids }));
 }
 
+/** An OpenAI-compatible provider. A plan request gets plan(rows), else topicPlan; any other request is counted and fails. */
 function installCloudFetch({
   labelFor = keyForTitle,
-  folderName = row => DEFAULT_FOLDER_NAMES[row[1]] || 'Mixed Picks',
-  folders = null,
   plan = null,
   delayMs = () => 0,
   usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
@@ -157,21 +152,12 @@ function installCloudFetch({
     if (payload.messages.some(message => message.content.includes('You organise the tabs of one browser window'))) {
       request.kind = 'plan';
       request.rows = JSON.parse(content.slice(content.lastIndexOf('{"tabs":'))).tabs;
-    } else if (content.includes('{"tabs":')) {
-      request.kind = 'label';
-      request.rows = JSON.parse(content.slice(content.lastIndexOf('{"tabs":'))).tabs;
-    } else if (content.includes('{"rows":')) {
-      request.kind = 'consolidate';
-      request.rows = JSON.parse(content.slice(content.lastIndexOf('{"rows":'))).rows;
     }
     const wait = delayMs(request);
     if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
     completed++;
-    const answer = request.kind === 'plan'
-      ? { folders: plan ? plan(request.rows) : topicPlan(request.rows, labelFor) }
-      : request.kind === 'label'
-      ? Object.fromEntries(request.rows.map(([id, title]) => [String(id), labelFor(title)]))
-      : { folders: folders ? folders(request.rows) : request.rows.map(row => ({ name: folderName(row), ids: [row[0]] })) };
+    if (request.kind !== 'plan') throw new Error('Foldnex sends plan requests only');
+    const answer = { folders: plan ? plan(request.rows) : topicPlan(request.rows, labelFor) };
     return {
       ok: true,
       async json() {
@@ -185,8 +171,6 @@ function installCloudFetch({
   };
   return {
     requests,
-    labelRequests: () => requests.filter(request => request.kind === 'label'),
-    consolidations: () => requests.filter(request => request.kind === 'consolidate'),
     plans: () => requests.filter(request => request.kind === 'plan'),
     completed: () => completed,
     restore() { globalThis.fetch = original; }
@@ -497,7 +481,7 @@ test('the plan path never produces Other, even when the model answers nonsense',
   try {
     const result = await executeTabGrouping(15, { provider: 'openai', openaiApiKey: 'test-only' });
     assert.equal(cloud.plans().length, 1);
-    assert.equal(cloud.labelRequests().length, 0);
+    assert.equal(cloud.requests.length, 1);
     assert.equal(result.groups.length, 2);
     assert.ok(!result.groups.some(group => /^(other|misc)$/i.test(group.name)));
     assert.deepEqual(result.groups.flatMap(group => group.tabIds).sort((a, b) => a - b), tabs.map(tab => tab.id));
@@ -1145,7 +1129,7 @@ test('offline smart mode applies the local engine: shared-word clusters, Review 
   }
 });
 
-test('screenshot regression: ordinary cleanup preserves unrelated topics even after hostile consolidation or auth fallback', async () => {
+test('screenshot regression: ordinary cleanup preserves unrelated topics offline, with a model plan and after an auth failure', async () => {
   // Public/synthetic addresses only: reconstruct the semantic mix visible in
   // the screenshot without accessing browser history or provider credentials.
   const rows = [
@@ -1176,10 +1160,7 @@ test('screenshot regression: ordinary cleanup preserves unrelated topics even af
     }));
     const { local } = installBrowser(tabs);
     const settings = mode === 'offline' ? { provider: 'offline' } : { provider: 'openai', openaiApiKey: 'synthetic-only' };
-    const cloud = installCloudFetch({
-      labelFor,
-      folders: candidates => [{ name: 'Coding', ids: candidates.map(row => row[0]) }]
-    });
+    const cloud = installCloudFetch({ labelFor });
     if (mode === 'auth-fallback') {
       globalThis.fetch = async () => ({ ok: false, status: 401, async text() { return 'Incorrect API key: synthetic-only'; } });
     }
@@ -1208,6 +1189,53 @@ test('screenshot regression: ordinary cleanup preserves unrelated topics even af
     } finally {
       cloud.restore();
     }
+  }
+});
+
+test('a hostile plan answer loses no tab, places none twice and names no group what it is not', async () => {
+  const pages = [
+    ['Home / X', 'https://x.com/home'],
+    ['React hooks reference', 'https://react.example/hooks'],
+    ['eBay UK', 'https://ebay.co.uk/'],
+    ['Amazon basket', 'https://www.amazon.co.uk/cart'],
+    ['Etsy favourites', 'https://www.etsy.com/favourites'],
+    ...Array.from({ length: 16 }, (_, i) => [`Sourdough notes ${i}`, `https://bread-${i}.example/notes`])
+  ];
+  const tabs = pages.map(([title, url], index) => ({
+    id: 9300 + index, windowId: 93, index, title, url, pinned: false, incognito: false, active: index === 0, groupId: -1
+  }));
+  const browser = installBrowser(tabs);
+  const cloud = installCloudFetch({
+    // Rows leave out the social tab. The first folder files three shops under Coding, the second
+    // repeats them beside rows that do not exist, and every other tab gets a folder of its own.
+    plan: rows => [
+      { name: 'Coding', ids: [0, 1, 2, 3] },
+      { name: 'Socials', ids: [3, 2, 1, 0, -1, rows.length, 1.5, '4', null, 9300] },
+      ...rows.slice(4).map(([id], index) => ({ name: index % 2 ? 'Other' : `<b>Bread</b>\u0000\u202e ${index}`, ids: [id, id] }))
+    ]
+  });
+  try {
+    const result = await executeTabGrouping(93, { provider: 'openai', openaiApiKey: 'synthetic-only' });
+    assert.equal(result.source, 'cloud-plan', 'the answer is repaired, not replaced by the local result');
+    assert.equal(cloud.requests.length, 1);
+    assert.equal(cloud.plans()[0].rows.length, tabs.length - 1);
+    assert.equal(tabs.length, pages.length, 'no tab closed');
+    assert.ok(tabs.every(tab => tab.groupId !== -1), 'every tab is in a group');
+    const shown = await chrome.tabGroups.query({ windowId: 93 });
+    assert.equal(shown.length, MAX_GROUPS);
+    assert.ok(result.qualityFlags.includes('plan_over_limit'));
+
+    const titleOf = index => browser.groups.get(tabs[index].groupId).title;
+    const membersOf = title => tabs.filter(tab => browser.groups.get(tab.groupId).title === title).map(tab => tab.id - 9300);
+    assert.deepEqual(membersOf('Socials'), [0], 'the name of the locked group is not given twice');
+    assert.equal(new Set([1, 2, 3, 4].map(titleOf)).size, 1);
+    assert.notEqual(titleOf(1), 'Coding', 'three shops and one reference page are not coding');
+    for (const { title } of shown) {
+      assert.doesNotMatch(title, /^(other|coding)$/i);
+      assert.doesNotMatch(title, /[\u0000-\u001f\u202a-\u202e<>]/);
+    }
+  } finally {
+    cloud.restore();
   }
 });
 
@@ -1387,7 +1415,7 @@ test('a slow plan is not aborted at the deadline, and a private window sends non
     assert.deepEqual(Object.keys(local.foldnex_last_run.modelCalls), ['plan']);
     assert.equal(local.foldnex_exact_results_v1, undefined);
     assert.ok(await waitFor(async () => Boolean(await getPlanOffer(70)), 5000), 'the late plan is offered');
-    assert.equal(cloud.labelRequests().length + cloud.consolidations().length, 0);
+    assert.equal(cloud.requests.length, 1, 'no other request follows');
   } finally {
     cloud.restore();
   }

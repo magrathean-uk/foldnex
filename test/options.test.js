@@ -8,6 +8,7 @@ import { describeQualityCode, normaliseQuality } from '../src/run-quality.js';
 import * as behaviour from '../src/effective-behaviour.js';
 import * as settingsStore from '../src/settings.js';
 import * as resultText from '../src/result-text.js';
+import * as runRecords from '../src/run-record.js';
 import { enforcePlan } from '../src/planner.js';
 import { ExactResultCache, LearningCache as RealLearningCache, MAX_RULE_CATEGORY_LENGTH } from '../src/cache-engine.js';
 import { describeCommand } from '../src/shortcuts.js';
@@ -29,6 +30,7 @@ const scrollLog = [];
 
 class FakeElement {
   static created = 0;
+  static walks = 0;
   constructor(tag, attributes = {}) {
     FakeElement.created++;
     this.tagName = tag.toUpperCase();
@@ -113,6 +115,19 @@ class FakeElement {
       .every(([, name, value]) => String(this[name] ?? this.getAttribute(name)) === value);
   }
   querySelectorAll(selector) { return this.descendants().filter(element => element.matches(selector)); }
+  /**
+   * The element of the page with this ID, as document.getElementById finds it. One walk of the page notes every
+   * ID; an element counts for as long as it stands in the page under its ID, else the page is walked again.
+   */
+  byId(id) {
+    const inPage = node => node === this || Boolean(node?._up?.children.includes(node) && inPage(node._up));
+    const found = this._byId?.get(id);
+    if (found?.id === id && inPage(found)) return found;
+    FakeElement.walks++;
+    // The first element with an ID is the one that counts.
+    this._byId = new Map(this.descendants().reverse().filter(item => item.id).map(item => [item.id, item]));
+    return this._byId.get(id) || null;
+  }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
 }
 
@@ -137,7 +152,7 @@ async function openOptions({
   sync = { provider: 'openai' }, run = null, usage = {},
   catalogError = null, connectionError = null, models = ['gpt-6'], storedLocal = {},
   catalogResponse = null, connectionResponse = null, savedSettingsResponse = null, saveSecretsResponse = null,
-  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null, localGetHook = null,
+  permissions = undefined, rules = [], initialHash = '', syncGetHook = null, syncSetHook = null, localGetHook = null, localSetHook = null, syncRemoveFails = false,
   realRules = null, confirmAnswer = true, confirmPrompts = [], commands = undefined,
   bootFails = false, privateAccess = undefined
 } = {}) {
@@ -166,8 +181,11 @@ async function openOptions({
       else await localGetHook?.([].concat(keys));
       return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).filter(key => key in store).map(key => [key, store[key]]));
     },
-    async set(values) { if (areaName === 'sync') await syncSetHook?.(values); Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
-    async remove(keys) { for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key]; }
+    async set(values) { await (areaName === 'sync' ? syncSetHook : localSetHook)?.(values); Object.assign(store, values); for (const [key, value] of Object.entries(values)) await emitStorage(key, value, areaName); },
+    async remove(keys) {
+      if (areaName === 'sync' && syncRemoveFails) throw new Error('synthetic remove failure');
+      for (const key of Array.isArray(keys) ? keys : [keys]) delete store[key];
+    }
   });
   const syncArea = makeArea(sync, 'sync');
   const localArea = makeArea(local, 'local');
@@ -180,7 +198,7 @@ async function openOptions({
     describeQualityCode, normaliseQuality,
     ...imported(behaviour),
     ...imported(resultText),
-    URL, Blob,
+    URL, Blob, AbortController,
     // The page's own chrome lives in this context, not in the test's realm.
     requestProviderHostAccess: (provider, baseUrl) => ai.requestProviderHostAccess(provider, baseUrl, permissions),
     hasProviderHostAccess: (provider, baseUrl) => ai.hasProviderHostAccess(provider, baseUrl, permissions),
@@ -188,18 +206,28 @@ async function openOptions({
     PROVIDER_USAGE_KEY,
     readProviderUsageSummary: async () => summary,
     clearProviderUsage: async () => { summary = {}; },
+    ...imported(runRecords),
+    // The real one, on this page's storage.
+    clearRunRecord: async () => {
+      const saved = globalThis.chrome;
+      globalThis.chrome = { storage: { local: localArea } };
+      try { await runRecords.clearRunRecord(); } finally { globalThis.chrome = saved; }
+    },
     loadSavedSettings: async () => savedSettingsResponse
       ? savedSettingsResponse(++settingsReads, { ...sync, ...local })
       : { ...sync, ...local },
     // The settings lock itself is covered in settings.test.js.
-    saveEngineChoice: async values => {
+    saveEngineChoice: async (values, { onUnrecorded } = {}) => {
       await syncArea.set(values);
-      if (values.provider) await localArea.set({ [ENGINE_HERE_KEY]: { provider: values.provider, groupingStrategy: sync.groupingStrategy || 'task' } });
+      if (values.provider) await localArea.set({ [ENGINE_HERE_KEY]: { provider: values.provider, groupingStrategy: sync.groupingStrategy || 'task' } }).catch(onUnrecorded);
     },
-    saveGroupingStrategy: async groupingStrategy => {
+    saveGroupingStrategy: async (groupingStrategy, { onUnrecorded } = {}) => {
       await syncArea.set({ groupingStrategy });
-      await localArea.set({ [ENGINE_HERE_KEY]: { provider: local[ENGINE_HERE_KEY]?.provider || sync.provider, groupingStrategy } });
+      await localArea.set({ [ENGINE_HERE_KEY]: { provider: local[ENGINE_HERE_KEY]?.provider || sync.provider, groupingStrategy } }).catch(onUnrecorded);
     },
+    readEngineChoice: async () => ({
+      ...await syncArea.get(['provider', 'groupingStrategy']), [ENGINE_HERE_KEY]: undefined, ...await localArea.get(ENGINE_HERE_KEY)
+    }),
     saveProviderSecrets: async values => {
       if (saveSecretsResponse) await saveSecretsResponse(values);
       Object.assign(local, values);
@@ -233,7 +261,7 @@ async function openOptions({
     },
     document: {
       visibilityState: 'hidden',
-      getElementById: id => root.descendants().find(element => element.id === id) || null,
+      getElementById: id => root.byId(id),
       querySelectorAll: selector => root.querySelectorAll(selector),
       querySelector: selector => root.querySelector(selector),
       createElement: tag => new FakeElement(tag),
@@ -310,6 +338,20 @@ test('records of removed engines and pipelines are not explained, and only their
   assert.deepEqual(read(), ['Older record: details not shown', '1,200 in · 25 out · 0 cached', 'Low', '15']);
 });
 
+test('the stand-in page is walked once for its IDs, and never gives an element that has left it', async () => {
+  const { byId } = await openOptions();
+  const list = byId('rulesNoticeList');
+  const walks = FakeElement.walks;
+  for (let i = 0; i < 100; i++) assert.equal(byId('rulesNoticeList'), list);
+  assert.equal(FakeElement.walks, walks);
+  assert.equal(byId('addedLater'), null);
+  const added = new FakeElement('span', { id: 'addedLater' });
+  list.append(added);
+  assert.equal(byId('addedLater'), added);
+  list.textContent = '';
+  assert.equal(byId('addedLater'), null);
+});
+
 test('minor 2: diagnostics show a plan run as a model run', async () => {
   const run = {
     provider: 'openai', source: 'cloud-plan', strategy: 'task', model: 'gpt-6-luna',
@@ -325,6 +367,9 @@ test('minor 2: diagnostics show a plan run as a model run', async () => {
   await options.updateRun({ ...run, source: 'plan-pending', promptTokens: 0, completionTokens: 0, reasoningTokens: null });
   assert.match(options.byId('diagSource').textContent, /engine’s plan is late/);
   assert.match(options.byId('diagTokens').textContent, /^Not reported yet/);
+  // The answer came, but the provider reported no usage with it.
+  await options.updateRun({ ...run, source: 'plan-pending', promptTokens: 0, completionTokens: 0, reasoningTokens: null, usageReported: false, providerLatencyMs: 7200 });
+  assert.equal(options.byId('diagTokens').textContent, 'Not reported by the provider');
   // It ended without a plan: the record says so, with the reason.
   await options.updateRun({ ...run, source: 'plan-failed', promptTokens: 0, completionTokens: 0, reasoningTokens: null, fallbackCode: 'quota' });
   assert.equal(options.byId('diagSource').textContent, 'Local grouping, because the late plan failed');
@@ -332,6 +377,9 @@ test('minor 2: diagnostics show a plan run as a model run', async () => {
   assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider reported that a rate limit, a quota or the credit is used up');
   await options.updateRun({ ...run, source: 'plan-failed', fallbackCode: null });
   assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The reason was not recorded');
+  // Chrome refused the local groups as well.
+  await options.updateRun({ ...run, source: 'offline-fallback', outcome: 'failed', fallbackCode: 'timeout' });
+  assert.equal(options.byId('diagFallback').textContent, 'Tried local grouping instead: The provider took too long');
 });
 
 test('a cleanup that Chrome applied in part or refused does not read as a normal result', async () => {
@@ -1834,6 +1882,97 @@ test('a cancelled reset keeps every rule and its confirmation names rules and gr
   assert.match(prompts[0], /grouping memory/);
 });
 
+test('a refused clear says what happened and lists the rules that are still saved', async () => {
+  let refuseReads = false;
+  const options = await openOptions({
+    realRules: savedRules(3), localGetHook: () => { if (refuseReads) throw new Error('refused'); }
+  });
+  const shown = () => [options.byId('rulesNotice').dataset.type, options.byId('rulesNotice').classList.contains('hidden')];
+  refuseReads = true;
+  await options.byId('btnClearRules').fire('click');
+  assert.match(noticeText(options), /^Nothing was cleared: Chrome could not read the saved rules/);
+  assert.deepEqual(shown(), ['error', false]);
+  refuseReads = false;
+
+  const { local } = globalThis.chrome.storage;
+  const { remove } = local;
+  local.remove = async () => { throw new Error('refused'); };
+  try { await options.byId('btnClearRules').fire('click'); } finally { local.remove = remove; }
+  assert.match(noticeText(options), /^Not everything was cleared: Chrome refused a change/);
+  assert.deepEqual(shown(), ['error', false]);
+  assert.notEqual(options.byId('toast').textContent, 'Rules and grouping memory cleared.');
+  assert.equal(options.local[RULES_KEY].length, 3);
+  assert.equal(visibleRows(options), 3);
+
+  await options.byId('btnClearRules').fire('click');
+  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true, 'a clear that works answers the refusal');
+  assert.equal(options.byId('toast').textContent, 'Rules and grouping memory cleared.');
+});
+
+test('a refused export says so and claims no file', async () => {
+  let refuseReads = false;
+  const options = await openOptions({
+    realRules: savedRules(2), localGetHook: () => { if (refuseReads) throw new Error('refused'); }
+  });
+  const create = URL.createObjectURL;
+  for (const refuse of ['read', 'file']) {
+    options.byId('rulesNotice').classList.add('hidden');
+    refuseReads = refuse === 'read';
+    URL.createObjectURL = () => { throw new Error('refused'); };
+    try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+    assert.match(noticeText(options), /^Export failed: .*Nothing was exported/, refuse);
+    assert.equal(options.byId('rulesNotice').dataset.type, 'error', refuse);
+    assert.equal(options.byId('rulesNotice').classList.contains('hidden'), false, refuse);
+    assert.notEqual(options.byId('toast').textContent, 'Rules exported.', refuse);
+  }
+  refuseReads = false;
+  URL.createObjectURL = () => 'blob:test';
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  assert.equal(options.byId('rulesNotice').classList.contains('hidden'), true, 'an export that works answers the refusal');
+  assert.equal(options.byId('toast').textContent, 'Rules exported.');
+
+  await importFile(options, JSON.stringify([{ pattern: 'new.example/*', category: 'New' }]));
+  const summary = noticeText(options);
+  URL.createObjectURL = () => { throw new Error('refused'); };
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  assert.equal(noticeText(options), summary, 'the import can still be undone');
+  assert.equal(options.byId('btnUndoRules').classList.contains('hidden'), false);
+  assert.match(options.byId('toast').textContent, /^Export failed/);
+});
+
+test('rules are described once for each change, with the same words as a fresh description', async () => {
+  const rules = [
+    savedRule(1, { pattern: '*.corp.example/projects/*' }), savedRule(2, { pattern: '*.dev.corp.example/*' }),
+    savedRule(3, { pattern: 'low.example/*', confidence: 0.4 })
+  ];
+  const describe = RealLearningCache.describeRules;
+  let calls = 0;
+  RealLearningCache.describeRules = function (list) { calls++; return describe.call(this, list); };
+  try {
+    const options = await openOptions({ realRules: rules });
+    const texts = () => [...rowsOf(options)].map(row => cellText(row, 2));
+    const before = texts();
+    assert.equal(calls, 1);
+    assert.match(before[0], /Overlaps 1 other rule; where both match, the exact site wins, then the nearer site, then the longer pattern/);
+    await options.externalRules(structuredClone(rules));
+    options.byId('searchRulesInput').value = 'corp';
+    await options.byId('searchRulesInput').fire('input');
+    options.byId('searchRulesInput').value = '';
+    await options.byId('searchRulesInput').fire('input');
+    assert.equal(calls, 1, 'the same rules and a filter need no new description');
+    assert.deepEqual(texts(), before);
+
+    const changed = [rules[0], savedRule(3, { pattern: 'low.example/*' })];
+    await options.externalRules(changed);
+    assert.equal(calls, 2);
+    const reopened = await openOptions({ realRules: structuredClone(changed) });
+    assert.deepEqual(texts(), [...rowsOf(reopened)].map(row => cellText(row, 2)));
+    assert.doesNotMatch(texts().join(), /Overlaps|below/);
+  } finally {
+    RealLearningCache.describeRules = describe;
+  }
+});
+
 test('a later explicit offline choice supersedes Cloud setup and survives reopening at #engine', async () => {
   // An older Cloud answer beside a local engine does not bring OpenAI forward: #engine shows the engine in use.
   const contradictory = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#engine' });
@@ -1885,6 +2024,262 @@ test('a failed engine save restores the saved choice and explains it', async () 
   assert.deepEqual(checked.map(radio => radio.value), ['offline']);
   assert.equal(options.byId('providerSelectorName').textContent, 'Offline smart mode');
   assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+});
+
+const checkedEngines = options => options.root.querySelectorAll('input[name="providerSelect"]').filter(radio => radio.checked).map(radio => radio.value);
+const activeTags = options => options.byId('providerList').querySelectorAll('.engine-tag').filter(tag => tag.textContent === 'Active').length;
+
+test('an engine saved without the record of this computer is shown as cleanups use it, and one click settles it', async () => {
+  let refuse = false;
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
+    localSetHook: values => { if (refuse && values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
+  });
+  refuse = true;
+  await options.selectProvider('groq');
+  assert.equal(options.sync.provider, 'groq');
+  assert.equal(settingsStore.settingsHere({ ...options.sync, ...options.local }).provider, 'offline', 'what a cleanup here uses');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.deepEqual(checkedEngines(options), ['offline']);
+  assert.match(options.byId('toast').textContent, /^Groq is saved, but Chrome did not store that it was chosen on this computer/);
+  assert.match(options.byId('engineNoticeText').textContent, /^Groq is saved for By task, but Chrome did not store/);
+  refuse = false;
+  await options.byId('btnEngineNotice').fire('click');
+  assert.deepEqual({ ...options.local[ENGINE_HERE_KEY] }, { provider: 'groq', groupingStrategy: 'task' });
+  assert.equal(options.byId('figEngine').textContent, 'Groq');
+  assert.equal(options.byId('engineNotice').classList.contains('hidden'), true);
+});
+
+test('a refused record and a refused read leave the engine unknown until Try again', async () => {
+  let refuse = false;
+  const refused = keys => { if (refuse && [].concat(keys).includes(ENGINE_HERE_KEY)) throw new Error('synthetic storage failure'); };
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
+    localSetHook: values => refused(Object.keys(values)), localGetHook: refused
+  });
+  refuse = true;
+  await options.selectProvider('groq');
+  assert.equal(options.byId('figEngine').textContent, 'Unavailable');
+  assert.deepEqual(checkedEngines(options), []);
+  assert.equal(activeTags(options), 0);
+  assert.equal(options.byId('readFailure').classList.contains('hidden'), false);
+  assert.match(options.byId('toast').textContent, /could not check whether this computer uses it/);
+  // A change reported meanwhile does not say what the unread record is.
+  await options.updateSync({ provider: 'groq' });
+  assert.equal(options.byId('figEngine').textContent, 'Unavailable');
+  refuse = false;
+  await options.byId('btnReadAgain').fire('click');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.deepEqual(checkedEngines(options), ['offline']);
+  assert.equal(options.byId('readFailure').classList.contains('hidden'), true);
+  assert.match(options.byId('engineNoticeText').textContent, /^Groq is saved for By task, but Chrome did not store/);
+});
+
+test('an engine read again after a change in Sync can be confirmed, and one that comes back through Sync was chosen elsewhere', async () => {
+  let refuse = false;
+  let refuseRead = false;
+  const hit = keys => [].concat(keys).includes(ENGINE_HERE_KEY);
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
+    localSetHook: values => { if (refuse && hit(Object.keys(values))) throw new Error('synthetic write failure'); },
+    localGetHook: keys => { if (refuseRead && hit(keys)) throw new Error('synthetic read failure'); }
+  });
+  const notice = () => options.byId('engineNoticeText').textContent;
+  const failure = () => options.byId('readFailureText').textContent;
+  refuse = refuseRead = true;
+  await options.selectProvider('groq');
+  assert.equal(options.byId('figEngine').textContent, 'Unavailable');
+  assert.match(failure(), /cannot show the active engine or what is switched on/);
+  assert.equal(notice(), '');
+
+  refuseRead = false;
+  await options.updateSync({ provider: 'groq' });
+  for (let turn = 0; turn < 4; turn++) await flush();
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.match(failure(), /cannot show what is switched on/, 'the engine is known again');
+  assert.match(notice(), /^Groq is saved for By task, but Chrome did not store/);
+  assert.equal(options.byId('engineNotice').classList.contains('hidden'), false);
+
+  await options.updateSync({ provider: 'offline' });
+  assert.equal(notice(), '');
+  await options.updateSync({ provider: 'groq' });
+  assert.match(notice(), /^Groq was chosen for By task on another computer/);
+});
+
+test('a key saved for an engine whose record is refused is not reported as the active engine', async () => {
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
+    localSetHook: values => { if (values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
+  });
+  await options.selectProvider('groq');
+  options.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.local.groqApiKey, 'synthetic-groq-key');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.match(options.byId('compatibleSaveStatus').textContent, /^Groq is saved, but Chrome did not store/);
+});
+
+test('By task saved without the record of this computer does not show the cloud engine as in use', async () => {
+  let refuse = false;
+  const options = await openOptions({
+    sync: { provider: 'openai', groupingStrategy: 'site' },
+    storedLocal: { openaiApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'site' } },
+    localSetHook: values => { if (refuse && values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
+  });
+  refuse = true;
+  const strategies = options.root.querySelectorAll('input[name="groupingStrategy"]');
+  strategies.forEach(input => { input.checked = input.value === 'task'; });
+  await strategies.find(input => input.value === 'task').fire('change');
+  assert.equal(options.sync.groupingStrategy, 'task');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.match(options.byId('toast').textContent, /^By task is saved, but Chrome did not store/);
+});
+
+test('two choices that both fail show the stored engine, not the first unsaved one', async () => {
+  const waits = [];
+  let hold = false;
+  const options = await openOptions({
+    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', xaiApiKey: 'synthetic-key' },
+    syncSetHook: () => { if (hold) { const wait = deferred(); waits.push(wait); return wait.promise.then(() => { throw new Error('quota'); }); } }
+  });
+  hold = true;
+  const first = options.selectProvider('groq');
+  await flush();
+  const second = options.selectProvider('xai');
+  await flush();
+  waits[0].resolve();
+  await first;
+  assert.deepEqual(checkedEngines(options), ['xai'], 'the older failure leaves the newer choice alone');
+  waits[1].resolve();
+  await second;
+  assert.equal(options.sync.provider, 'offline');
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.deepEqual(checkedEngines(options), ['offline']);
+});
+
+test('a switch that Chrome neither saves nor reads closes until Try again', async () => {
+  let refuse = false;
+  const fail = () => { if (refuse) throw new Error('synthetic storage failure'); };
+  const options = await openOptions({ sync: { provider: 'offline' }, syncSetHook: fail, syncGetHook: fail });
+  refuse = true;
+  options.byId('prefAutoGroup').checked = true;
+  await options.byId('prefAutoGroup').fire('change');
+  assert.equal(options.byId('prefAutoGroup').disabled, true);
+  assert.equal(options.byId('figAutoGroup').textContent, 'Unavailable');
+  // The engine was read before and no choice of it failed.
+  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  assert.equal(options.byId('readFailureText').textContent, 'Saved settings could not be read, so this page cannot show what is switched on. Cleanups keep using what is saved.');
+  refuse = false;
+  await options.byId('btnReadAgain').fire('click');
+  assert.equal(options.byId('prefAutoGroup').disabled, false);
+  assert.equal(options.byId('prefAutoGroup').checked, false);
+  assert.equal(options.byId('figAutoGroup').textContent, 'Off');
+});
+
+for (const [provider, key, page] of [
+  ['gemini_api', 'geminiApiKey', { models: [{ name: 'models/synthetic', supportedGenerationMethods: ['generateContent'] }], nextPageToken: 'more' }],
+  ['anthropic', 'anthropicApiKey', { data: [{ type: 'model', id: 'claude-synthetic' }], has_more: true, last_id: 'claude-synthetic' }]
+]) {
+  test(`another engine chosen while page one of the ${provider} list is pending ends the walk`, async t => {
+    const originalFetch = globalThis.fetch;
+    t.after(() => { globalThis.fetch = originalFetch; });
+    const asked = [];
+    const answer = deferred();
+    // The answer still arrives, as one that was already on its way when the request was cancelled.
+    globalThis.fetch = async (url, { signal }) => { asked.push({ url: String(url), signal }); await answer.promise; return { ok: true, status: 200, json: async () => page }; };
+    const options = await openOptions({
+      sync: { provider: 'offline' }, storedLocal: { [key]: 'synthetic-key' },
+      catalogResponse: request => ai.listProviderModels(request.provider, request)
+    });
+    const opening = options.selectProvider(provider);
+    for (let turn = 0; turn < 5; turn++) await flush();
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].signal.aborted, false);
+    await options.selectProvider('offline');
+    assert.equal(asked[0].signal.aborted, true, 'the request itself is cancelled');
+    answer.resolve();
+    await opening;
+    for (let turn = 0; turn < 5; turn++) await flush();
+    assert.equal(asked.length, 1, 'no further page is asked for');
+    assert.equal(options.sync.provider, 'offline');
+    assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
+  });
+}
+
+for (const grantFirst of [true, false]) {
+  test(`one grant loads the models once, for Refresh models, Save and Test connection (${grantFirst ? 'event before' : 'event after'} the answer)`, async () => {
+    for (const button of ['btnRefreshCompatibleModels', 'btnSaveCompatible', 'btnTestCompatible']) {
+      let granted = false;
+      const added = [];
+      const tell = () => added.forEach(listener => listener());
+      const permissions = {
+        async request() {
+          if (granted) return true;
+          granted = true;
+          if (grantFirst) tell(); else setImmediate(tell);
+          return true;
+        },
+        async contains() { return granted; },
+        onAdded: { addListener: listener => added.push(listener) }, onRemoved: { addListener() {} }
+      };
+      const listed = [];
+      const options = await openOptions({
+        permissions, storedLocal: { openaiApiKey: 'synthetic-key' },
+        catalogResponse: async request => {
+          if (!granted) throw Object.assign(new Error('synthetic'), { code: 'permission' });
+          listed.push(request);
+          await flush();
+          return ['gpt-6'];
+        }
+      });
+      await options.byId(button).fire('click');
+      for (let turn = 0; turn < 8; turn++) await flush();
+      assert.equal(listed.length, 1, button);
+      assert.deepEqual(options.byId('compatibleModelOptions').children.map(option => option.value), ['', 'gpt-6'], button);
+      // A grant for another engine changes nothing for a list that is there.
+      tell();
+      for (let turn = 0; turn < 4; turn++) await flush();
+      assert.equal(listed.length, 1, button);
+      // Without a new grant each click loads the list again.
+      await options.byId(button).fire('click');
+      for (let turn = 0; turn < 8; turn++) await flush();
+      assert.equal(listed.length, 2, button);
+    }
+  });
+}
+
+test('a connection result goes when Chrome Sync changes Priority, and stays when it repeats it', async () => {
+  const options = await openOptions({ sync: { provider: 'openai', openaiPriority: true }, storedLocal: { openaiApiKey: 'synthetic-key' } });
+  await options.byId('btnTestCompatible').fire('click');
+  assert.match(options.byId('compatibleTestStatus').textContent, /^Test passed/);
+  await options.updateSync({ openaiPriority: true });
+  assert.match(options.byId('compatibleTestStatus').textContent, /^Test passed/);
+  await options.updateSync({ openaiPriority: false });
+  assert.equal(options.byId('prefOpenaiPriority').checked, false);
+  assert.equal(options.byId('compatibleTestStatus').textContent, '');
+});
+
+test('an unused address that cannot be removed does not turn a finished Save into a failure', async () => {
+  const options = await openOptions({ sync: { provider: 'offline', groqBaseUrl: 'https://proxy.example.com/v1' }, syncRemoveFails: true });
+  await options.selectProvider('groq');
+  options.byId('compatibleApiKey').value = 'synthetic-groq-key';
+  await options.byId('btnSaveCompatible').fire('click');
+  assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved. Groq is now the active engine.');
+  assert.equal(options.sync.provider, 'groq');
+});
+
+test('Save empties an old OpenAI address that cannot be removed, or says that it failed', async () => {
+  for (const refused of [false, true]) {
+    const options = await openOptions({
+      sync: { provider: 'openai' }, storedLocal: { openaiApiKey: 'synthetic-key' }, syncRemoveFails: true,
+      syncSetHook: values => { if (refused && 'openaiBaseUrl' in values) throw new Error('synthetic write failure'); }
+    });
+    // It arrives through Sync from a computer that still runs version 1.0.0.
+    options.sync.openaiBaseUrl = 'https://proxy.example.com/v1';
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(options.sync.openaiBaseUrl, refused ? 'https://proxy.example.com/v1' : '');
+    assert.equal(options.byId('compatibleSaveStatus').textContent, refused ? 'Could not save. Try again.' : 'Saved.');
+  }
 });
 
 test('missing key and incompatible model are distinguishable from a usable configuration', async () => {
@@ -2525,6 +2920,121 @@ test('a rule that is moved to a group by an edit or a file takes the colour of t
   assert.deepEqual(colours(imported), ['green', 'green', 'green']);
 });
 
+/** Run `change` as another Settings page would, just before the next write of this one. */
+const beforeNextWrite = change => {
+  const apply = RealLearningCache.applyRules;
+  RealLearningCache.applyRules = async function (...args) {
+    RealLearningCache.applyRules = apply;
+    await change();
+    return apply.apply(this, args);
+  };
+};
+const patternsAndNames = options => options.local[RULES_KEY].map(rule => [rule.pattern, rule.category]);
+
+test('a yes to replacing a rule covers the rule that was shown, not one saved elsewhere since', async () => {
+  const options = await openOptions({ realRules: [savedRule(0), savedRule(1)] });
+  fill(options, 'site0.example/*', 'Mine');
+  await options.byId('btnAddRule').fire('click');
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Group 0”/);
+
+  // Changed while the question is open; the added rule has nothing to do with it.
+  await options.externalRules([savedRule(0, { category: 'Newer', updatedAt: 5 }), savedRule(1), savedRule(2)]);
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY][0].category, 'Newer');
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), false);
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Newer”/);
+
+  // Changed between the read and the write that follows the answer.
+  beforeNextWrite(() => options.externalRules([savedRule(0, { category: 'Newest', updatedAt: 6 }), savedRule(1), savedRule(2)]));
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY][0].category, 'Newest');
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Newest”/);
+
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.deepEqual(patternsAndNames(options), [['site0.example/*', 'Mine'], ['site1.example/*', 'Group 1'], ['site2.example/*', 'Group 2']]);
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), true);
+});
+
+test('a rule saved elsewhere with the same pattern at the moment of an add is asked about, another one is kept', async () => {
+  const options = await openOptions({ realRules: [savedRule(1)] });
+  fill(options, 'site0.example/*', 'Mine');
+  beforeNextWrite(() => options.externalRules([savedRule(1), savedRule(0)]));
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(patternsAndNames(options), [['site1.example/*', 'Group 1'], ['site0.example/*', 'Group 0']]);
+  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Group 0”/);
+  await options.byId('btnKeepExisting').fire('click');
+
+  fill(options, 'site5.example/*', 'Mine');
+  beforeNextWrite(() => options.externalRules([...options.local[RULES_KEY], savedRule(2)]));
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual(patternsAndNames(options).map(([pattern]) => pattern), ['site1.example/*', 'site0.example/*', 'site2.example/*', 'site5.example/*']);
+});
+
+test('an edit asks again when its rule or the one it would replace changes before the write', async () => {
+  const options = await openOptions({ realRules: savedRules(3) });
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRulePattern').value = 'site1.example/*';
+  await options.byId('btnAddRule').fire('click');
+  await options.externalRules([savedRule(0), savedRule(1, { color: 'red', updatedAt: 5 }), savedRule(2)]);
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY].length, 3, 'also a changed colour is a change');
+  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), false);
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.deepEqual(patternsAndNames(options), [['site1.example/*', 'Group 0'], ['site2.example/*', 'Group 2']]);
+
+  await buttonIn(rowsOf(options)[1], 'Edit').fire('click');
+  options.byId('newRuleCategory').value = 'Edited';
+  beforeNextWrite(() => options.externalRules([options.local[RULES_KEY][0], savedRule(2, { category: 'Elsewhere', updatedAt: 5 })]));
+  await options.byId('btnAddRule').fire('click');
+  assert.equal(options.local[RULES_KEY][1].category, 'Elsewhere');
+  assert.match(options.byId('ruleReplaceText').textContent, /changed elsewhere.*“Elsewhere”.*“Edited”/);
+});
+
+test('a yes given before the rules were cleared elsewhere saves nothing', async () => {
+  const options = await openOptions({ realRules: savedRules(1) });
+  fill(options, 'site0.example/*', 'Mine');
+  await options.byId('btnAddRule').fire('click');
+  await RealLearningCache.resetRules();
+  await options.byId('btnConfirmReplace').fire('click');
+  assert.equal(options.local[RULES_KEY]?.length ?? 0, 0);
+  assert.match(options.byId('toast').textContent, /Rules were cleared while saving/);
+});
+
+test('Use the file asks again about rules that changed elsewhere, and leaves removed ones out', async () => {
+  const options = await openOptions({ realRules: savedRules(3) });
+  await importFile(options, JSON.stringify([0, 1, 2].map(i => ({ pattern: `site${i}.example/*`, category: `File ${i}` }))));
+  await options.externalRules([savedRule(0), savedRule(1, { category: 'Newer', updatedAt: 5 }), savedRule(7)]);
+  const now = structuredClone(options.local[RULES_KEY]);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], now);
+  assert.match(noticeText(options), /changed elsewhere meanwhile, so nothing was replaced\. 1 rule removed meanwhile, not added again\. 2 rules in the file differ/);
+  assert.deepEqual(options.byId('rulesNoticeList').children.map(item => item.textContent), [
+    'site0.example/*: “Group 0” becomes “File 0”', 'site1.example/*: “Newer” becomes “File 1”'
+  ]);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(patternsAndNames(options), [['site0.example/*', 'File 0'], ['site1.example/*', 'File 1'], ['site7.example/*', 'Group 7']]);
+});
+
+test('an import does not overwrite a rule that is saved elsewhere while the file is read', async () => {
+  const options = await openOptions({ realRules: [savedRule(1)] });
+  beforeNextWrite(() => options.externalRules([savedRule(1), savedRule(0)]));
+  await importFile(options, JSON.stringify([{ pattern: 'site0.example/*', category: 'File' }]));
+  assert.deepEqual(patternsAndNames(options), [['site1.example/*', 'Group 1'], ['site0.example/*', 'Group 0']]);
+  assert.match(noticeText(options), /^Import stopped: rules changed elsewhere/);
+});
+
+test('the colour that an import itself gives an older rule of a group does not count as a change elsewhere', async () => {
+  const options = await openOptions({ realRules: [
+    savedRule(0, { category: 'Work', color: 'red' }), savedRule(1, { category: 'Work', color: 'green', updatedAt: 5 })
+  ] });
+  await importFile(options, JSON.stringify([
+    { pattern: 'new.example/*', category: 'Work' }, { pattern: 'site0.example/*', category: 'Home' }
+  ]));
+  assert.equal(options.local[RULES_KEY][0].color, 'green');
+  await options.byId('btnUseFile').fire('click');
+  assert.equal(options.local[RULES_KEY][0].category, 'Home');
+});
+
 test('stored records that are no rules are listed as invalid and can only be removed', async () => {
   const options = await openOptions({ realRules: [null, savedRule(1), { pattern: 7, note: 'hand edited' }] });
   assert.equal(rowsOf(options).length, 3);
@@ -3134,6 +3644,180 @@ test('an exported file brings back every rule after all of them were cleared', a
   assert.match(noticeText(options), /^Import finished: 3 rules added\. 3 rules saved\.$/);
 });
 
+const exportRules = async options => {
+  let exported = null;
+  const create = URL.createObjectURL;
+  URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };
+  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
+  return exported.text();
+};
+const ruleFor = (options, url) => RealLearningCache.matchUrl(url, RealLearningCache.buildDomainIndex(options.local[RULES_KEY]))?.category;
+
+test('an exported file keeps which of two overlapping rules wins, whatever their places in the list', async () => {
+  // The three patterns are equally long, so on /a/b/c the one saved last wins.
+  const overlapping = [
+    savedRule(1, { pattern: 'docs.example/a/*/*', category: 'First', updatedAt: 30 }),
+    savedRule(2, { pattern: 'docs.example/*/b/*', category: 'Second', updatedAt: 10 }),
+    savedRule(3, { pattern: 'docs.example/*/*/c', category: 'Third', updatedAt: 20 })
+  ];
+  const winners = options => ['a/b/c', 'x/b/c', 'a/b/x'].map(path => ruleFor(options, `https://docs.example/${path}`));
+  const options = await openOptions({ realRules: structuredClone(overlapping) });
+  assert.deepEqual(winners(options), ['First', 'Third', 'First']);
+  const file = await exportRules(options);
+  assert.deepEqual(options.local[RULES_KEY], overlapping, 'an export changes nothing');
+
+  await importFile(options, file);
+  assert.deepEqual(options.local[RULES_KEY], overlapping, 'rules that are the same keep their place and time');
+
+  await options.byId('btnClearRules').fire('click');
+  await importFile(options, file);
+  assert.deepEqual(winners(options), ['First', 'Third', 'First'], 'restored into an empty list');
+
+  // Restored over the same patterns with other names, in the other order.
+  const changed = await openOptions({ realRules: overlapping.map((rule, i) => ({ ...rule, category: `Other ${i}`, updatedAt: 1 })) });
+  await importFile(changed, file);
+  await changed.byId('btnUseFile').fire('click');
+  assert.deepEqual(winners(changed), ['First', 'Third', 'First'], 'taken from the file');
+});
+
+test('Use the file keeps the order of the file between the rules it added and the ones it replaces', async () => {
+  const entries = [{ pattern: 'docs.example/a/*/*', category: 'First' }, { pattern: 'docs.example/*/b/*', category: 'Second' }];
+  const page = 'https://docs.example/a/b/c';
+  for (const mine of entries) {
+    for (const file of [entries, [...entries].reverse()]) {
+      const options = await openOptions({ realRules: [savedRule(1, { pattern: mine.pattern, category: 'Mine' })] });
+      await importFile(options, JSON.stringify(file));
+      await options.byId('btnUseFile').fire('click');
+      assert.equal(ruleFor(options, page), file[1].category, 'the later rule of the file wins');
+      assert.match(noticeText(options), /1 rule added\..* 1 rule taken from the file\.$/);
+      await options.byId('btnUndoRules').fire('click');
+      assert.equal(ruleFor(options, page), 'Mine');
+    }
+  }
+
+  // An added rule that was changed or removed elsewhere before the answer stays so.
+  const options = await openOptions({ realRules: [savedRule(1, { pattern: entries[0].pattern, category: 'Mine' })] });
+  await importFile(options, JSON.stringify([...entries, { pattern: 'gone.example/*', category: 'Gone' }]));
+  const [mine, second] = options.local[RULES_KEY];
+  const edited = { ...second, category: 'Edited elsewhere' };
+  await options.externalRules([mine, edited]);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => rule.category), ['First', 'Edited elsewhere']);
+  assert.deepEqual(options.local[RULES_KEY][1], edited);
+});
+
+test('of two spellings of one pattern the file restores the one that wins', async () => {
+  const twins = [
+    savedRule(1, { pattern: 'a.example/caf%c3%a9/*', category: 'Older', updatedAt: 1 }),
+    savedRule(2, { pattern: 'a.example/café/*', category: 'Newer', updatedAt: 2 }),
+    savedRule(3, { pattern: 'a.example/CAFÉ/*', category: 'Inactive', updatedAt: 3, confidence: 0.2 })
+  ];
+  const options = await openOptions({ realRules: twins });
+  assert.equal(ruleFor(options, 'https://a.example/café/x'), 'Newer');
+  const file = await exportRules(options);
+  assert.equal(JSON.parse(file).length, 3);
+  await options.byId('btnClearRules').fire('click');
+  await importFile(options, file);
+  assert.equal(ruleFor(options, 'https://a.example/café/x'), 'Newer');
+});
+
+test('a file without a confidence leaves an inactive rule inactive, and an export always names it', async () => {
+  const options = await openOptions({ realRules: [savedRule(0, { confidence: 0.3 }), savedRule(1, { confidence: undefined })] });
+  assert.deepEqual(JSON.parse(await exportRules(options)).map(rule => rule.confidence), [0.3, 1]);
+  await importFile(options, JSON.stringify([
+    { pattern: 'site0.example/*', category: 'Renamed' }, { pattern: 'new.example/*', category: 'New' }
+  ]));
+  assert.deepEqual(options.byId('rulesNoticeList').children.map(item => item.textContent),
+    ['site0.example/*: “Group 0” becomes “Renamed”']);
+  await options.byId('btnUseFile').fire('click');
+  assert.deepEqual(options.local[RULES_KEY].map(rule => [rule.category, rule.confidence]),
+    [['Renamed', 0.3], ['Group 1', undefined], ['New', 1]]);
+  assert.match(cellText(rowsOf(options)[0], 2), /Inactive.*30% is below the 60%/);
+
+  // Saving the rule in the form is a choice to use it.
+  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
+  options.byId('newRuleCategory').value = 'By hand';
+  await options.byId('btnAddRule').fire('click');
+  assert.deepEqual([options.local[RULES_KEY][0].category, options.local[RULES_KEY][0].confidence], ['By hand', 1]);
+});
+
+test('removing a damaged record that is a bare text keeps the rule with that pattern', async () => {
+  const before = [savedRule(0), 'site1.example/*', savedRule(1), savedRule(2)];
+  const options = await openOptions({ realRules: structuredClone(before) });
+  await buttonIn(rowsOf(options)[1], 'Remove').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], [before[0], before[2], before[3]]);
+  assert.equal(noticeText(options), 'Removed a record without a pattern.');
+  await options.byId('btnUndoRules').fire('click');
+  assert.deepEqual(options.local[RULES_KEY], before);
+});
+
+test('a rule change that is saved is reported as saved when Chrome cannot clear the cached results', async () => {
+  const open = async () => {
+    const options = await openOptions({ realRules: savedRules(2) });
+    const { remove } = chrome.storage.local;
+    chrome.storage.local.remove = async keys => {
+      if ([].concat(keys).includes(ExactResultCache.STORAGE_KEY)) throw new Error('Synthetic refusal');
+      return remove(keys);
+    };
+    return options;
+  };
+  const categories = options => options.local[RULES_KEY].map(rule => rule.category);
+  const uncleared = /Chrome could not clear the cached results; they expire within 6 hours\./;
+  const checkNotice = (options, start) => {
+    assert.match(noticeText(options), start);
+    assert.match(noticeText(options), uncleared);
+    assert.equal(options.byId('rulesNotice').dataset.type, 'warning');
+  };
+
+  const removed = await open();
+  await buttonIn(rowsOf(removed)[0], 'Remove').fire('click');
+  assert.deepEqual(categories(removed), ['Group 1']);
+  checkNotice(removed, /^Removed site0\.example\/\* \(Group 0\)\./);
+  await removed.byId('btnUndoRules').fire('click');
+  assert.deepEqual(categories(removed), ['Group 0', 'Group 1']);
+  checkNotice(removed, /^Undone\./);
+
+  const typed = await open();
+  fill(typed, 'new.example/*', 'New');
+  await typed.byId('btnAddRule').fire('click');
+  assert.deepEqual(categories(typed), ['Group 0', 'Group 1', 'New']);
+  assert.match(typed.byId('addRuleStatus').textContent, /^Rule saved for "new\.example\/\*"\./);
+  assert.match(typed.byId('addRuleStatus').textContent, uncleared);
+  assert.equal(typed.byId('newRulePattern').value, '', 'the form is ready for the next rule');
+  assert.equal(visibleRows(typed), 3);
+
+  const file = JSON.stringify([{ pattern: 'new.example/*', category: 'New' }, { pattern: 'site1.example/*', category: 'Renamed' }]);
+  const kept = await open();
+  await importFile(kept, file);
+  checkNotice(kept, /^Import finished: 1 rule added\..*Keep yours or use the file\?$/);
+  await kept.byId('btnKeepMine').fire('click');
+  checkNotice(kept, /1 rule of yours kept\.$/);
+
+  const imported = await open();
+  await importFile(imported, file);
+  await imported.byId('btnUseFile').fire('click');
+  assert.deepEqual(categories(imported), ['Group 0', 'Renamed', 'New']);
+  checkNotice(imported, /1 rule taken from the file\./);
+  await imported.byId('btnUndoRules').fire('click');
+  assert.deepEqual(imported.local[RULES_KEY], savedRules(2), 'one Undo still takes back the whole import');
+});
+
+test('at the limit an import counts a changed colour only for the rules it added', async () => {
+  const options = await openOptions({ realRules: savedRules(299) });
+  await importFile(options, JSON.stringify([
+    { pattern: 'new1.example/*', category: 'Group 1', color: 'red' },
+    { pattern: 'new2.example/*', category: 'Group 2', color: 'red' },
+    { pattern: 'new3.example/*', category: 'Other', color: 'teal' }
+  ]));
+  assert.match(noticeText(options), /1 rule added.*2 not processed/);
+  assert.match(noticeText(options), /Changed: 1 rule took the colour your group already has\./);
+
+  const full = await openOptions({ realRules: savedRules(300) });
+  await importFile(full, JSON.stringify([{ pattern: 'new1.example/*', category: 'Group 1', color: 'red' }]));
+  assert.match(noticeText(full), /no rules added/);
+  assert.doesNotMatch(noticeText(full), /Changed/);
+});
+
 test('each clear action touches only its own records', async () => {
   const usage = { v: 1, epoch: 0, totals: { calls: 2 }, byProvider: {}, serviceTiers: {} };
   const options = await openOptions({
@@ -3312,7 +3996,7 @@ test('the page loads as the module Chrome runs, together with the real settings 
   const asked = [];
   const stands = {
     document: {
-      getElementById: id => root.descendants().find(element => element.id === id) || null,
+      getElementById: id => root.byId(id),
       querySelectorAll: selector => root.querySelectorAll(selector),
       querySelector: selector => root.querySelector(selector),
       createElement: tag => new FakeElement(tag),

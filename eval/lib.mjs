@@ -293,7 +293,7 @@ export function readPlan(answer, tabs) {
   (Array.isArray(answer?.folders) ? answer.folders : []).forEach((folder, index) => {
     const tabIds = [];
     for (const ordinal of Array.isArray(folder?.ids) ? folder.ids : []) {
-      const tab = tabs[ordinal];
+      const tab = Number.isInteger(ordinal) ? tabs[ordinal] : null;
       if (!tab || assignment.has(tab.id)) continue;
       assignment.set(tab.id, index);
       tabIds.push(tab.id);

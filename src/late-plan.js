@@ -7,7 +7,7 @@
 import { PROVIDER_CATALOG } from './ai-engine.js';
 import { ExactResultCache, PlanOfferStore, readResetEpoch, tabSetSignature } from './cache-engine.js';
 import { MAX_GROUPS } from './group-policy.js';
-import { buildLockedGroups, lockedPartitionKey, ownerEntries, ownersKey } from './locked-groups.js';
+import { buildLockedGroups, lockedPartitionKey, ownerEntries, ownersKey, withCurrentOwners } from './locked-groups.js';
 import { createRemember, recordRun, runRecord } from './run-record.js';
 import { getRunScope, loadGroupingSettings, usesPlanRequest } from './run-scope.js';
 import { getGroupableTabs, placeGroups, readLiveGroups, readMembership, withPages } from './strip.js';
@@ -21,9 +21,8 @@ import {
 export const latePlans = new Map();
 
 /**
- * Stop pending plan work for a window (closed, ungrouped, or superseded by an
- * applied plan): a request not yet dispatched is not sent, and one in flight
- * is aborted and offers nothing.
+ * Stop a window's late plan (window closed or ungrouped, or superseded by an
+ * applied plan): the request still in flight is aborted and offers nothing.
  */
 export function cancelPlanWork(windowId) {
   const entry = latePlans.get(windowId);
@@ -32,6 +31,28 @@ export function cancelPlanWork(windowId) {
     entry.abort?.();
   }
   latePlans.delete(windowId);
+}
+
+// The cleanups that are running, each with its window and the controller that stops it.
+const runningClicks = new Set();
+
+/**
+ * Watch the window of a cleanup until `end`: `signal` aborts when the window
+ * closes. This covers the time before a request is late, when latePlans does
+ * not know it yet.
+ */
+export function watchWindow(windowId) {
+  const click = { windowId, controller: new AbortController() };
+  runningClicks.add(click);
+  return { signal: click.controller.signal, end: () => runningClicks.delete(click) };
+}
+
+/** A window closed: stop the cleanup running in it, before or after its request goes out, and its late plan. */
+export function stopWindowWork(windowId) {
+  for (const click of runningClicks) {
+    if (click.windowId === windowId) click.controller.abort(Object.assign(new Error('The window was closed'), { code: 'window-closed' }));
+  }
+  cancelPlanWork(windowId);
 }
 
 function sameMembership(a, b) {
@@ -73,12 +94,18 @@ function offerMadeWith(offer) {
  * so the offer waits until the person goes back. 'fits': it can be applied.
  */
 export async function offerState(offer, groupable, settings) {
-  if (!groupable?.length || !offerMadeWith(offer)) return 'changed';
-  if (await tabSetSignature(groupable) !== offer.signature) return 'changed';
+  return (await judgeOffer(offer, groupable, settings)).state;
+}
+
+/** offerState with the rule and Socials groups (`locked`) that it read. */
+async function judgeOffer(offer, groupable, settings) {
+  const changed = { state: 'changed' };
+  if (!groupable?.length || !offerMadeWith(offer)) return changed;
+  if (await tabSetSignature(groupable) !== offer.signature) return changed;
   const { locked } = await buildLockedGroups(groupable);
-  if (lockedPartitionKey(locked) !== offer.locked) return 'changed';
-  if (!sameMembership(readMembership(groupable), offer.membership)) return 'changed';
-  return usesPlanRequest(settings) && offer.scope === getRunScope(settings).cacheScope ? 'fits' : 'settings-changed';
+  if (lockedPartitionKey(locked) !== offer.locked) return changed;
+  if (!sameMembership(readMembership(groupable), offer.membership)) return changed;
+  return { state: usesPlanRequest(settings) && offer.scope === getRunScope(settings).cacheScope ? 'fits' : 'settings-changed', locked };
 }
 
 /**
@@ -129,16 +156,18 @@ export async function applyPlanOffer(windowId, settings = null) {
     return { success: false, reason: 'changed' };
   };
   const groupable = getGroupableTabs(tabs);
-  const state = await offerState(offer, groupable, effectiveSettings);
+  const { state, locked } = await judgeOffer(offer, groupable, effectiveSettings);
   if (state === 'changed') return changed();
   if (state === 'settings-changed') return { success: false, reason: 'settings-changed' };
   const startedAt = performance.now();
   const epoch = offer.g;
 
   // The person can have named a group while the answer was out: the offer takes
-  // that name as a repeated cleanup would.
+  // that name as a repeated cleanup would. A rule can have another colour or
+  // spelling by now too. The rules applied are the ones stored below, so the
+  // next cleanup sees a change made after they were read.
   const pages = await ExactResultCache.makeContext(groupable, offer.scope);
-  const copies = offer.groups.map(group => ({ ...group, tabIds: [...group.tabIds] }));
+  const copies = withCurrentOwners(offer.groups, locked).map(group => ({ ...group, tabIds: [...group.tabIds] }));
   const groups = await settleGroups(await overlayRememberedNames(copies, pages), groupable);
 
   // Immediately before the strip changes: the same window, then the same
@@ -150,7 +179,7 @@ export async function applyPlanOffer(windowId, settings = null) {
   cancelPlanWork(offer.windowId);
   await forgetStrip(offer.windowId);
   const {
-    created, failed, attempted, skipped, titleFailed, outcome, placedGroups, tabGroups, reviewGroupId, confirmedTabs, leftOut
+    created, failed, attempted, skipped, titleFailed, titlesKept, outcome, placedGroups, tabGroups, reviewGroupId, confirmedTabs, leftOut
   } = await placeGroups(groups, offer.windowId, {
     incognito: false,
     collapse: Boolean(effectiveSettings.collapseGroupsOnCreation),
@@ -163,7 +192,6 @@ export async function applyPlanOffer(windowId, settings = null) {
   if (complete) {
     await remember(() => PlanOfferStore.remove(offer.windowId));
     await remember(async () => {
-      const { locked } = await buildLockedGroups(live);
       const { tabSet, scope, owners } = await planBinding(live, locked, offer.scope);
       await storeResult(offer.windowId, {
         plan: {
@@ -209,7 +237,9 @@ export async function applyPlanOffer(windowId, settings = null) {
       groupsAttempted: attempted || created + failed,
       groupsFailed: failed,
       groupsSkipped: skipped,
-      titlesFailed: titleFailed
+      titlesFailed: titleFailed,
+      titlesKept,
+      unplacedTabs: leftOut
     };
   }
   return {

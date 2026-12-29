@@ -88,7 +88,7 @@ Chrome clears this storage when the browser restarts and when the extension is d
 
 ### 3.6 Provider Request Usage
 - Content-free totals in `chrome.storage.local`: overall and per-provider request counts, reported input, output, total and reasoning tokens, cached-input and cache-write tokens, the number of requests without reported usage, returned OpenAI service-tier counts and an update time. They cover the cloud providers and Ollama.
-- Every cleanup or connection-test request Foldnex starts counts, including one that fails, times out or answers after the cleanup. Model-list requests do not, and private windows send none. Totals from earlier versions remain until you clear them.
+- Every cleanup or connection-test request Foldnex starts counts, including one that fails, times out or answers after the cleanup, unless Chrome's storage fails or does not answer in time. Model-list requests do not, and private windows send none. Totals from earlier versions remain until you clear them.
 - The totals contain no tab titles, URLs, group names, credentials, prompts, reasoning text or response bodies, and are never sent to Magrathean.
 
 ---

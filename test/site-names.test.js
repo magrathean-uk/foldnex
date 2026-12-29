@@ -97,3 +97,22 @@ test('services are recognised at their newer addresses as well', () => {
   assert.equal(isSocialSite('https://www.threads.com./@example'), true, 'a final dot names the same host');
   assert.equal(describeSite('https://outlook.cloud.microsoft/mail/').siteName, 'Outlook');
 });
+
+test('overlapping domains keep their first service and path rules stay on their own hosts', () => {
+  for (const [address, service] of [
+    ['team.stock.adobe.com', 'Adobe Stock'],
+    ['outlook.office.com', 'Outlook'],
+    ['console.aws.amazon.com', 'AWS'],
+    ['maps.google.com/anything', 'Maps'],
+    ['www.google.com/maps', 'Maps'],
+    ['google.com/search', 'Google Search'],
+    ['unlisted.google.com/maps', 'Google'],
+    ['team.linkedin.com/jobs/search', 'LinkedIn Jobs'],
+    ['team.linkedin.com/feed', 'LinkedIn']
+  ]) {
+    assert.equal(describeSite(`https://${address}`).serviceName, service, address);
+  }
+  assert.equal(isSocialSite('view-source:https://team.linkedin.com./feed'), true);
+  assert.equal(isSocialSite('https://team.linkedin.com/jobs'), false);
+  assert.equal(isSocialSite('https://notlinkedin.com/feed'), false);
+});

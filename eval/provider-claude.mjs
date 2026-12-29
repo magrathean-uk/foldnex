@@ -29,6 +29,26 @@ export function thinkingParams(model, thinking, effort) {
   return { thinking: { type: 'disabled' }, effort: effort || undefined, note: 'disabled' };
 }
 
+/**
+ * Splits a text/event-stream into its events: push(text) takes the next piece and returns the data of every
+ * event that it completes. A line may end in LF, CRLF or CR, and a piece may end between the CR and the LF.
+ */
+export function eventSplitter() {
+  let buffer = '';
+  let afterCr = false;
+  return text => {
+    if (!text) return [];
+    // The CR of a CRLF already ended the line when the piece before this one stopped between the two.
+    buffer += (afterCr && text[0] === '\n' ? text.slice(1) : text).replace(/\r\n?/g, '\n');
+    afterCr = text.endsWith('\r');
+    const events = buffer.split('\n\n');
+    buffer = events.pop();
+    return events
+      .map(event => event.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join(''))
+      .filter(Boolean);
+  };
+}
+
 /** One streamed Messages request. Never throws for API errors: a failure is a record. */
 export async function requestMessage({ model, system, user, schema, maxTokens, thinking, effort, signal }) {
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -69,7 +89,7 @@ export async function requestMessage({ model, system, user, schema, maxTokens, t
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '';
+    const eventsIn = eventSplitter();
     const usage = {};
     const handle = event => {
       if (event.type === 'message_start') Object.assign(usage, event.message?.usage || {});
@@ -87,13 +107,7 @@ export async function requestMessage({ model, system, user, schema, maxTokens, t
       const { done, value } = await reader.read();
       if (done) break;
       if (record.ttfb_ms === null) record.ttfb_ms = since();
-      buffer += decoder.decode(value, { stream: true });
-      let cut;
-      while ((cut = buffer.indexOf('\n\n')) !== -1) {
-        const chunk = buffer.slice(0, cut);
-        buffer = buffer.slice(cut + 2);
-        const data = chunk.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5).trim()).join('');
-        if (!data) continue;
+      for (const data of eventsIn(decoder.decode(value, { stream: true }))) {
         try { handle(JSON.parse(data)); } catch { /* ignore a malformed event */ }
       }
     }

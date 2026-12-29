@@ -51,8 +51,8 @@ function newOperationId() {
 /** Only fixed, content-free fields of a result survive into the outcome. */
 function summarise(result) {
   const summary = {};
-  for (const key of ['groupsCreated', 'duplicateTabsClosed', 'duplicateTabsRefused', 'ungroupedCount', 'remainingGroups', 'unplacedTabs', 'upkeepAttached', 'upkeepReview',
-    'tabsConfirmed', 'totalTabs', 'groupsFailed', 'titlesFailed', 'upkeepFailed', 'ungroupFailed']) {
+  for (const key of ['groupsCreated', 'duplicateTabsClosed', 'duplicateTabsRefused', 'duplicateTabsUnknown', 'ungroupedCount', 'remainingGroups', 'unplacedTabs', 'upkeepAttached', 'upkeepReview',
+    'tabsConfirmed', 'totalTabs', 'groupsFailed', 'titlesFailed', 'titlesKept', 'upkeepFailed', 'ungroupFailed']) {
     const value = Number(result?.[key]);
     if (Number.isFinite(value) && value >= 0) summary[key] = value;
   }
@@ -84,11 +84,17 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
   let lateWaiting = new Map(); // windowId -> {operationId, incognito:false}: a reply was promised and has not landed
   let lateFailures = new Map(); // windowId -> {operationId, code, httpStatus, at}: a promised reply that will not come (ordinary windows only)
   let writeChain = Promise.resolve();
+  let loading = true;
+  let dirtyWhileLoading = false;
 
   /** Ordinary windows only are mirrored; an unknown window is treated as private. */
   function persist() {
     const store = session();
     if (!store?.set) return writeChain;
+    if (loading) {
+      dirtyWhileLoading = true;
+      return writeChain;
+    }
     const stored = {
       active: active && active.incognito === false ? publicActive(active) : null,
       recent: [...recent.entries()].filter(([, outcome]) => outcome.incognito === false).map(([windowId, outcome]) => ({ ...outcome, windowId })),
@@ -122,27 +128,35 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
 
   function pruneRecent() {
     const cutoff = now() - RECENT_OUTCOME_MS;
-    for (const [windowId, outcome] of recent) if (outcome.finishedAt < cutoff) recent.delete(windowId);
-    while (recent.size > MAX_RECENT) recent.delete(recent.keys().next().value);
-    for (const [windowId, failure] of lateFailures) if (failure.at < cutoff) lateFailures.delete(windowId);
-    while (lateFailures.size > MAX_RECENT) lateFailures.delete(lateFailures.keys().next().value);
+    for (const [entries, timeOf] of [[recent, outcome => outcome.finishedAt], [lateFailures, failure => failure.at]]) {
+      // Newest first by when they ended, not by their place in the map: what an
+      // earlier worker left is added after this one's own first runs.
+      const newest = [...entries].reverse().sort(([, a], [, b]) => timeOf(b) - timeOf(a));
+      newest.forEach(([windowId, entry], index) => { if (index >= MAX_RECENT || timeOf(entry) < cutoff) entries.delete(windowId); });
+    }
   }
 
   /** Read what an earlier worker left. Whatever was in flight is interrupted, never resumed. */
   const restored = (async () => {
     let data = null;
     try { data = (await session()?.get?.(OPERATION_STATE_KEY))?.[OPERATION_STATE_KEY]; } catch { /* nothing kept */ }
-    if (!data || typeof data !== 'object') return;
-    // First, while `recent` holds only this worker's own runs: a later run supersedes a failed reply.
+    loading = false;
+    if (!data || typeof data !== 'object') {
+      if (dirtyWhileLoading) await persist();
+      return;
+    }
+    // Older entries go first so equal timestamps still favour this worker's outcomes.
+    const earlierFailures = new Map();
+    const earlierRecent = new Map();
     for (const entry of Array.isArray(data.lateFailures) ? data.lateFailures : []) {
       const { windowId, ...failure } = entry || {};
       if (Number.isInteger(windowId) && Number.isFinite(failure.at) && !recent.has(windowId)
-        && !lateFailures.has(windowId) && active?.windowId !== windowId) lateFailures.set(windowId, failure);
+        && !lateFailures.has(windowId) && active?.windowId !== windowId) earlierFailures.set(windowId, failure);
     }
     for (const entry of Array.isArray(data.recent) ? data.recent : []) {
       if (Number.isInteger(entry?.windowId) && OUTCOMES.has(entry.outcome) && entry.incognito === false && Number.isFinite(entry.finishedAt)) {
         const { windowId, ...outcome } = entry;
-        if (!recent.has(windowId)) recent.set(windowId, outcome);
+        if (!recent.has(windowId)) earlierRecent.set(windowId, outcome);
       }
     }
     const lost = data.active;
@@ -150,8 +164,9 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
     // Only a later run, recorded by this worker, outranks the lost one; the
     // window's outcome from before it does not.
     if (lost && Number.isInteger(lost.windowId) && lost.incognito === false && KINDS.has(lost.kind)
-      && !(recent.get(lost.windowId)?.startedAt > lostStartedAt)) {
-      recent.set(lost.windowId, {
+      && !recent.has(lost.windowId)) {
+      earlierRecent.delete(lost.windowId);
+      earlierRecent.set(lost.windowId, {
         operationId: String(lost.operationId || ''),
         kind: lost.kind,
         incognito: false,
@@ -161,6 +176,8 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
         summary: {}
       });
     }
+    recent = new Map([...earlierRecent, ...recent]);
+    lateFailures = new Map([...earlierFailures, ...lateFailures]);
     // A reply promised before the restart can no longer arrive, so none is restored.
     pruneRecent();
     await persist();
@@ -241,6 +258,7 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
         if (op.dispatched && op.provider) record.provider = op.provider;
         if (outcome === 'failed' && FAILURE_CODES.includes(code)) record.code = code;
         if (op.windowId !== null) {
+          recent.delete(op.windowId);
           recent.set(op.windowId, record);
           // A reply that missed the click's deadline is still out: remember it
           // for this window (ordinary windows only; the worker never sends from a private one).
@@ -305,8 +323,13 @@ export function createOperationTracker({ now = () => Date.now(), session = () =>
 
   /** The window closed: nothing about it is kept. */
   function forgetWindow(windowId) {
-    const had = [recent, lateWaiting, lateFailures].map(entries => entries.delete(windowId)).some(Boolean);
-    if (had) changed();
+    const forget = () => {
+      const had = [recent, lateWaiting, lateFailures].map(entries => entries.delete(windowId)).some(Boolean);
+      if (had) changed();
+    };
+    forget();
+    // The closing can be what woke the worker, before it has read what an earlier one left.
+    restored.then(forget);
   }
 
   /**

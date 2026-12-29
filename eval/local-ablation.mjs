@@ -10,10 +10,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { titleTokens } from '../src/planner.js';
-import { clusterAssignment, cut, dendrogram } from './local-cluster.mjs';
-import { REPS, attachCandidates, hiddenSet, upkeepScore } from './local-upkeep.mjs';
-import { affinity, cosineMatrix, embed, loadModel, loadWindowRows, loadWindows, pairScore, sparseMatrix, syntheticWindow, toInt8, urlWords } from './lib.mjs';
+import { createChannelScorer, lexicalMatrix } from './local-channels.mjs';
+import { cut, dendrogram } from './local-cluster.mjs';
+import { REPS } from './local-upkeep.mjs';
+import { affinity, loadModel, loadWindowRows, loadWindows, syntheticWindow, toInt8 } from './lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -30,7 +30,6 @@ fs.mkdirSync(outDir, { recursive: true });
 
 // --- grids: those of run-local.mjs, widened for the lexical channels -----------------
 
-const EMBEDS = [{ idf: false, center: false }, { idf: true, center: false }, { idf: false, center: true }, { idf: true, center: true }];
 const WLS = [0, 0.5, 1];
 const TAUS = [0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6];
 const SHARES = [0.1, 0.2, 0.3, 0.5];
@@ -59,36 +58,6 @@ for (const channel of CHANNELS) {
 const meanOf = values => values.reduce((sum, value) => sum + value, 0) / (values.length || 1);
 const round = value => (typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 1e4) / 1e4 : value);
 
-// --- lexical channels ----------------------------------------------------------------
-
-/** sparseMatrix() over arbitrary token sets: idf-weighted overlap, identical arithmetic. */
-function overlapMatrix(sets) {
-  const n = sets.length;
-  const df = new Map();
-  for (const set of sets) for (const token of set) df.set(token, (df.get(token) || 0) + 1);
-  const idf = token => Math.log((n + 1) / (df.get(token) + 0.5));
-  const norms = sets.map(set => Math.sqrt([...set].reduce((sum, token) => sum + idf(token) ** 2, 0)) || 1);
-  const out = new Float64Array(n * n);
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      let dot = 0;
-      for (const token of sets[i]) if (sets[j].has(token)) dot += idf(token) ** 2;
-      out[i * n + j] = out[j * n + i] = dot / (norms[i] * norms[j]);
-    }
-  }
-  return out;
-}
-
-export function lexicalMatrix(tabs, kind) {
-  if (kind === 'title') return sparseMatrix(tabs);
-  const sets = tabs.map(tab => {
-    const set = new Set(titleTokens(tab));
-    for (const word of urlWords(tab.url).split(' ')) if (word) set.add(word);
-    return set;
-  });
-  return overlapMatrix(sets);
-}
-
 // --- per-window evaluation -------------------------------------------------------------
 
 const windows = await loadWindows();
@@ -98,57 +67,14 @@ for (const channel of CHANNELS) {
   if (channel.model && !models[channel.model]) models[channel.model] = toInt8(loadModel(MODELS_DIR, channel.model));
 }
 
-/** Affinities of a channel on one window: [{id, S, V, wl, sparse}]. */
-function affinities(channel, tabs) {
-  if (channel.lexical) {
-    const S = lexicalMatrix(tabs, channel.lexical);
-    return [{ id: channel.lexical, S, V: tabs.map(() => new Float64Array(1)), wl: 0, sparse: S }];
-  }
-  const model = models[channel.model];
-  const pairs = tabs.map(tab => [tab.title, urlWords(tab.url)]);
-  const sparse = sparseMatrix(tabs);
-  const list = [];
-  for (const e of EMBEDS) {
-    const V = embed(model, pairs, e);
-    const dense = cosineMatrix(V);
-    for (const wl of channel.wls) {
-      list.push({ id: `${e.idf ? 'idf' : 'raw'}${e.center ? '-ctr' : ''}-wl${wl}`, S: wl ? dense.map((value, index) => value + wl * sparse[index]) : dense, V, wl, sparse });
-    }
-  }
-  return list;
-}
-
+const scorer = createChannelScorer({ windows, models, shares: SHARES, seeds: UPKEEP_SEEDS });
 const results = {};
 for (const channel of CHANNELS) {
-  const reps = channel.lexical ? REPS.filter(rep => rep !== 'centroid') : REPS;
-  const cluster = new Map(); // key -> {perWindow}
-  const upkeep = new Map(); // key -> {perWindow: name -> f1 per share}
-  for (const name of names) {
-    const tabs = windows[name];
-    const n = tabs.length;
-    for (const a of affinities(channel, tabs)) {
-      const tree = dendrogram(a.S, n);
-      for (const tau of channel.taus) {
-        const key = `${a.id}-t${tau}`;
-        if (!cluster.has(key)) cluster.set(key, { key, perWindow: {} });
-        cluster.get(key).perWindow[name] = pairScore(clusterAssignment(cut(tree, n, tau), tabs), tabs).f1;
-      }
-      const perShare = SHARES.map((share, si) => Array.from({ length: UPKEEP_SEEDS }, (_, seed) => {
-        const hidden = hiddenSet(tabs, share, 1000 * (si + 1) + seed + 1);
-        return { hidden, candidates: attachCandidates(tabs, hidden, a.S, a.V, a.sparse, a.wl) };
-      }));
-      for (const rep of reps) {
-        for (const theta of channel.thetas) {
-          const key = `${a.id}|${rep}|${theta}`;
-          if (!upkeep.has(key)) upkeep.set(key, { key, perWindow: {} });
-          upkeep.get(key).perWindow[name] = perShare.map(runs => meanOf(runs.map(run => upkeepScore(tabs, run.hidden, run.candidates, rep, theta).f1)));
-        }
-      }
-    }
-  }
-  results[channel.id] = { channel, cluster: [...cluster.values()], upkeep: [...upkeep.values()] };
-  console.log(`${channel.id}: ${cluster.size} cluster settings, ${upkeep.size} upkeep settings`);
+  results[channel.id] = { channel, ...scorer.score(channel) };
+  const { cluster, upkeep } = results[channel.id];
+  console.log(`${channel.id}: ${cluster.length} cluster settings, ${upkeep.length} upkeep settings`);
 }
+console.log(`scoring calls: ${scorer.calls.cluster} for clusters, ${scorer.calls.upkeep} for upkeep`);
 
 // --- selection: leave one window out (first best wins ties, as in run-local) --------------
 

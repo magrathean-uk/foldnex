@@ -2,7 +2,7 @@
  * Foldnex - Popup Interface Controller
  */
 
-import { LearningCache, PlanOfferStore } from './src/cache-engine.js';
+import { PlanOfferStore } from './src/cache-engine.js';
 import { describeEngineElsewhere } from './src/effective-behaviour.js';
 import { describeCommand } from './src/shortcuts.js';
 import {
@@ -25,6 +25,7 @@ import { usesPlanRequest } from './src/run-scope.js';
 import { getGroupableTabs } from './src/strip.js';
 import { describeLateFailure, describeOfferOrigin, describeResult, isReusedResult, OLLAMA_ORIGINS_SETTING, plural } from './src/result-text.js';
 import {
+  choiceMovedOn,
   confirmEngineHere,
   ENGINE_HERE_KEY,
   engineToConfirm,
@@ -232,6 +233,8 @@ function setButtonRunning(running) {
 
 // What the offer strip last knew: the verified offer, or a failed lookup.
 let lastOffer = null;
+// A late grouping was announced, but could not be looked up yet.
+let offerUnchecked = false;
 
 /** "just now", "2 minutes ago": how long ago a late grouping was found or an operation ended. */
 function ageOf(createdAt, now = Date.now()) {
@@ -249,6 +252,7 @@ function ageOf(createdAt, now = Date.now()) {
 function showPlanOffer(visible, { offer = undefined, failed = false } = {}) {
   if (offer !== undefined) lastOffer = offer;
   if (!visible) lastOffer = null;
+  if (!failed) offerUnchecked = false;
   const known = Number(lastOffer?.groups);
   planOffer.classList.toggle('hidden', !visible);
   btnApplyPlan.classList.toggle('hidden', failed);
@@ -293,7 +297,8 @@ async function withProposedGroups(windowId, offer) {
 
 /**
  * Ask the background whether a verified late plan is waiting for this window;
- * true when shown. A lookup that failed is shown as a failure, not as no offer.
+ * true when shown. A lookup that failed is shown as a failure, not as no offer,
+ * and returns null.
  */
 async function refreshPlanOffer(windowId) {
   if (!Number.isInteger(windowId) || popupIncognito) return false;
@@ -301,7 +306,7 @@ async function refreshPlanOffer(windowId) {
   if (windowId !== popupWindowId || popupIncognito) return false;
   if (response === null || response?.ok === false) {
     showPlanOffer(true, { offer: null, failed: true });
-    return false;
+    return null;
   }
   const offer = response?.offer ? await withProposedGroups(windowId, response.offer) : null;
   if (windowId !== popupWindowId || popupIncognito) return false;
@@ -322,14 +327,22 @@ async function fillOfferDetails(windowId) {
 /**
  * A late plan for this window was announced or failed: the verified lookup
  * decides what shows. A status promising the plan is replaced either way; a
- * failure says why when the worker knows (`code`, `httpStatus`).
+ * failure says why when the worker knows (`code`, `httpStatus`). An announced
+ * plan that cannot be looked up has not failed: Check again settles it.
  */
-async function settlePlan(windowId, { code = null, httpStatus = null } = {}) {
+async function settlePlan(windowId, { type = '', code = null, httpStatus = null } = {}) {
   const offered = await refreshPlanOffer(windowId);
   if (planPendingWindowId !== windowId) return;
   planPendingWindowId = null;
+  if (offered === null && type === 'PLAN_OFFER_READY') {
+    offerUnchecked = true;
+    showStatus('The model has answered, but its grouping could not be checked. Use Check again below.', 'warning');
+  } else showSettledPlan(offered, { code, httpStatus });
+}
+
+function showSettledPlan(offered, failure = {}) {
   if (offered) showStatus('The late grouping is ready below.', 'success');
-  else showLateFailure({ code, httpStatus });
+  else showLateFailure(failure);
 }
 
 function showLateFailure(failure, options) {
@@ -408,14 +421,19 @@ function coalesced(name, task, queued) {
 /**
  * Refresh current tab count. The action waits for this read; a slow read
  * offers Retry and a failed one says so, never "ready". A `quiet` read follows
- * a tab event: the action stays as it is until the new facts are in.
+ * a tab event: the action stays as it is until the new facts are in. Returns the
+ * tabs it read, or null when it failed or a later read has taken over.
  */
 async function refreshTabCount({ quiet = false } = {}) {
   const revision = ++scanRevision;
+  // This read covers every tab event before it, unless it fails.
+  const due = rescanTimer !== null;
+  clearTimeout(rescanTimer);
+  rescanTimer = null;
   if (!quiet) setReady('scan', 'pending');
   try {
     const tabs = await chrome.tabs.query({ currentWindow: true });
-    if (revision !== scanRevision) return;
+    if (revision !== scanRevision) return null;
     const facts = summariseWindow(tabs);
     tabCountLabel.textContent = '';
     if (facts.closing === 0 && facts.groupableAfter < 2) {
@@ -433,26 +451,34 @@ async function refreshTabCount({ quiet = false } = {}) {
     }
     windowFacts = facts;
     setReady('scan', 'ok');
+    return tabs;
   } catch (err) {
-    if (revision !== scanRevision) return;
+    if (due) windowTabsChanged(popupWindowId);
+    if (revision !== scanRevision) return null;
     windowFacts = null;
     tabCountLabel.textContent = 'Tabs unavailable';
     setReady('scan', 'failed');
+    return null;
   }
+}
+
+/** The tab count and the list of groups, from one read of the tabs. */
+async function refreshWindowView(options) {
+  await renderGroupRegister(popupWindowId, await refreshTabCount(options));
 }
 
 // Tab events come in bursts while a window loads: one scan follows each this long after its first.
 const RESCAN_DELAY_MS = 200;
 let rescanTimer = null;
 
-/** The tabs of a window changed: count again, so that the line says what a click would close now. */
+/** The tabs of a window changed: read them again, so that the line says what a click would close now and the list shows the groups as they are. */
 function windowTabsChanged(windowId) {
   if (!Number.isInteger(windowId) || windowId !== popupWindowId || rescanTimer !== null) return;
   rescanTimer = setTimeout(() => {
     rescanTimer = null;
     // An operation in this window is followed by a scan of its own.
     if (ownActionRunning || operationView.active) return;
-    coalesced('tabs', () => refreshTabCount({ quiet: true }));
+    coalesced('tabs', () => refreshWindowView({ quiet: true }));
   }, RESCAN_DELAY_MS);
 }
 
@@ -687,7 +713,7 @@ function groupRow(title, color, tabCount) {
   return row;
 }
 
-/** The window's groups, when the popup opens and after each action. */
+/** The window's groups, when the popup opens, after each action and when its tabs change. */
 const REGISTER_OPEN_MAX = 3;
 let registerChoice = null; // the user's own open/closed choice, kept across refreshes
 let registerRevision = 0; // only the latest read may draw the register
@@ -697,13 +723,14 @@ function setRegisterOpen(open) {
   groupList.classList.toggle('hidden', !open);
 }
 
-async function renderGroupRegister(windowId) {
+/** `readTabs` are tabs the caller has just read, used if they are this window's: the popup page can be moved to another one. */
+async function renderGroupRegister(windowId, readTabs = null) {
   if (!Number.isInteger(windowId) || !chrome.tabGroups?.query) return;
   const revision = ++registerRevision;
   try {
     const [groups, tabs] = await Promise.all([
       chrome.tabGroups.query({ windowId }),
-      chrome.tabs.query({ windowId })
+      readTabs?.every(tab => tab.windowId === windowId) ? readTabs : chrome.tabs.query({ windowId })
     ]);
     if (revision !== registerRevision) return;
     const counts = new Map();
@@ -796,6 +823,12 @@ const LAST_RUN_FAILURES = {
   provider_error: ['danger', 'Last run: failed', name => `The last request to ${name} failed`, 'Try again, or test the connection in Settings.']
 };
 
+/** What became of the tabs when the engine gave no plan, as far as Chrome confirmed it. */
+const LOCAL_INSTEAD = {
+  failed: 'Chrome also refused the grouping made on this device.',
+  partial: 'Chrome took only part of the grouping made on this device.'
+};
+
 // A saved credential means configured, not authenticated. Only show a past
 // failure for the selected provider/model; never echo provider error bodies.
 function renderConfiguredProvider(lastRun, provider, model) {
@@ -812,7 +845,7 @@ function renderConfiguredProvider(lastRun, provider, model) {
   engineBadge.textContent = word;
   const httpStatus = fallbackHttpStatus(lastRun.fallbackDetail ?? lastRun.fallbackReason);
   engineProblem = {
-    text: `${reason(engineName(provider))}${httpStatus ? ` (HTTP ${httpStatus})` : ''}. The tabs were grouped on this device instead.${advice ? ` ${advice}` : ''}`,
+    text: `${reason(engineName(provider))}${httpStatus ? ` (HTTP ${httpStatus})` : ''}. ${LOCAL_INSTEAD[lastRun.outcome] || 'The tabs were grouped on this device instead.'}${advice ? ` ${advice}` : ''}`,
     fix
   };
 }
@@ -875,6 +908,9 @@ function renderFreshAction() {
   btnFreshPlan.textContent = sends ? 'Ask for a new plan' : 'Group again from scratch';
 }
 
+// An engine chosen in this popup that Chrome saved without the record of this computer.
+let unnotedEngine = null;
+
 const OPENAI_MOVED = 'Foldnex now groups on this device. Your OpenAI engine was set to another server, and that address is no longer used, so nothing is sent to OpenAI.';
 
 /** The notice under the engine row that waits for an answer: use an engine chosen elsewhere, or dismiss why OpenAI was left. */
@@ -882,7 +918,7 @@ function renderEngineNotice() {
   const elsewhere = popupIncognito ? null : engineToConfirm(loadedSettings);
   const moved = !popupIncognito && loadedSettings?.[OPENAI_ADDRESS_NOTICE_KEY] === true && resolveProvider(loadedSettings.provider) === 'offline';
   engineNotice.classList.toggle('hidden', !elsewhere && !moved);
-  setText(engineNoticeText, elsewhere ? describeEngineElsewhere(engineName(elsewhere)) : moved ? OPENAI_MOVED : '');
+  setText(engineNoticeText, elsewhere ? describeEngineElsewhere(engineName(elsewhere), { unnoted: elsewhere === unnotedEngine }) : moved ? OPENAI_MOVED : '');
   setText(btnEngineNotice, elsewhere ? `Use ${engineName(elsewhere)} here too` : 'Dismiss');
 }
 
@@ -1053,10 +1089,16 @@ async function refreshStats() {
     }
 
     const { oneClickIconMode } = await chrome.storage.sync.get('oneClickIconMode');
-    toggleOneClickMode.checked = Boolean(oneClickIconMode);
+    showOneClickMode(oneClickIconMode);
   } catch (err) {
     console.warn('[Foldnex] Error loading stats:', err);
   }
+}
+
+/** Run from toolbar as it is saved; the switch opens again if an earlier value could not be read. */
+function showOneClickMode(saved) {
+  toggleOneClickMode.checked = Boolean(saved);
+  toggleOneClickMode.disabled = false;
 }
 
 /** When the last cleanup ran: relative today, then a date such as 14 Nov 2026. */
@@ -1148,7 +1190,8 @@ async function chooseCloudSetup() {
   const secrets = await loadSettings();
   const keyed = keyedCloudProvider(secrets);
   if (keyed) {
-    await saveEngineChoice({ provider: keyed, setupChoice: setupAnswerFor({ provider: keyed }) });
+    unnotedEngine = null;
+    await saveEngineChoice({ provider: keyed, setupChoice: setupAnswerFor({ provider: keyed }) }, { onUnrecorded: () => { unnotedEngine = keyed; } });
     if (keyed !== guess && !(await hasProviderHostAccess(keyed))) {
       // The fresh read picked an engine needing access the click did not ask for, Chrome has
       // not granted it and the gesture is spent: Settings asks from a new click.
@@ -1189,7 +1232,7 @@ setupChoices.forEach(choice => choice.addEventListener('click', async () => {
   try {
     await chooseSetup(choice.dataset.choice);
   } catch (error) {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   } finally {
     setupBusy = false;
   }
@@ -1298,10 +1341,9 @@ function renderOperation({ ended = false } = {}) {
   }
   // Whatever its result, an operation can have closed or moved tabs.
   if (isNew || ended) {
-    refreshTabCount();
     refreshStats();
     // Read even after an ungroup: groups may have been made since, and none hides the register.
-    renderGroupRegister(popupWindowId);
+    refreshWindowView();
   }
 }
 
@@ -1392,10 +1434,9 @@ async function runCleanup({ fresh = false } = {}) {
   const event = planEventDuringCleanup;
   planEventDuringCleanup = null;
   await Promise.all([
-    refreshTabCount(),
+    refreshWindowView(),
     refreshEngineStatus(),
     refreshStats(),
-    renderGroupRegister(popupWindowId),
     // A late plan announced or failed before the answer: settle from the verified lookup.
     event && settlePlan(popupWindowId, event).catch(() => {})
   ]);
@@ -1419,9 +1460,8 @@ btnApplyPlan.addEventListener('click', async () => {
   if (!mayWait) showPlanOffer(false);
   showResult('apply', facts);
   await Promise.all([
-    refreshTabCount(),
+    refreshWindowView(),
     refreshStats(),
-    renderGroupRegister(popupWindowId),
     mayWait && refreshPlanOffer(popupWindowId).catch(() => {})
   ]);
 });
@@ -1438,8 +1478,10 @@ btnKeepPlan.addEventListener('click', async () => {
   }
 });
 
-btnRetryOffer.addEventListener('click', () => {
-  refreshPlanOffer(popupWindowId).catch(() => {});
+btnRetryOffer.addEventListener('click', async () => {
+  const announced = offerUnchecked;
+  const offered = await refreshPlanOffer(popupWindowId).catch(() => null);
+  if (announced && offered !== null) showSettledPlan(offered);
 });
 
 // A late plan that lands or fails while the popup is open: re-read it through
@@ -1473,18 +1515,46 @@ btnUngroup.addEventListener('click', async () => {
   }
   const facts = answerFacts(answer);
   showResult('ungroup', facts);
-  refreshTabCount();
   // Groups that remain are listed; a complete ungroup leaves none.
-  if (facts.outcome === 'partial' || facts.outcome === 'failed') renderGroupRegister(popupWindowId);
-  else hideGroupRegister();
+  if (facts.outcome === 'partial' || facts.outcome === 'failed') refreshWindowView();
+  else {
+    refreshTabCount();
+    hideGroupRegister();
+  }
 });
 
-// Event: Provider changed
+const CHOICE_NOT_SAVED = 'Could not save this choice. Try again or open Settings.';
+
+/** Put the strategy and engine of the last read back, for a choice that Chrome refused. */
+function showLoadedChoice() {
+  const { provider, groupingStrategy } = runSettings();
+  strategyInputs.forEach(input => { input.checked = input.value === (groupingStrategy === 'site' ? 'site' : 'task'); });
+  providerSelect.value = provider;
+}
+
+/**
+ * Store a strategy or an engine, then show what is saved. When Chrome refuses, the
+ * controls go back, and the read that follows either confirms them or says that the
+ * settings cannot be read, with Retry. `engine` is the one the choice leads to: the
+ * notice about it says so when only its record of this computer is missing.
+ */
+async function storeChoice(engine, write, access = null) {
+  unnotedEngine = null;
+  try {
+    await write({ onUnrecorded: () => { unnotedEngine = engine; } });
+  } catch {
+    showLoadedChoice();
+    showStatus(CHOICE_NOT_SAVED, 'error');
+  }
+  await access;
+  await refreshEngineStatus();
+}
+
+// Event: Strategy or engine changed
 strategyInputs.forEach(input => input.addEventListener('change', async () => {
   if (!input.checked) return;
   setReady('engine', 'pending');
-  await saveGroupingStrategy(input.value);
-  await refreshEngineStatus();
+  await storeChoice(resolveProvider(loadedSettings?.provider), options => saveGroupingStrategy(input.value, options));
 }));
 
 providerSelect.addEventListener('change', async (e) => {
@@ -1506,12 +1576,10 @@ providerSelect.addEventListener('change', async (e) => {
       return;
     }
   }
-  await saveEngineChoice({
+  await storeChoice(newProvider, options => saveEngineChoice({
     provider: newProvider,
     setupChoice: setupAnswerFor({ provider: newProvider, [OLLAMA_BASE_URL_KEY]: loadedSettings?.[OLLAMA_BASE_URL_KEY] })
-  });
-  await access;
-  await refreshEngineStatus();
+  }, options), access);
 });
 
 // A grant or removal made elsewhere (Settings, chrome://extensions) shows at once.
@@ -1521,7 +1589,16 @@ chrome.permissions?.onRemoved?.addListener(() => refreshEngineStatus());
 // Event: Toggle Direct 1-Click Toolbar Mode
 toggleOneClickMode.addEventListener('change', async (e) => {
   const enabled = e.target.checked;
-  await chrome.storage.sync.set({ oneClickIconMode: enabled });
+  try {
+    await chrome.storage.sync.set({ oneClickIconMode: enabled });
+  } catch {
+    const stored = await chrome.storage.sync.get('oneClickIconMode').catch(() => null);
+    showOneClickMode(stored ? stored.oneClickIconMode : !enabled);
+    // What is saved is unknown: the switch stays closed until a read or a change says it.
+    toggleOneClickMode.disabled = !stored;
+    showStatus(stored ? CHOICE_NOT_SAVED
+      : 'Could not save this choice or read what is saved. Close and reopen this popup.', 'error');
+  }
 });
 
 // Event: the engine row opens the strategy and engine choice in place.
@@ -1541,7 +1618,7 @@ btnUseOffline.addEventListener('click', async () => {
     // The note and this button go with the problem.
     btnEngineRow.focus({ preventScroll: true });
   } catch {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   }
   await refreshEngineStatus();
 });
@@ -1557,7 +1634,7 @@ btnEngineNotice.addEventListener('click', async () => {
     // The notice and this button go with the answer.
     btnEngineRow.focus({ preventScroll: true });
   } catch {
-    showStatus('Could not save this choice. Try again or open Settings.', 'error');
+    showStatus(CHOICE_NOT_SAVED, 'error');
   }
   await access;
   await refreshEngineStatus();
@@ -1579,17 +1656,21 @@ function engineChanged() {
 // Reactive Storage Synchronization across windows/popups
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName === 'sync') {
+    if (choiceMovedOn(changes, unnotedEngine)) unnotedEngine = null;
     if (changes.provider || changes.groupingStrategy || providerPreferenceKeys.some(key => changes[key])) engineChanged();
     else if (changes[OPENAI_ADDRESS_NOTICE_KEY]) refreshEngineStatusSoon();
     if (changes.setupChoice || changes.provider || changes[OLLAMA_BASE_URL_KEY]) {
       refreshSetupCard().catch(() => {});
     }
     if (changes.oneClickIconMode !== undefined) {
-      toggleOneClickMode.checked = Boolean(changes.oneClickIconMode.newValue);
+      showOneClickMode(changes.oneClickIconMode.newValue);
     }
   }
   if (areaName === 'local') {
-    if (changes[ENGINE_HERE_KEY]) engineChanged();
+    if (changes[ENGINE_HERE_KEY]) {
+      unnotedEngine = null;
+      engineChanged();
+    }
     if (changes.foldnex_last_run) latestPopupRun = null;
     // The popup's own cleanup reads its record once, when it has ended.
     const runChanged = changes.foldnex_last_run && !cleanupRunning;
@@ -1597,7 +1678,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     if (runChanged || Object.keys(changes).some(key => key === 'geminiApiKey' || key === 'openaiOAuthToken' || key.endsWith('ApiKey'))) {
       refreshEngineStatusSoon();
     }
-    if (changes[LearningCache.STORAGE_KEY] || runChanged || changes[RUN_CLEARED_KEY]) {
+    if (runChanged || changes[RUN_CLEARED_KEY]) {
       refreshStats();
     }
   }

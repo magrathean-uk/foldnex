@@ -93,7 +93,9 @@ export function findDuplicateTabs(tabs) {
  * survivor in no tab group first joins the group of the copy that closes, and
  * leaves it again when that copy stays open. `closed` counts the copies that
  * are gone, `refused` those still open because Chrome refused (a "Leave site?"
- * dialog, a tab being dragged). `edit` is the operation's createStripEditor().
+ * dialog, a tab being dragged). `unknown` counts the copies that could not be
+ * read after their close, and is given only when there are any. `edit` is the
+ * operation's createStripEditor().
  */
 export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripEditor()) {
   const incognito = Boolean(tabs.find(tab => tab.windowId === windowId)?.incognito);
@@ -111,22 +113,34 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
     // strip no longer counts then.
     const survivor = joined ? { ...liveSurvivor, index: -1 } : liveSurvivor;
     const [found] = findDuplicateTabs([survivor, liveCandidate].filter(inWindow));
-    return found?.survivor.id === survivorId && found.closing.length > 0 ? { liveCandidate, liveSurvivor } : null;
+    return found?.survivor.id === survivorId && found.closing.length > 0 ? { liveCandidate, liveSurvivor, live } : null;
   };
 
   // A group closes with its last tab, so the survivor joins it before the close.
   const needsGroup = pair => inTabGroup(pair.liveCandidate) && !inTabGroup(pair.liveSurvivor) && !pair.liveSurvivor.pinned;
-  // A half of a split view takes the other half along.
-  const withOtherHalf = tab => [tab, otherHalf(tab, tabs)].filter(Boolean).map(item => item.id);
-  const isOpen = id => chrome.tabs.get(id).then(() => true, () => false);
-  const leaveGroup = async (survivorId, candidateId, groupId) => {
+  // Whether a tab is open, or null when Chrome does not say. A failed read
+  // proves nothing unless Chrome names the reason: otherwise the tab is gone
+  // only when no window lists it.
+  const isOpen = async id => {
+    try {
+      await edit(() => chrome.tabs.get(id));
+      return true;
+    } catch (err) {
+      if (/no tab with id/i.test(String(err?.message))) return false;
+      return edit(() => chrome.tabs.query({})).then(live => live.some(tab => tab.id === id), () => null);
+    }
+  };
+  const leaveGroup = async (joinedIds, candidateId, groupId) => {
     try {
       await edit(async () => {
-        // The person closed the copy: the survivor now holds its place.
+        // The person closed the copy, or may have: the survivor now holds its place.
         if (!await isOpen(candidateId)) return;
-        const live = await chrome.tabs.get(survivorId);
-        // Another group since then is the person's choice.
-        if (live.groupId === groupId) await chrome.tabs.ungroup(withOtherHalf(live));
+        const live = await chrome.tabs.query({ windowId });
+        // Another window or group since then is the person's choice, and so is
+        // a split view with a tab that did not join: it would leave too.
+        const leaving = live.filter(tab => joinedIds.includes(tab.id) && tab.groupId === groupId
+          && joinedIds.includes((otherHalf(tab, live) || tab).id)).map(tab => tab.id);
+        if (leaving.length > 0) await chrome.tabs.ungroup(leaving);
       });
     } catch (err) {
       console.warn('[Foldnex] A tab could not leave the group of its open copy:', err?.message);
@@ -135,11 +149,13 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
 
   let closed = 0;
   let refused = 0;
+  let unknown = 0;
   for (const { survivor, closing } of findDuplicateTabs(tabs.filter(inWindow))) {
     let joined = false;
     for (const candidate of closing) {
-      // The group the survivor joined for this copy.
+      // The group the survivor joined for this copy, and the tabs that joined it.
       let joinedGroup = null;
+      let joinedIds = [];
       let proven = false;
       try {
         // Chrome does not list the tabs either while one is being dragged.
@@ -149,8 +165,11 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
             if (recheck) pair = await readPair(survivor.id, candidate.id, joined);
             if (!pair || !needsGroup(pair)) return;
             const { groupId } = pair.liveCandidate;
-            await chrome.tabs.group({ groupId, tabIds: withOtherHalf(pair.liveSurvivor) });
+            // A half of a split view takes the other half along.
+            const joining = [pair.liveSurvivor, otherHalf(pair.liveSurvivor, pair.live)].filter(Boolean).map(tab => tab.id);
+            await chrome.tabs.group({ groupId, tabIds: joining });
             joinedGroup = groupId;
+            joinedIds = joining;
             joined = true;
           });
           if (pair) pair = await edit(() => readPair(survivor.id, candidate.id, joined));
@@ -165,16 +184,18 @@ export async function eliminateDuplicateTabs(tabs, windowId, edit = createStripE
         // Chrome may answer only once the tab is gone, or not at all while the
         // page asks whether to leave, so the tab itself says what happened.
         const outcome = await settleWithin(chrome.tabs.remove(candidate.id), CLOSE_SETTLE_MS);
-        if (!await isOpen(candidate.id)) {
+        const open = await isOpen(candidate.id);
+        if (open === false) {
           if (outcome.state !== 'rejected') closed++;
           continue;
         }
-        refused++;
+        if (open) refused++;
+        else unknown++;
       }
-      if (joinedGroup !== null) await leaveGroup(survivor.id, candidate.id, joinedGroup);
-      // After a refused close the other copies of this page are left alone too.
+      if (joinedGroup !== null) await leaveGroup(joinedIds, candidate.id, joinedGroup);
+      // After a refused or unknown close the other copies of this page are left alone too.
       if (proven) break;
     }
   }
-  return { closed, refused };
+  return { closed, refused, ...(unknown > 0 && { unknown }) };
 }

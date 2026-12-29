@@ -9,6 +9,7 @@
  */
 
 import { hashToken, sanitizeUrl } from './cache-engine.js';
+import { settleWithin } from './click-budget.js';
 import { beginProviderUsage, recordProviderUsage } from './provider-usage.js';
 import { noopTrace } from './debug-trace.js';
 import { LABEL_VOCAB_VERSION } from './label-vocabulary.js';
@@ -602,14 +603,16 @@ function httpFailure(provider, status, message) {
   return Object.assign(new Error(message), { status }, provider === 'ollama' && status === 403 ? { code: 'origin' } : {});
 }
 
-async function fetchModelPage(provider, url, headers) {
+async function fetchModelPage(provider, url, headers, signal) {
   // Access is checked before every page: a grant removed meanwhile ends the walk.
   await requireHostAccess(provider, url);
+  // So does a caller that no longer wants the list.
+  if (signal?.aborted) throw abortReason(signal);
   const fixedErrors = provider === 'anthropic';
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), MODEL_LIST_TIMEOUT_MS);
   try {
-    const response = await fetch(url, { headers, signal: controller.signal, redirect: 'error' });
+    const response = await fetch(url, { headers, signal: anySignal([controller.signal, signal]), redirect: 'error' });
     if (!response.ok) {
       if (fixedErrors) throw anthropicHttpError(response.status);
       throw httpFailure(provider, response.status, `HTTP ${response.status}: ${await getSafeApiError(response, headers['x-goog-api-key'] || headers.Authorization?.replace('Bearer ', '') || '')}`);
@@ -618,11 +621,12 @@ async function fetchModelPage(provider, url, headers) {
       return await response.json();
     } catch (error) {
       // A body read cut off by the timeout is a timeout, not an unreadable answer.
-      if (error?.name === 'AbortError' || controller.signal.aborted) throw error;
+      if (error?.name === 'AbortError' || controller.signal.aborted || signal?.aborted) throw error;
       if (fixedErrors) throw fixedAnthropicError('Anthropic · Claude response could not be read', 'unreadable');
       throw error;
     }
   } catch (error) {
+    if (signal?.aborted) throw abortReason(signal);
     if (error.name === 'AbortError') throw new Error('Model catalogue request timed out');
     throw fixedErrors ? safeAnthropicError(error) : error;
   } finally {
@@ -641,9 +645,10 @@ function cleanModelIds(ids) {
 /**
  * Ask the selected provider for every model visible to the configured account.
  * Provider catalogs change frequently, so the options page uses this instead of
- * shipping a long, stale hard-coded list.
+ * shipping a long, stale hard-coded list. `signal` ends the request and the
+ * walk through further pages.
  */
-export async function listProviderModels(provider, { apiKey = '', baseUrl = '', onProfiles = null } = {}) {
+export async function listProviderModels(provider, { apiKey = '', baseUrl = '', onProfiles = null, signal = null } = {}) {
   const config = PROVIDER_CATALOG[provider];
   if (!sendsPlanRequest(provider)) {
     throw new Error('This provider does not expose a remote model catalogue');
@@ -660,7 +665,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
     do {
       const query = new URLSearchParams({ pageSize: '1000' });
       if (pageToken) query.set('pageToken', pageToken);
-      const data = await fetchModelPage(provider, `${GEMINI_API_BASE}/models?${query}`, headers);
+      const data = await fetchModelPage(provider, `${GEMINI_API_BASE}/models?${query}`, headers, signal);
       for (const model of data.models || []) {
         if (model.supportedGenerationMethods?.includes('generateContent')) {
           modelIds.push(model.name || model.baseModelId);
@@ -675,7 +680,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
     return cleanModelIds(modelIds);
   }
 
-  if (provider === 'anthropic') return listAnthropicModels(apiKey, onProfiles);
+  if (provider === 'anthropic') return listAnthropicModels(apiKey, onProfiles, signal);
 
   if (!apiKey && !config.keyOptional && !config.modelListKeyOptional) {
     throw new Error(`Enter a ${config.name} API key to load models`);
@@ -689,7 +694,7 @@ export async function listProviderModels(provider, { apiKey = '', baseUrl = '', 
     headers['X-OpenRouter-Title'] = 'Foldnex';
   }
 
-  const data = await fetchModelPage(provider, `${effectiveBaseUrl}/models`, headers);
+  const data = await fetchModelPage(provider, `${effectiveBaseUrl}/models`, headers, signal);
   return cleanModelIds((data.data || data.models || []).map(model => (
     typeof model === 'string' ? model : model.id || model.name
   )));
@@ -712,7 +717,7 @@ export function anthropicHeaders(apiKey, { fallback = false, json = false } = {}
  * the same bound as the Gemini catalogue. Only Claude chat models are listed;
  * their capabilities (effort, thinking) are kept for this page's controls.
  */
-async function listAnthropicModels(apiKey, onProfiles) {
+async function listAnthropicModels(apiKey, onProfiles, signal) {
   if (!apiKey) throw new Error('Enter an Anthropic API key to load models');
   const ids = [];
   const profiles = new Map();
@@ -722,7 +727,7 @@ async function listAnthropicModels(apiKey, onProfiles) {
   do {
     const query = new URLSearchParams({ limit: '1000' });
     if (afterId) query.set('after_id', afterId);
-    const data = await fetchModelPage('anthropic', `${ANTHROPIC_API_BASE}/models?${query}`, anthropicHeaders(apiKey));
+    const data = await fetchModelPage('anthropic', `${ANTHROPIC_API_BASE}/models?${query}`, anthropicHeaders(apiKey), signal);
     for (const model of Array.isArray(data?.data) ? data.data : []) {
       const id = typeof model?.id === 'string' ? model.id.trim() : '';
       if (!/^claude-[a-z0-9.-]+$/i.test(id) || (model.type && model.type !== 'model')) continue;
@@ -869,16 +874,6 @@ export function buildPlanUser(tabs) {
 
 /** The plan answer schema, {"folders":[{"name","ids"}]}; constant for every window size. */
 export function planJsonSchema() {
-  return consolidateJsonSchema();
-}
-
-/** The same plan answer schema in Gemini's responseSchema form. */
-export function planGeminiSchema() {
-  return consolidateGeminiSchema();
-}
-
-// Arrays are fine for cloud models; the no-array rule applied to on-device decoding only.
-function consolidateJsonSchema() {
   return {
     type: 'object',
     properties: {
@@ -900,7 +895,8 @@ function consolidateJsonSchema() {
   };
 }
 
-function consolidateGeminiSchema() {
+/** The same plan answer schema in Gemini's responseSchema form. */
+export function planGeminiSchema() {
   return {
     type: 'OBJECT',
     properties: {
@@ -1058,9 +1054,20 @@ function anySignal(signals) {
   return controller.signal;
 }
 
+// How long a plan waits for one read or write of its own records (usage totals,
+// rejected schemas). Chrome answers in milliseconds; when it does not, the plan
+// goes on without the record, or its window would stay held.
+const BOOKKEEPING_WAIT_MS = 500;
+
+/** The value of a storage task, or `missing` when it fails or outlasts the wait. A slow task still finishes by itself. */
+async function bookkeeping(task, missing = null) {
+  const outcome = await settleWithin(task, BOOKKEEPING_WAIT_MS);
+  return outcome.state === 'fulfilled' ? outcome.value : missing;
+}
+
 async function fetchProviderRequest(url, options, consumeResponse, { signal = null, usageContext = null, onDispatch = null, beforeSend = null } = {}) {
   if (signal?.aborted) throw abortReason(signal);
-  const usageEpoch = usageContext ? await beginProviderUsage().catch(() => null) : null;
+  const usageEpoch = usageContext ? await bookkeeping(beginProviderUsage()) : null;
   if (signal?.aborted) throw abortReason(signal);
   // The last check before the request goes out, after any asynchronous preparation.
   await beforeSend?.();
@@ -1083,8 +1090,8 @@ async function fetchProviderRequest(url, options, consumeResponse, { signal = nu
     throw error;
   } finally {
     if (sent && usageContext) {
-      // Diagnostics must not turn a successful provider response into a failure.
-      await recordProviderUsage(usageContext.provider, usage, usageEpoch, serviceTier).catch(() => {});
+      // Diagnostics must not turn a successful provider response into a failure, nor hold it back.
+      await bookkeeping(recordProviderUsage(usageContext.provider, usage, usageEpoch, serviceTier));
     }
   }
 }
@@ -1364,7 +1371,7 @@ function rejectsGeminiSchema(error) {
   return error?.status === 400 && /response_?schema/i.test(`${error.param || ''} ${error.message || ''}`);
 }
 
-async function requestGeminiJson(request, { system, user, geminiSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+async function requestGeminiJson(request, { system, user, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
   const { apiKey, model } = request;
   if (!apiKey) throw new Error('Gemini API key is not configured');
 
@@ -1372,7 +1379,7 @@ async function requestGeminiJson(request, { system, user, geminiSchema, outputBu
   const reasoningEffort = getEffectiveReasoningEffort('gemini_api', model, effort);
   const generationConfig = getGeminiGenerationConfig(model, {
     responseMimeType: 'application/json',
-    ...(geminiSchema && !jsonMode ? { responseSchema: geminiSchema } : {}),
+    ...(!jsonMode ? { responseSchema: planGeminiSchema() } : {}),
     maxOutputTokens: outputBudget,
     temperature: 0
   }, effort);
@@ -1447,7 +1454,7 @@ function rejectsResponseFormat(error) {
   return error?.status === 400 && /response_format|json_schema/i.test(`${error.param || ''} ${error.message || ''}`);
 }
 
-async function requestCompatibleJson(request, { system, user, schemaName, jsonSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+async function requestCompatibleJson(request, { system, user, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
   const { provider, config, apiKey, model, baseUrl, priority, keepAlive } = request;
   if (!apiKey && !config.keyOptional) throw new Error(`${config.name} API key is not configured`);
   if (provider === 'openai' && isOpenAIResponsesOnlyModel(model)) {
@@ -1462,12 +1469,12 @@ async function requestCompatibleJson(request, { system, user, schemaName, jsonSc
   // but Foldnex has not measured plans made that way, and other compatible
   // servers differ in schema support. They all use JSON mode, and Foldnex
   // validates ids and keys locally.
-  const strict = !jsonMode && provider === 'openai' && Boolean(jsonSchema) && supportsOpenAIStructuredOutputs(model, baseUrl);
+  const strict = !jsonMode && provider === 'openai' && supportsOpenAIStructuredOutputs(model, baseUrl);
   const payload = {
     model,
     ...getCompatibleRequestControls(provider, model, effort),
     response_format: strict
-      ? { type: 'json_schema', json_schema: { name: schemaName, strict: true, schema: jsonSchema } }
+      ? { type: 'json_schema', json_schema: { name: 'tab_folders', strict: true, schema: planJsonSchema() } }
       : { type: 'json_object' },
     messages: [
       { role: usesOpenAIReasoning ? 'developer' : 'system', content: system },
@@ -1595,12 +1602,14 @@ function classifyAnthropicRejection(status, param, text) {
   return { format, controls };
 }
 
+const withRoomToThink = budget => Math.min(PLAN_OUTPUT_CEILING, budget + PLAN_REASONING_HEADROOM);
+
 function withoutAnthropicControls(body) {
   const { thinking, output_config: outputConfig, ...rest } = body;
   const { effort, ...config } = outputConfig || {};
   // The thinking field is only ever sent to turn thinking off. Without it the
   // model may think, inside a budget that left no room for that.
-  if (thinking) rest.max_tokens = Math.min(PLAN_OUTPUT_CEILING, rest.max_tokens + PLAN_REASONING_HEADROOM);
+  if (thinking) rest.max_tokens = withRoomToThink(rest.max_tokens);
   return { ...rest, ...(Object.keys(config).length ? { output_config: config } : {}) };
 }
 
@@ -1647,10 +1656,11 @@ export function buildAnthropicBody({ model, system, user, jsonSchema = null, max
   return body;
 }
 
-async function requestAnthropicJson(request, { system, user, jsonSchema, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
+async function requestAnthropicJson(request, { system, user, outputBudget, reasoningEffort: effort, signal, recordUsage, onDispatch, jsonMode }) {
   const { provider, config, apiKey, model, baseUrl } = request;
   if (!apiKey) throw new Error(`${config.name} API key is not configured`);
   const reasoningEffort = getEffectiveReasoningEffort(provider, model, effort);
+  const jsonSchema = jsonMode ? null : planJsonSchema();
   const body = buildAnthropicBody({ model, system, user, jsonSchema, maxTokens: outputBudget, reasoningEffort, jsonMode });
   const headers = anthropicHeaders(apiKey, { fallback: Boolean(body.fallbacks), json: true });
 
@@ -1726,20 +1736,8 @@ export const PLAN_REQUEST_TIMEOUT_MS = 30000;
  * `json` is null when the answer is not parseable JSON.
  * @returns {Promise<{json: any, usage: object|null, model: string, provider: string, reasoningEffort: string|null, latencyMs: number}>}
  */
-async function requestProviderJson(settings, {
-  system,
-  user,
-  schemaName = 'foldnex_answer',
-  jsonSchema = null,
-  geminiSchema = null,
-  outputBudget,
-  reasoningEffort = null,
-  jsonMode = false,
-  signal = null,
-  recordUsage = true,
-  onDispatch = null
-} = {}) {
-  if (!Number.isFinite(outputBudget)) throw new TypeError('A provider request needs an exact output budget');
+async function requestProviderJson(settings, { signal, onDispatch, ...plan }) {
+  if (!Number.isFinite(plan.outputBudget)) throw new TypeError('A provider request needs an exact output budget');
   const request = resolveProviderRequest(settings);
   const startedAt = performance.now();
   // The owner counts one dispatch for one plan; the usage ledger records each
@@ -1753,7 +1751,7 @@ async function requestProviderJson(settings, {
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(new Error(`Provider request timed out after ${PLAN_REQUEST_TIMEOUT_MS / 1000}s`)), PLAN_REQUEST_TIMEOUT_MS);
   const options = {
-    system, user, schemaName, jsonSchema, geminiSchema, outputBudget, reasoningEffort, jsonMode, recordUsage,
+    ...plan,
     signal: anySignal([timeout.signal, signal]),
     onDispatch: dispatch
   };
@@ -1769,12 +1767,18 @@ async function requestProviderJson(settings, {
 }
 
 /**
- * The most HTTP requests one plan can send. Only Anthropic may repeat it once,
- * without a rejected effort or thinking field. Callers that budget a run
+ * The output limit of each HTTP request that one plan can send, in order. Only
+ * Anthropic may repeat it once, without a rejected effort or thinking field, and
+ * a repeat without the thinking field gets more room. Callers that budget a run
  * (eval/run-engine.mjs) read it here.
  */
-export function planMaxAttempts(provider) {
-  return provider === 'anthropic' ? 2 : 1;
+export function planAttemptBudgets(provider, model, tabCount) {
+  const effort = planReasoningEffort(provider, model);
+  const budget = planRequestBudget(tabCount, effort, planModelUnknown(provider, model));
+  if (provider !== 'anthropic') return [budget];
+  const controls = anthropicThinkingControls(model, effort);
+  if (controls.thinking) return [budget, withRoomToThink(budget)];
+  return controls.effort ? [budget, budget] : [budget];
 }
 
 // Engines and models whose plan schema was rejected this browser session: their
@@ -1782,6 +1786,12 @@ export function planMaxAttempts(provider) {
 // and endpoint; private windows neither read nor remember them.
 const PLAN_JSON_MODE_KEY = 'foldnex_plan_json_mode_v1';
 const planJsonModeMemory = new Set();
+
+/** Whether a plan request to this engine and model carries an answer schema. The others always use JSON mode. */
+function sendsPlanSchema({ provider, model, baseUrl }) {
+  return provider === 'gemini_api' || provider === 'anthropic'
+    || (provider === 'openai' && supportsOpenAIStructuredOutputs(model, baseUrl));
+}
 
 function planJsonModeIdentity(settings) {
   const { provider, model, baseUrl } = resolveProviderRequest(settings);
@@ -1814,7 +1824,11 @@ async function rememberPlanJsonMode(identity, { persist }) {
   try {
     const stored = (await area.get(PLAN_JSON_MODE_KEY))[PLAN_JSON_MODE_KEY];
     const list = Array.isArray(stored) ? stored.filter(value => typeof value === 'string') : [];
-    if (!list.includes(identity)) await area.set({ [PLAN_JSON_MODE_KEY]: [...list, identity].slice(-50) });
+    if (list.includes(identity)) return;
+    // Another window's rejection can arrive between this read and the write, and
+    // both then read the same list. Memory has every rejection of this worker, so
+    // the later write holds them all. A queue would let one stuck read block the rest.
+    await area.set({ [PLAN_JSON_MODE_KEY]: [...new Set([...list, ...planJsonModeMemory])].slice(-50) });
   } catch {
     // Memory still holds it for this worker.
   }
@@ -1835,18 +1849,16 @@ export async function planWindowWithCloud(pool, limit, settings, { signal = null
   if (!sendsPlanRequest(settings?.provider)) throw new Error(`No plan request for ${settings?.provider || 'this engine'}`);
   const tabs = Array.isArray(pool) ? pool : [];
   const folders = Math.max(1, Math.floor(Number(limit) || 1));
-  const { provider, model } = resolveProviderRequest(settings);
+  const target = resolveProviderRequest(settings);
+  const { provider, model } = target;
   const reasoningEffort = planReasoningEffort(provider, model);
   const identity = planJsonModeIdentity(settings);
-  const jsonMode = await planNeedsJsonMode(identity, { readStore: recordUsage });
+  const jsonMode = sendsPlanSchema(target) && await bookkeeping(planNeedsJsonMode(identity, { readStore: recordUsage }), false);
   let response;
   try {
     response = await requestProviderJson(settings, {
       system: buildPlanSystem(folders),
       user: buildPlanUser(tabs),
-      schemaName: 'tab_folders',
-      jsonSchema: planJsonSchema(),
-      geminiSchema: planGeminiSchema(),
       outputBudget: planRequestBudget(tabs.length, reasoningEffort, planModelUnknown(provider, model)),
       reasoningEffort,
       jsonMode,
@@ -1855,7 +1867,7 @@ export async function planWindowWithCloud(pool, limit, settings, { signal = null
       onDispatch
     });
   } catch (error) {
-    if (error?.schemaRejected) await rememberPlanJsonMode(identity, { persist: recordUsage });
+    if (error?.schemaRejected) await bookkeeping(rememberPlanJsonMode(identity, { persist: recordUsage }));
     throw error;
   }
   trace.mark('plan_done', { rows: tabs.length, ms: response.latencyMs, shared: false });

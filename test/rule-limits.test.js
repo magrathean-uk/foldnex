@@ -80,6 +80,22 @@ test('a mixed batch reports added, updated, invalid, repeated and unprocessed ac
   assert.equal(local[KEY].find(r => r.pattern === 'a.example/*').category, 'New', 'first copy wins');
 });
 
+test('a rule saved right after a large import counts as saved last, also when the clock stands still or goes back', async () => {
+  const local = installStorage(stored(1));
+  const { now } = Date;
+  try {
+    Date.now = () => 1000;
+    await LearningCache.applyRules([...Array.from({ length: 50 }, (_, i) => entry(`a${i}`)), { pattern: 'docs.example/a/*/*', category: 'Imported' }]);
+    Date.now = () => 900;
+    await LearningCache.applyRules([{ pattern: 'docs.example/*/b/*', category: 'Typed' }]);
+    // Edited in place, the first one is the last saved again.
+    const winner = () => LearningCache.matchUrl('https://docs.example/a/b/c', LearningCache.buildDomainIndex(local[KEY])).category;
+    assert.equal(winner(), 'Typed');
+    await LearningCache.applyRules([{ pattern: 'docs.example/a/*/*', category: 'Edited' }]);
+    assert.equal(winner(), 'Edited');
+  } finally { Date.now = now; }
+});
+
 test('an exactly full final batch reports no unprocessed entries', async () => {
   installStorage(stored(MAX - 3));
   const result = await LearningCache.applyRules([entry('a'), entry('b'), entry('c')]);
@@ -142,6 +158,8 @@ test('rules of one group share the colour chosen last, and an entry without a co
   assert.deepEqual(colours().slice(1), [['Work', 'green'], ['work', 'green'], ['Work', 'green'], ['Work', 'green']]);
   assert.equal(LearningCache.groupColour(local[KEY], ' WORK '), 'green');
   assert.equal(LearningCache.groupColour(local[KEY], 'Unknown'), null);
+  const colourOf = LearningCache.groupColours(local[KEY]);
+  assert.deepEqual([' WORK ', 'Group 0', 'Unknown', undefined].map(colourOf), ['green', 'blue', null, null]);
 });
 
 test('a rule cannot send tabs to Review Later, and an import counts why', async () => {
@@ -154,4 +172,17 @@ test('a rule cannot send tabs to Review Later, and an import counts why', async 
   const result = await LearningCache.applyRules([{ pattern: 'news.example/*', category: 'Review Later' }, { pattern: '*', category: 'Bad' }, entry('good')]);
   assert.deepEqual([result.added, result.invalid, result.reserved], [1, 2, 1]);
   assert.equal(local[KEY][0].category, 'Review Later', 'a rule saved earlier stays as it is');
+});
+
+test('a write that names the records it replaces touches no other one, and an updated record frees no slot', async () => {
+  const local = installStorage(stored(MAX));
+  const [first, second] = await LearningCache.getStoredRules();
+  const other = await LearningCache.applyRules([entry('fresh'), { pattern: second.pattern, category: 'Other' }], { replaces: [first] });
+  assert.deepEqual([other.conflict, other.added, other.updated], [true, 0, 0]);
+  const gone = await LearningCache.applyRules([entry('fresh')], { replaces: [{ ...first, category: 'Before' }] });
+  assert.equal(gone.conflict, true);
+  assert.deepEqual(local[KEY], stored(MAX));
+
+  const full = await LearningCache.applyRules([{ pattern: first.pattern, category: 'Changed' }, entry('fresh')], { replaces: [first] });
+  assert.deepEqual([full.conflict, full.updated, full.unprocessed, local[KEY].length], [false, 1, 1, MAX]);
 });

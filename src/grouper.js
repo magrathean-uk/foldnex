@@ -19,13 +19,13 @@ import { createTrace, noopTrace } from './debug-trace.js';
 import { eliminateDuplicateTabs } from './duplicates.js';
 import { embedWindow, loadTable, urlWords } from './embedder.js';
 import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from './group-policy.js';
-import { cancelPlanWork, getPlanOffer, latePlans, offerState, planBinding, readWindowTabs } from './late-plan.js';
+import { cancelPlanWork, getPlanOffer, latePlans, offerState, planBinding, readWindowTabs, watchWindow } from './late-plan.js';
 import { attachTabs, planLocally } from './local-engine.js';
 import { buildLockedGroups, ownerChanges, ownersKey, readOwners } from './locked-groups.js';
 import { enforcePlan, ensureUniqueNames, isLockedGroup, isReviewGroup, REVIEW_GROUP_NAME, transferNames } from './planner.js';
 import { completeLateRun, createRemember, recordRun, runRecord, usageFields } from './run-record.js';
 import { getRunScope, loadGroupingSettings, usesPlanRequest } from './run-scope.js';
-import { clusterTabsBySite } from './site-clusterer.js';
+import { clusterTabsBySite, isSocialSite } from './site-clusterer.js';
 import {
   changeOutcome, createStripEditor, getGroupableTabs, inTabGroup, joinSplitViews, placeGroups, placeUpkeepOnStrip, readMembership, ungroupTabs, withPages
 } from './strip.js';
@@ -132,11 +132,11 @@ async function groupOffline(groupableTabs, locked, {
   const memory = incognito ? null : await PlanMemory.read();
   const loaded = tableLoad ? await tableWithin(tableLoad, clickBudget.remaining() - APPLY_RESERVE_MS) : null;
   if (loaded?.unavailable) qualityFlags.push('table_unavailable');
-  const local = placeLocally(pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
+  const local = placeLocally(noFreeSlot ? [] : pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
   if (noFreeSlot) qualityFlags.push('no_free_slot');
   trace.mark('planned', { groups: local.groups.length, local: true });
   return {
-    groups: noFreeSlot ? local.groups.filter(isLockedGroup) : local.groups,
+    groups: local.groups,
     unplacedTabIds: noFreeSlot ? pool.map(tab => tab.id) : [],
     source: 'offline',
     meta: null,
@@ -238,7 +238,9 @@ function planUpkeep(base, groupableTabs, locked, { fingerprints, memory, applied
  * Nothing here sends label, naming or consolidation requests or leaves tabs
  * provisional. `latePlan.setBaseline(membership)` must be called once the local
  * result is on the strip, because the offer waits for it, and
- * `latePlan.setRecorded(timestamp)` once the run record is written.
+ * `latePlan.setRecorded(timestamp)` once the run record is written. `signal`
+ * aborts when the window closes: no request goes out after that, one in flight
+ * is aborted, and the signal's reason is thrown.
  */
 export async function groupByPlan(groupableTabs, locked, settings, {
   budget = null,
@@ -251,9 +253,11 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   binding = null,
   onPlanOffer = null,
   onPlanFailed = null,
-  onPhase = null
+  onPhase = null,
+  signal = null
 } = {}) {
   const origin = epoch ?? await readResetEpoch();
+  signal?.throwIfAborted();
   const clickBudget = budget || createClickBudget(PLAN_CLICK_BUDGET_MS);
   const lockedGroups = (locked || []).filter(group => (group.tabIds || []).length > 0);
   const lockedIds = new Set(lockedGroups.flatMap(group => group.tabIds));
@@ -270,6 +274,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   let raced = null;
   // A request may land late, unless its late work is cancelled (cancelPlanWork).
   const requestAbort = new AbortController();
+  signal?.addEventListener('abort', () => requestAbort.abort(signal.reason), { once: true });
   // When the request went out and when it failed: a failed run records the
   // time from dispatch to failure (a few ms when it never left the browser,
   // the full round trip for an HTTP error).
@@ -309,6 +314,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   const enforce = json => enforcePlan(json, pool, { locked: lockedGroups, tabsById, memory, fingerprintById });
 
   const outcome = raced ? await raced : { state: 'skipped' };
+  signal?.throwIfAborted();
   // The local result, with the table when it is ready in time: it may wait for
   // the table until the apply reserve. The stand-in for a late plan has no time
   // left and takes the table only if it has already loaded.
@@ -340,7 +346,7 @@ export async function groupByPlan(groupableTabs, locked, settings, {
         loaded = await tableWithin(tableLoad, tableWait);
         if (loaded.unavailable) qualityFlags.push('table_unavailable');
       }
-      local = placeLocally(pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
+      local = placeLocally(limit < 1 ? [] : pool, tabsById, locked, { fingerprintById, memory, table: loaded?.table });
     }
     return { ...shared, groups: local.groups, localEmbedding: local.localEmbedding };
   };
@@ -368,7 +374,6 @@ export async function groupByPlan(groupableTabs, locked, settings, {
     qualityFlags.push('no_free_slot');
     return {
       ...base,
-      groups: local.groups.filter(group => isLockedGroup(group) || lockedGroups.some(lockedGroup => lockedGroup.name === group.name)),
       unplacedTabIds: pool.map(tab => tab.id)
     };
   }
@@ -398,6 +403,8 @@ export async function groupByPlan(groupableTabs, locked, settings, {
   trace.mark('plan_deadline', { tabs: pool.length });
   qualityFlags.push('plan_timeout');
   const lateBase = await localBase();
+  // From here on the late plan's own entry stops the request.
+  signal?.throwIfAborted();
   let latePlan = null;
   if (Number.isInteger(windowId) && binding) {
     // `membership` is the strip the offer must find. A repeated click replaces
@@ -519,6 +526,7 @@ export async function executeTabGrouping(windowId, settings, { budgetMs = null, 
     if (pending.duplicatesClosed > 0 && err && typeof err === 'object') err.duplicateTabsClosed = pending.duplicatesClosed;
     throw err;
   } finally {
+    pending.watch?.end();
     // Whatever threw after the deadline, the late plan is settled: no window stays pending.
     pending.latePlan?.setBaseline(null);
     pending.latePlan?.setRecorded(null);
@@ -533,6 +541,7 @@ async function groupWindow(windowId, settings, budgetMs, { fresh = false, onPlan
   onPhase?.({ phase: 'planning' });
   const run = await readRunFacts(opened);
   const plan = run.groupingStrategy === 'site' ? await planBySite(run) : await planByTask(run, { onPlanOffer, onPlanFailed });
+  run.signal.throwIfAborted();
   if (plan.waiting) return leaveStrip(run, plan.waiting);
 
   run.trace.mark('groups_ready', { groups: plan.groups.length, source: plan.source });
@@ -561,6 +570,7 @@ async function openWindow(windowId, settings, budgetMs, { fresh, onPhase, pendin
   if (!allTabs || allTabs.length === 0) return null;
 
   const resolvedWindowId = allTabs[0].windowId;
+  pending.watch = watchWindow(resolvedWindowId);
   const incognito = Boolean(allTabs[0].incognito);
   // Enforce single window & matching incognito boundary
   const boundedTabs = allTabs.filter(t => t.windowId === resolvedWindowId && Boolean(t.incognito) === incognito);
@@ -570,7 +580,7 @@ async function openWindow(windowId, settings, budgetMs, { fresh, onPhase, pendin
   onPhase?.({ phase: 'duplicates', incognito });
   // One editor, so one wait for a tab drag, for everything this click changes.
   const edit = createStripEditor();
-  const { closed, refused } = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId, edit);
+  const { closed, refused, unknown = 0 } = await eliminateDuplicateTabs(boundedTabs, resolvedWindowId, edit);
   pending.duplicatesClosed = closed;
   const budget = createClickBudget(budgetMs);
   trace.mark('duplicates_closed', { closed });
@@ -594,8 +604,10 @@ async function openWindow(windowId, settings, budgetMs, { fresh, onPhase, pendin
     remember: createRemember(),
     onPhase,
     pending,
+    signal: pending.watch.signal,
     duplicateTabsClosed: closed,
-    duplicateTabsRefused: refused
+    duplicateTabsRefused: refused,
+    duplicateTabsUnknown: unknown
   };
 }
 
@@ -620,6 +632,7 @@ async function leaveStrip(run, details = {}) {
     totalTabs: run.tabs.length,
     duplicateTabsClosed,
     duplicateTabsRefused,
+    ...(run.duplicateTabsUnknown > 0 && { duplicateTabsUnknown: run.duplicateTabsUnknown }),
     outcome: duplicateTabsClosed > 0 ? 'complete' : 'unchanged',
     ...details
   };
@@ -690,12 +703,16 @@ const PLAIN_CHOICE = Object.freeze({
 async function planBySite({ tabs, incognito, kept }) {
   if (kept) return { ...PLAIN_CHOICE, groups: kept, source: 'kept-changes' };
   let groups = clusterTabsBySite(tabs);
+  // From the same read as the groups, because a rule can go while a cleanup runs.
+  let ruled = new Set();
   if (!incognito) {
     groups = await LearningCache.applyGroupPreferences(groups, tabs);
-    const { matchedGroups } = await LearningCache.classifyExplicit(tabs);
+    const { matchedGroups, matchedTabIds } = await LearningCache.classifyExplicit(tabs);
     groups = mergeExplicitGroups(groups, matchedGroups);
+    ruled = matchedTabIds;
   }
-  return { ...PLAIN_CHOICE, groups: joinSplitViews(groups, tabs), source: 'site-category' };
+  const isOwned = tab => ruled.has(tab.id) || isSocialSite(tab.url);
+  return { ...PLAIN_CHOICE, groups: joinSplitViews(groups, tabs, isOwned), source: 'site-category' };
 }
 
 /**
@@ -770,6 +787,9 @@ async function planByTask(run, { onPlanOffer, onPlanFailed }) {
     : await settleGroups(choice.groups, tabs, { incognito, keepUserGroups: choice.source === 'stored-plan' });
   // A tab with no slot of its own can have a place beside its other half.
   const placedIds = new Set(groups.flatMap(group => group.tabIds));
+  // A kept or stored plan holds only its groups, so who has no slot is worked out again.
+  const unplacedTabIds = kept || choice.source === 'stored-plan'
+    ? waitingForSlot(tabs, groups, stored) : choice.unplacedTabIds.filter(id => !placedIds.has(id));
 
   // Fixed codes only: the descriptions name groups, so they are never kept.
   const quality = assessGroupingQuality(groups, tabs);
@@ -790,7 +810,7 @@ async function planByTask(run, { onPlanOffer, onPlanFailed }) {
     groups,
     upkeep,
     stored,
-    unplacedTabIds: choice.unplacedTabIds.filter(id => !placedIds.has(id)),
+    unplacedTabIds,
     qualityAssessed: true,
     qualityFlags,
     qualityCodes: quality.codes,
@@ -879,7 +899,8 @@ async function planAnew(run, binding, { onPlanOffer, onPlanFailed }) {
     windowId: run.windowId,
     incognito: run.incognito,
     provider: run.provider,
-    epoch: run.epoch
+    epoch: run.epoch,
+    signal: run.signal
   };
   const outcome = planEngine
     ? await groupByPlan(tabs, locked, settings, { ...options, cacheScope, binding, onPlanOffer, onPlanFailed, onPhase })
@@ -890,18 +911,27 @@ async function planAnew(run, binding, { onPlanOffer, onPlanFailed }) {
 }
 
 /**
+ * The tabs of an unchanged window that are in none of these groups because they
+ * have not found a slot yet. One that the last model plan knows was taken out
+ * of its group by the person.
+ */
+function waitingForSlot(tabs, groups, { base, fingerprints }) {
+  const placed = new Set(groups.flatMap(group => group.tabIds));
+  const knownPages = new Map(base?.tabs);
+  return tabs
+    .filter(tab => !placed.has(tab.id) && !(knownPages.has(tab.id) && knownPages.get(tab.id) === fingerprints.get(tab.id).slice(0, DIGEST_CHARS)))
+    .map(tab => tab.id);
+}
+
+/**
  * The model plan that later upkeep counts against. The last one for this engine
  * scope survives a failed, late or review-only click; a click on another scope
  * or engine ends it. New tabs then join the groups as the person has them.
  */
 function baseAfter({ tabs, locked, kept }, { binding, fingerprints, base }, choice, groups) {
   if (!binding || !(choice.planApplied || choice.source === 'exact-cache' || (kept && base))) return base;
-  // In a kept strip, a tab without a group that the plan does not know has not
-  // found a slot yet, so later clicks go on trying to place it.
-  const knownPages = new Map(base?.tabs);
-  const waiting = kept
-    ? tabs.filter(tab => !inTabGroup(tab) && knownPages.get(tab.id) !== fingerprints.get(tab.id).slice(0, DIGEST_CHARS)).map(tab => tab.id)
-    : [];
+  // In a kept strip, later clicks go on trying to place these.
+  const waiting = kept ? waitingForSlot(tabs, groups, { base, fingerprints }) : [];
   return { scope: binding.scope, ...planBase(groups, fingerprints, locked, waiting) };
 }
 
@@ -936,6 +966,7 @@ async function placePlan(run, plan) {
     failed: 0,
     skipped: 0,
     titleFailed: 0,
+    titlesKept: 0,
     ungroupFailed: 0,
     leftOut: 0,
     refused: 0,
@@ -954,6 +985,7 @@ async function placePlan(run, plan) {
       attempted: onStrip.attempted,
       failed: onStrip.failed,
       titleFailed: onStrip.titleFailed,
+      titlesKept: onStrip.titlesKept,
       confirmedTabs: onStrip.confirmedTabs,
       attached: onStrip.attached,
       review: onStrip.review,
@@ -987,9 +1019,14 @@ async function placePlan(run, plan) {
     });
   }
 
-  // Tabs reported as ungrouped (no free slot) leave any group they were in;
-  // upkeep never takes a tab out of a group.
-  if (placed.unplacedTabIds.length > 0 && !upkeep) placed.ungroupFailed = await ungroupTabs(placed.unplacedTabIds, windowId, edit);
+  // Tabs reported as ungrouped (no free slot) leave any group they were in.
+  // Upkeep never takes a tab out of a group, nor does a kept or stored plan: the
+  // person or Auto-group can have found a place for the tab since.
+  if (placed.unplacedTabIds.length > 0 && (kept || plan.source === 'stored-plan')) {
+    const now = await chrome.tabs.query({ windowId }).catch(() => run.tabs);
+    const loose = new Set(now.filter(tab => !inTabGroup(tab)).map(tab => tab.id));
+    placed.unplacedTabIds = placed.unplacedTabIds.filter(id => loose.has(id));
+  } else if (placed.unplacedTabIds.length > 0 && !upkeep) placed.ungroupFailed = await ungroupTabs(placed.unplacedTabIds, windowId, edit);
   // A late plan's offer is checked against the membership the local result left.
   if (latePlan) {
     const now = await chrome.tabs.query({ windowId });
@@ -1123,6 +1160,7 @@ async function finishRun(run, plan, placed) {
     groupsFailed: placed.failed,
     groupsSkipped: placed.skipped,
     titlesFailed: placed.titleFailed,
+    titlesKept: placed.titlesKept,
     tabsConfirmed: placed.confirmedTabs,
     upkeepFailed: placed.refused,
     ungroupFailed: placed.ungroupFailed,
@@ -1134,6 +1172,7 @@ async function finishRun(run, plan, placed) {
     totalTabs: run.tabs.length,
     duplicateTabsClosed: run.duplicateTabsClosed,
     duplicateTabsRefused: run.duplicateTabsRefused,
+    ...(run.duplicateTabsUnknown > 0 && { duplicateTabsUnknown: run.duplicateTabsUnknown }),
     strategy: groupingStrategy,
     provider,
     source: plan.source,
@@ -1149,7 +1188,7 @@ async function finishRun(run, plan, placed) {
     planPending: plan.source === 'plan-pending',
     planReviewOnly: plan.planReviewOnly,
     unplacedTabIds: placed.unplacedTabIds,
-    unplacedTabs: placed.unplacedTabIds.length,
+    unplacedTabs: placed.unplacedTabIds.length + placed.leftOut,
     planEngine,
     localEmbedding: plan.localEmbedding,
     upkeepAttached: placed.attached,
@@ -1174,14 +1213,14 @@ export async function ungroupAllTabs(windowId) {
       await forgetStrip(windowId);
       await PlanOfferStore.remove(windowId);
     }
-    const groupedTabIds = tabs
-      .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
-      .map(t => t.id);
+    const groupedTabs = tabs
+      .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE);
+    const groupedTabIds = groupedTabs.map(t => t.id);
 
     if (groupedTabIds.length === 0) {
       return { ungroupedCount: 0, attempted: 0, skipped: 0, failed: 0, remainingGroups: 0, outcome: 'unchanged' };
     }
-    const groupCount = new Set(tabs.filter(t => groupedTabIds.includes(t.id)).map(t => t.groupId)).size;
+    const groupCount = new Set(groupedTabs.map(t => t.groupId)).size;
     const done = (ungrouped, skipped, failed, remainingGroups) => ({
       ungroupedCount: ungrouped,
       attempted: groupedTabIds.length,
@@ -1192,19 +1231,14 @@ export async function ungroupAllTabs(windowId) {
     });
 
     const edit = createStripEditor();
-    // After a wait, a tab that left this window or its group is not touched.
     let pending = groupedTabIds;
-    const readPending = async () => {
-      const stillGrouped = new Set((await chrome.tabs.query({ windowId }))
-        .filter(t => Number.isInteger(t.groupId) && t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE)
-        .map(t => t.id));
-      pending = groupedTabIds.filter(id => stillGrouped.has(id));
-    };
 
     // Try batch ungrouping first
     try {
-      await edit(async recheck => {
-        if (recheck) await readPending();
+      await edit(async () => {
+        // Read every time: a tab can have left this window or its group since, and is then not touched.
+        const stillGrouped = new Set((await chrome.tabs.query({ windowId })).filter(inTabGroup).map(t => t.id));
+        pending = groupedTabIds.filter(id => stillGrouped.has(id));
         if (pending.length > 0) await chrome.tabs.ungroup(pending);
       });
       return done(pending.length, groupedTabIds.length - pending.length, 0, 0);
@@ -1213,9 +1247,9 @@ export async function ungroupAllTabs(windowId) {
       let skipped = 0;
       for (const tabId of pending) {
         try {
-          await edit(async recheck => {
-            if (recheck) await readPending();
-            if (pending.includes(tabId)) await chrome.tabs.ungroup(tabId);
+          await edit(async () => {
+            const tab = await chrome.tabs.get(tabId);
+            if (tab.windowId === windowId && inTabGroup(tab)) await chrome.tabs.ungroup(tabId);
           });
         } catch { /* Counted from the live strip below */ }
       }

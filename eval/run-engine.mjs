@@ -12,9 +12,10 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { MAX_GROUPS } from '../src/group-policy.js';
-import { PROVIDER_CATALOG, buildPlanSystem, buildPlanUser, planMaxAttempts, planModelUnknown, planReasoningEffort, planRequestBudget, providerSettingKey, planWindowWithCloud } from '../src/ai-engine.js';
+import { PROVIDER_CATALOG, buildPlanSystem, buildPlanUser, planAttemptBudgets, providerSettingKey, planWindowWithCloud } from '../src/ai-engine.js';
 import { loadWindows } from './lib.mjs';
 import { makeUnit, stabilityOf, stamp, writeRun } from './phase1-lib.mjs';
+import { readOptions, readRepeats, readWindowNames } from './run-options.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_OUT = path.join(HERE, 'results', 'provider', 'phase1');
@@ -46,7 +47,8 @@ const HELP = `Usage: node eval/run-engine.mjs --engine <engine> [options]
   --max-cost <usd>     with prices: stop before a window whose estimated cost could take the run past this total.
                        The cap is an estimate, not a guarantee: before dispatch it reserves the prompt's characters / 2
                        as input tokens (the schema and framing are not counted) plus the output limit the product would
-                       send, for the HTTP attempts the engine's plan can make (two for Anthropic, one for the others);
+                       send, for each HTTP attempt the engine's plan can make (one; Anthropic can repeat a request,
+                       with a higher limit when the repeat may think);
                        a dispatched request whose answer has no usable usage (absent, empty or invalid) keeps its reservation
   --out <dir>          default eval/results/provider/phase1 (--stub: a temporary directory)
   --stub               no network: fetch is replaced by a local function answering in each provider's shape
@@ -58,20 +60,19 @@ ${Object.entries(KEY_ENV).map(([engine, name]) => `  ${engine.padEnd(11)} ${name
 `;
 
 function parseArgs(argv) {
-  const options = { engine: '', model: '', windows: 'all', repeats: 2, priority: 'on', baseUrl: '', priceIn: null, priceOut: null, maxCost: null, out: '', stub: false, stubFail: false, stubUsage: '' };
-  const names = { '--engine': 'engine', '--model': 'model', '--windows': 'windows', '--repeats': 'repeats', '--priority': 'priority', '--base-url': 'baseUrl', '--price-in': 'priceIn', '--price-out': 'priceOut', '--max-cost': 'maxCost', '--out': 'out' };
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === '--help' || argv[i] === '-h') { console.log(HELP); process.exit(0); }
-    else if (argv[i] === '--stub') options.stub = true;
-    else if (argv[i] === '--stub-fail') options.stubFail = true;
-    else if (argv[i] === '--stub-usage') options.stubUsage = argv[++i] || '';
-    else if (names[argv[i]]) options[names[argv[i]]] = argv[++i];
-    else throw new Error(`Unknown option ${argv[i]}`);
-  }
+  const defaults = { engine: '', model: '', windows: 'all', repeats: 2, priority: 'on', baseUrl: '', priceIn: null, priceOut: null, maxCost: null, out: '', stub: false, stubFail: false, stubUsage: '' };
+  const options = {
+    ...defaults,
+    ...readOptions(argv, {
+      flags: { '--help': 'help', '-h': 'help', '--stub': 'stub', '--stub-fail': 'stubFail' },
+      values: { '--engine': 'engine', '--model': 'model', '--windows': 'windows', '--repeats': 'repeats', '--priority': 'priority', '--base-url': 'baseUrl', '--price-in': 'priceIn', '--price-out': 'priceOut', '--max-cost': 'maxCost', '--out': 'out', '--stub-usage': 'stubUsage' }
+    })
+  };
+  if (options.help) { console.log(HELP); process.exit(0); }
   if (!KEY_ENV[options.engine]) throw new Error(`--engine must be one of ${Object.keys(KEY_ENV).join(', ')}`);
   if (!['on', 'off', 'both'].includes(options.priority)) throw new Error('--priority must be on, off or both');
   if (options.priority !== 'on' && options.engine !== 'openai') throw new Error('--priority applies to the openai engine only');
-  options.repeats = Math.max(1, Number(options.repeats) || 1);
+  options.repeats = readRepeats(options.repeats);
   options.model = options.model || PROVIDER_CATALOG[options.engine].defaultModel;
   for (const key of ['priceIn', 'priceOut']) {
     if (options[key] !== null) {
@@ -210,8 +211,7 @@ async function main() {
   const redact = text => (apiKey ? String(text).split(apiKey).join('[key]') : String(text));
 
   const all = await loadWindows();
-  const names = options.windows === 'all' ? Object.keys(all) : options.windows.split(',').map(name => name.trim());
-  for (const name of names) if (!all[name]) throw new Error(`Unknown window "${name}". Have: ${Object.keys(all).join(', ')}`);
+  const names = readWindowNames(options.windows, all);
   const variants = engine === 'openai' ? (options.priority === 'both' ? ['on', 'off'] : [options.priority]) : [null];
 
   // Count the HTTP attempts the product makes per request, over the real or the stubbed fetch.
@@ -228,15 +228,14 @@ async function main() {
   let effortSeen = null;
   let spentUsd = 0;
   const priced = options.priceIn !== null;
-  // The attempts the engine's plan can make (its retry policy), not a flat two.
-  const maxAttempts = planMaxAttempts(engine);
-  // The output limit the product sends for a window, worked out as planWindowWithCloud does.
-  const outputLimitOf = tabs => planRequestBudget(tabs.length, planReasoningEffort(engine, options.model), planModelUnknown(engine, options.model));
-  // Estimate of one HTTP attempt for a window: input from the prompt's characters / 2 (schema and framing left out), output the limit the product sends.
-  const attemptUsd = tabs => {
+  // The output limits the product sends for a window: one for each attempt its plan can make.
+  const outputLimitsOf = tabs => planAttemptBudgets(engine, options.model, tabs.length);
+  // Estimate of each HTTP attempt for a window: input from the prompt's characters / 2 (schema and framing left out), output the limit the product sends.
+  const attemptsUsd = tabs => {
     const inputBound = Math.ceil((buildPlanSystem(MAX_GROUPS).length + buildPlanUser(tabs).length) / 2);
-    return (inputBound * options.priceIn + outputLimitOf(tabs) * options.priceOut) / 1e6;
+    return outputLimitsOf(tabs).map(limit => (inputBound * options.priceIn + limit * options.priceOut) / 1e6);
   };
+  const sum = values => values.reduce((total, value) => total + value, 0);
 
   outer: for (let repeat = 0; repeat < options.repeats; repeat++) {
     for (let windowIndex = 0; windowIndex < names.length; windowIndex++) {
@@ -246,9 +245,9 @@ async function main() {
         const variant = variants[(first + rank) % variants.length];
         const name = names[windowIndex];
         const tabs = all[name];
-        const reserveUsd = options.maxCost !== null ? attemptUsd(tabs) : 0;
-        if (options.maxCost !== null && spentUsd + reserveUsd * maxAttempts > options.maxCost) {
-          console.log(`Stopping: window ${name} could take the run past the ${options.maxCost} USD cap (it is an estimate; spent or reserved ${spentUsd.toFixed(4)} USD, estimate for this window ${(reserveUsd * maxAttempts).toFixed(4)} USD)`);
+        const reservedUsd = options.maxCost !== null ? attemptsUsd(tabs) : [];
+        if (options.maxCost !== null && spentUsd + sum(reservedUsd) > options.maxCost) {
+          console.log(`Stopping: window ${name} could take the run past the ${options.maxCost} USD cap (it is an estimate; spent or reserved ${spentUsd.toFixed(4)} USD, estimate for this window ${sum(reservedUsd).toFixed(4)} USD)`);
           break outer;
         }
         attempts = 0;
@@ -270,12 +269,12 @@ async function main() {
         const reported = response?.usage || null;
         const usage = reported && [reported.promptTokens, reported.completionTokens].every(value => Number.isFinite(value) && value > 0) ? reported : null;
         const input = usage ? usage.promptTokens : null;
-        // Gemini's candidate count leaves thoughts out; the others include reasoning in completion tokens.
-        const output = usage ? usage.completionTokens + (engine === 'gemini_api' ? usage.reasoningTokens || 0 : 0) : null;
+        // Thinking is part of completionTokens for every engine (normalizeUsage in src/ai-engine.js).
+        const output = usage ? usage.completionTokens : null;
         const cost = priced && usage ? ((input || 0) * options.priceIn + (output || 0) * options.priceOut) / 1e6 : null;
         if (cost !== null) spentUsd += cost;
         // An attempt that was dispatched but left no usage (a failure, or an earlier try before a retry) is charged its reservation.
-        if (options.maxCost !== null) spentUsd += reserveUsd * Math.max(0, attempts - (cost !== null ? 1 : 0));
+        spentUsd += sum(reservedUsd.slice(0, Math.max(0, attempts - (cost !== null ? 1 : 0))));
         if (response?.reasoningEffort && !effortSeen) effortSeen = response.reasoningEffort;
         const request = {
           ok: !failed, status: error?.status ?? (error ? null : 200),
@@ -283,7 +282,7 @@ async function main() {
           error: error ? redact(error.message || error).slice(0, 600) : (failed ? 'answer is not {"folders": [...]}' : null),
           wall_ms: response?.latencyMs ?? outer, http_attempts: attempts,
           input_tokens: input, output_tokens: output, thinking_tokens: usage?.reasoningTokens ?? null, cache_read_tokens: usage?.cachedTokens ?? null,
-          sent: { note: `${engine} through planWindowWithCloud`, model: options.model, reasoning_effort: response?.reasoningEffort ?? null, service_tier: engine === 'openai' ? (variant === 'off' ? 'default' : 'priority') : null, output_limit: outputLimitOf(tabs) }
+          sent: { note: `${engine} through planWindowWithCloud`, model: options.model, reasoning_effort: response?.reasoningEffort ?? null, service_tier: engine === 'openai' ? (variant === 'off' ? 'default' : 'priority') : null, output_limit: outputLimitsOf(tabs)[Math.max(0, attempts - 1)] }
         };
         const unit = makeUnit({
           window: name, repeat, tabs, answer, failed, wall_ms: request.wall_ms,

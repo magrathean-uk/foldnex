@@ -218,6 +218,27 @@ test('a late request in flight shows WAIT, and its settling clears it', async ()
   assert.equal(tabs.get(101).title, 'Idle title');
 });
 
+test('a late grouping shows its badge after that of a cleanup that Chrome refused in part or in full', async () => {
+  for (const [flag, badge, clear] of [['planPending', 'WAIT', 'setPending'], ['planOffer', 'PLAN', 'setOffered']]) {
+    for (const [outcome, first] of [['partial', '1!'], ['failed', 'ERR']]) {
+      const { toolbar, tabs, timers, fire, settle } = setup();
+      await toolbar.finish(1, 'cleanup', { success: true, outcome, groupsCreated: outcome === 'partial' ? 1 : 0, groupsAttempted: 2, [flag]: true });
+      assert.equal(tabs.get(101).text, first);
+      fire(timers.at(-1));
+      await settle();
+      assert.equal(tabs.get(101).text, badge, outcome);
+      await toolbar[clear](1, false);
+      assert.equal(tabs.get(101).text, '');
+    }
+  }
+  // An operation that threw promises nothing.
+  const { toolbar, tabs, timers, fire, settle } = setup();
+  await toolbar.finish(1, 'cleanup', null, { error: true });
+  fire(timers.at(-1));
+  await settle();
+  assert.equal(tabs.get(101).text, '');
+});
+
 test('the tab the person switches to takes the badge while there is something to show, and every painted tab is cleared', async () => {
   const many = Array.from({ length: 300 }, (_, index) => 1000 + index);
   const { toolbar, tabs, calls, timers, fire, settle, active } = setup({ 1: many, 2: [201] });

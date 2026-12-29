@@ -29,9 +29,14 @@ export function describeToolbar({ enabled, setupAnswered }) {
   return line(setupAnswered ? STATE_LINES.toolbar.on : STATE_LINES.toolbar.waiting);
 }
 
-/** The line beside the button that lets an engine chosen on another computer be used on this one. */
-export function describeEngineElsewhere(name) {
-  return `${name} was chosen for By task on another computer. Tabs on this computer are grouped on this device, and nothing is sent to ${name}, until you choose to use it here too.`;
+/**
+ * The line beside the button that lets an engine chosen on another computer be used
+ * on this one. `unnoted`: it was chosen here, but Chrome refused the record of that.
+ */
+export function describeEngineElsewhere(name, { unnoted = false } = {}) {
+  const origin = unnoted ? `${name} is saved for By task, but Chrome did not store that it was chosen on this computer.`
+    : `${name} was chosen for By task on another computer.`;
+  return `${origin} Tabs on this computer are grouped on this device, and nothing is sent to ${name}, until you choose to use it here too.`;
 }
 
 const FALLBACK_REASONS = {
@@ -98,9 +103,11 @@ export function describeRunSource(run) {
 
 /** The fallback line of a run, which also says when its reason is missing. */
 export function describeRunFallback(run) {
-  const text = describeFallback(run?.fallbackCode, run?.fallbackDetail);
-  return text === 'None' && LOCAL_BY_FAILURE.includes(run?.source)
-    ? 'Used local grouping instead: The reason was not recorded' : text;
+  const described = describeFallback(run?.fallbackCode, run?.fallbackDetail);
+  const text = described === 'None' && LOCAL_BY_FAILURE.includes(run?.source)
+    ? 'Used local grouping instead: The reason was not recorded' : described;
+  // The outcome says that Chrome applied none of it.
+  return run?.outcome === 'failed' ? text.replace(/^Used/, 'Tried') : text;
 }
 
 /**
@@ -138,10 +145,12 @@ export function describeRunRequest(run) {
     return isOlderRun(run) ? { tokens: 'Not recorded', effort: 'Not recorded', reasoningTokens: 'Not recorded' }
       : { tokens: 'None: nothing was sent', effort: 'Not used', reasoningTokens: 'Not used' };
   }
+  // Until the answer to a late plan is in, its record holds no answer time.
+  const running = run.source === 'plan-pending' && !(Number(run.providerLatencyMs) > 0);
   const effort = String(run.reasoningEffort || '');
   return {
     tokens: reported ? `${number(run.promptTokens)} in · ${number(run.completionTokens)} out · ${number(run.cachedTokens)} cached`
-      : run.source === 'plan-pending' ? 'Not reported yet: the late plan is still running' : 'Not reported by the provider',
+      : running ? 'Not reported yet: the late plan is still running' : 'Not reported by the provider',
     effort: effort ? effort[0].toUpperCase() + effort.slice(1) : 'Provider default',
     reasoningTokens: Number.isFinite(run.reasoningTokens) ? number(run.reasoningTokens) : 'Not reported'
   };

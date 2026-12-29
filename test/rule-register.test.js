@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { LearningCache } from '../src/cache-engine.js';
+import { buildLockedGroups, ownerChanges } from '../src/locked-groups.js';
 
 const KEY = LearningCache.STORAGE_KEY;
 
@@ -271,4 +272,93 @@ test('describing many rules of one host prepares each rule a fixed number of tim
     LearningCache.buildDomainIndex = build;
   }
   assert.ok(builds <= 2 * (records.length + 1), `${builds} index builds`);
+});
+
+test('wildcards that meet only on a page typical of neither pattern are listed as overlapping', async () => {
+  const cases = [
+    ['docs.example/*/edit', 'docs.example/team/*', 'https://docs.example/team/a/edit'],
+    ['*.corp.example/projects/*', '*.dev.corp.example/*', 'https://git.dev.corp.example/projects/one'],
+    ['*.corp.example/*/wiki', 'dev.corp.example/projects/*', 'https://dev.corp.example/projects/one/wiki'],
+    ['find.example/*/all', 'find.example/shop/*?q=tea*', 'https://find.example/shop/all?q=teapot'],
+    ['shop.example/find?q=*', 'shop.example/*?q=tea', 'https://shop.example/find?q=tea'],
+    ['shop.example/*?q=1', 'shop.example/team/*?q=*', 'https://shop.example/team/a?q=1'],
+    ['shop.example/*?q=tea*', 'shop.example/find?q=*&tab=new', 'https://shop.example/find?q=teapot&tab=new'],
+    ['shop.example/*tea', 'shop.example/find?q=*', 'https://shop.example/find?q=green-tea'],
+    ['shop.example/*?q=tea', 'shop.example/find?q=milk*', null],
+    ['docs.example/*/edit', 'docs.example/*/view', null],
+    ['docs.example/a*', 'docs.example/b*', null],
+    ['*.one.corp.example/*', '*.two.corp.example/*', null]
+  ];
+  for (const [first, second, page] of cases) {
+    const label = `${first} and ${second}`;
+    const states = LearningCache.describeRules([rule(first, 'First'), rule(second, 'Second')]);
+    assert.ok(states.every(state => state.active && state.shadowedBy === null), label);
+    assert.deepEqual(states.map(state => state.overlaps), page ? [[second], [first]] : [[], []], label);
+    // The page named here is matched by each rule alone.
+    for (const pattern of page ? [first, second] : []) {
+      assert.ok(LearningCache.matchUrl(page, LearningCache.buildDomainIndex([rule(pattern, 'Alone')])), `${pattern} on ${page}`);
+    }
+  }
+});
+
+test('the nearer site wins over a farther one with a longer pattern', async () => {
+  installStorage([rule('*.corp.example/projects/secret/*', 'Far', { updatedAt: 9 }), rule('*.dev.corp.example/*', 'Near')]);
+  const { matchedGroups } = await LearningCache.classifyExplicit([{ id: 1, url: 'https://git.dev.corp.example/projects/secret/one' }]);
+  assert.deepEqual(matchedGroups.map(group => group.name), ['Near']);
+});
+
+test('rules without a wildcard need no search for a shared page', () => {
+  const records = Array.from({ length: 60 }, (_, i) => rule(`git.example/project-${i}/*`, `Project ${i}`));
+  const RealURL = globalThis.URL;
+  let parsed = 0;
+  globalThis.URL = class extends RealURL { constructor(...args) { super(...args); parsed++; } };
+  try { LearningCache.describeRules(records); } finally { globalThis.URL = RealURL; }
+  assert.ok(parsed <= 20 * records.length, `${parsed} addresses read for ${records.length} rules`);
+});
+
+test('rules whose names differ only in case make one group, as the rule saved last spells and colours it', async () => {
+  installStorage([
+    rule('a.example/*', 'work', { color: 'red', updatedAt: 1 }), rule('b.example/*', 'Work', { color: 'cyan', updatedAt: 3 }),
+    rule('c.example/*', 'WORK', { color: 'green', updatedAt: 2 }), rule('d.example/*', 'Home', { color: 'pink', updatedAt: 4 })
+  ]);
+  const open = ['a', 'c', 'd', 'b'].map((host, id) => ({ id, url: `https://${host}.example/page` }));
+  const { matchedGroups, matchedTabIds } = await LearningCache.classifyExplicit(open);
+  assert.deepEqual(matchedGroups.map(group => [group.name, group.color, group.tabs.map(tab => tab.id)]), [['Work', 'cyan', [0, 1, 3]], ['Home', 'pink', [2]]]);
+  assert.equal(matchedTabIds.size, 4);
+  assert.equal((await buildLockedGroups(open)).locked.length, 2, 'two slots');
+});
+
+test('a classification reads the names of the rules once, however many groups they make, with the colours of before', async () => {
+  const COLOURS = ['blue', 'red', 'green', 'no colour'];
+  // One rule per host, with names that repeat in other spellings and times that tie.
+  const rules = Array.from({ length: 120 }, (_, i) => rule(`site-${i}.example/*`, `${i % 3 ? 'Group' : 'GROUP'} ${i % 40}`, { color: COLOURS[(i * 7) % 4], updatedAt: i % 5 }));
+  for (const name of new Set(rules.map(item => item.category))) {
+    // The colour of the rule saved last with a known colour, the later one on a tie.
+    const colour = rules.filter(item => item.category.toLowerCase() === name.toLowerCase() && item.color !== 'no colour')
+      .reduce((newest, item) => (!newest || item.updatedAt >= newest.updatedAt ? item : newest), null)?.color ?? null;
+    assert.equal(LearningCache.groupColour(rules, name), colour, name);
+  }
+  installStorage(rules);
+  const { groupLooks } = LearningCache;
+  let scans = 0;
+  LearningCache.groupLooks = list => { scans++; return groupLooks.call(LearningCache, list); };
+  try {
+    const { matchedGroups } = await LearningCache.classifyExplicit(rules.map((_, id) => ({ id, url: `https://site-${id}.example/` })));
+    assert.equal(matchedGroups.length, 40);
+    assert.equal(scans, 1);
+    for (const group of matchedGroups) assert.equal(group.color, groupLooks(rules).get(group.name.toLowerCase()).color || 'blue');
+  } finally {
+    LearningCache.groupLooks = groupLooks;
+  }
+});
+
+test('two earlier rule groups that are one now: the larger follows the name, the tabs of the other move', () => {
+  const { moves, updates } = ownerChanges([['work', 'red', [1, 2]], ['Work', 'red', [3]]], [['Work', 'cyan', [1, 2, 3]]], new Set([1, 2, 3]), new Set([1, 2, 3]));
+  assert.deepEqual([...moves], [[3, null]]);
+  assert.deepEqual(updates, [{ from: ['work', 'red', [1, 2]], to: ['Work', 'cyan', [1, 2, 3]] }]);
+
+  // The tabs of the first are closed: the group that is left takes the new spelling.
+  const left = ownerChanges([['Work', 'red', [3]], ['work', 'red', [1, 2]]], [['Work', 'red', [1, 2]]], new Set([1, 2, 3]), new Set([1, 2]));
+  assert.deepEqual([...left.moves], []);
+  assert.deepEqual(left.updates, [{ from: ['work', 'red', [1, 2]], to: ['Work', 'red', [1, 2]] }]);
 });

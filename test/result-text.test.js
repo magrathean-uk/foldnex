@@ -33,6 +33,10 @@ test('reused results say so, and only they do', () => {
 test('a grouping that Chrome took in part names what is missing instead of repeating the count', () => {
   const placed = { outcome: 'partial', groupsCreated: 8, groupsAttempted: 8, source: 'local' };
   assert.equal(text('cleanup', { ...placed, titlesFailed: 1 }), '8 groups placed. 1 group has no name yet. Try again.');
+  assert.equal(text('cleanup', { ...placed, titlesFailed: 1, titlesKept: 1 }), '8 groups placed. 1 group could not be updated. Try again.');
+  assert.equal(text('cleanup', { ...placed, titlesFailed: 3, titlesKept: 2 }), '8 groups placed. 1 group has no name yet. 2 groups could not be updated. Try again.');
+  assert.equal(text('cleanup', { outcome: 'partial', source: 'plan-upkeep', groupsCreated: 0, titlesFailed: 1, titlesKept: 1 }),
+    'Kept the groups; no request sent. 1 group could not be updated. Try again.');
   assert.equal(text('cleanup', { ...placed, ungroupFailed: 2, unplacedTabs: 3 }), '8 groups placed. 2 tabs could not be ungrouped. 1 tab left ungrouped. Try again.');
   assert.equal(text('cleanup', { ...placed, groupsAttempted: 9, titlesFailed: 2 }), '8 of 9 groups placed. 2 groups have no name yet. Try again.');
   assert.equal(text('cleanup', { outcome: 'failed', source: 'plan-upkeep', groupsCreated: 0, groupsAttempted: 1, upkeepFailed: 3, unplacedTabs: 3 }),
@@ -43,6 +47,14 @@ test('a grouping that Chrome took in part names what is missing instead of repea
     { type: 'error', text: 'Chrome refused the grouping, so no groups were created. Closed 1 duplicate tab. Try again.' });
   assert.equal(text('apply', { success: false, reason: 'failed', outcome: 'partial', groupsCreated: 2, groupsAttempted: 2, titlesFailed: 1, offerKept: true }),
     '2 groups placed. 1 group has no name yet. Apply again to finish.');
+});
+
+test('Apply is promised again only while the late grouping still waits', () => {
+  const refused = { success: false, reason: 'failed', outcome: 'failed', groupsCreated: 0, groupsAttempted: 3, groupsFailed: 3 };
+  assert.deepEqual(describeResult('apply', { ...refused, offerKept: true }),
+    { type: 'error', text: 'Chrome refused the late grouping, so it was not applied. You can apply it again.' });
+  assert.deepEqual(describeResult('apply', { ...refused, offerKept: false }),
+    { type: 'error', text: 'Chrome refused the late grouping, so it was not applied. It no longer waits. Run a cleanup again.' });
 });
 
 test('closures are set beside the number announced before the click', () => {

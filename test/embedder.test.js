@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { embedWindow, loadTable, parseTable, resetTableCache, tokenIds, urlWords } from '../src/embedder.js';
 
 const ROOT = new URL('../', import.meta.url);
@@ -13,10 +17,18 @@ const windowFixture = JSON.parse(await readFile(new URL('test/fixtures/embedder-
 const arrayBuffer = () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 const table = parseTable(arrayBuffer());
 
-// Words over 40 characters are unknown by design (a work bound); the Python
-// reference has no such cut, so those texts are compared separately.
-const overlong = text => /\S{41}/u.test(text);
+// The reference texts whose vector has no cosine to the Python reference. Every
+// other text is compared; a test below checks that both reasons still hold.
+const LONG_WORD = 'Pneumonoultramicroscopicsilicovolcanoconiosis explained';
+const NO_TOKEN = 'ภาษาไทย ข่าววันนี้';
+const EXCLUDED = new Map([
+  [LONG_WORD, 'a word of 45 characters: unknown here above 40 (a work bound), in Python above 100'],
+  [NO_TOKEN, 'no known token: both vectors are zero and have no direction']
+]);
+
+/** Cosine of two vectors; NaN when either is zero or the lengths differ, so it never passes a minimum. */
 const cosine = (a, b) => {
+  if (a.length !== b.length) return NaN;
   let dot = 0;
   let na = 0;
   let nb = 0;
@@ -25,8 +37,22 @@ const cosine = (a, b) => {
     na += a[d] * a[d];
     nb += b[d] * b[d];
   }
-  return na === 0 && nb === 0 ? 1 : dot / Math.sqrt(na * nb || 1);
+  return dot / Math.sqrt(na * nb);
 };
+
+/** The cosine of every text that is not excluded, as {text, value}; throws at the first one below 0.99. */
+function compareWithReference({ texts, vectors: expected }) {
+  assert.equal(expected.length, texts.length, 'one reference vector per text');
+  const vectors = embedWindow(table, texts.map(text => [text, '']), { idf: false });
+  const compared = [];
+  texts.forEach((text, i) => {
+    if (EXCLUDED.has(text)) return;
+    const value = cosine(vectors[i], expected[i]);
+    assert.ok(value >= 0.99, `cosine ${value} for ${JSON.stringify(text).slice(0, 60)}`);
+    compared.push({ text, value });
+  });
+  return compared;
+}
 
 test('the committed table matches its manifest and the licence file is packaged beside it', async () => {
   assert.equal(createHash('sha256').update(bytes).digest('hex'), manifest.sha256);
@@ -50,7 +76,9 @@ test('parseTable rejects damaged input with a clear error', () => {
   assert.throws(() => parseTable(badVersion.buffer), /format version 2/);
 
   assert.throws(() => parseTable(arrayBuffer().slice(0, bytes.length - 1)), /length/);
-  assert.throws(() => parseTable(new Uint8Array([...copy(), 0]).buffer), /length/);
+  const oneByteMore = new Uint8Array(bytes.length + 1);
+  oneByteMore.set(bytes);
+  assert.throws(() => parseTable(oneByteMore.buffer), /length/);
   assert.throws(() => parseTable(arrayBuffer().slice(0, 10)), /too short/);
   assert.throws(() => parseTable(new ArrayBuffer(0)), /too short/);
   assert.throws(() => parseTable('not a buffer'), /ArrayBuffer/);
@@ -68,14 +96,16 @@ test('parseTable rejects damaged input with a clear error', () => {
   assert.throws(() => parseTable(shortVocab.buffer), /length/);
 });
 
-test('token ids match the Python reference on every reference text', () => {
+test('token ids match the Python reference on every text but the one with a long word', () => {
   assert.equal(reference.texts.length, 50);
+  assert.equal(reference.ids.length, 50);
+  let compared = 0;
   reference.texts.forEach((text, i) => {
-    if (overlong(text)) return;
+    if (text === LONG_WORD) return;
     assert.deepEqual(tokenIds(table, text), reference.ids[i], `ids for ${JSON.stringify(text).slice(0, 60)}`);
+    compared++;
   });
-  const long = reference.texts.findIndex(text => text.startsWith('Pneumono'));
-  assert.deepEqual(tokenIds(table, reference.texts[long]), tokenIds(table, 'explained'));
+  assert.equal(compared, 49);
 });
 
 test('token ids match the prototype on the float model when it is available', async t => {
@@ -87,16 +117,72 @@ test('token ids match the prototype on the float model when it is available', as
   }
   const { loadModel, tokenIds: prototypeIds } = await import('../eval/lib.mjs');
   const model = loadModel(modelDir.replace(/\/[^/]+$/, ''), modelDir.replace(/^.*\//, ''));
-  for (const text of reference.texts.filter(text => !overlong(text))) assert.deepEqual(tokenIds(table, text), prototypeIds(model, text), JSON.stringify(text).slice(0, 60));
+  for (const text of reference.texts.filter(text => text !== LONG_WORD)) assert.deepEqual(tokenIds(table, text), prototypeIds(model, text), JSON.stringify(text).slice(0, 60));
 });
 
 test('plain-mean vectors have cosine of at least 0.99 to the Python reference', () => {
-  const vectors = embedWindow(table, reference.texts.map(text => [text, '']), { idf: false });
-  const cosines = vectors.map((vector, i) => (overlong(reference.texts[i]) ? 1 : cosine(vector, reference.vectors[i])));
-  const worst = Math.min(...cosines);
-  const mean = cosines.reduce((sum, value) => sum + value, 0) / cosines.length;
-  console.log(`reference cosine over ${cosines.length} texts: min ${worst.toFixed(6)} (${JSON.stringify(reference.texts[cosines.indexOf(worst)]).slice(0, 40)}), mean ${mean.toFixed(6)}`);
-  cosines.forEach((value, i) => assert.ok(value >= 0.99, `cosine ${value} for ${JSON.stringify(reference.texts[i]).slice(0, 60)}`));
+  const compared = compareWithReference(reference);
+  const worst = compared.reduce((low, row) => (row.value < low.value ? row : low));
+  const mean = compared.reduce((sum, row) => sum + row.value, 0) / compared.length;
+  console.log(`reference cosine: ${compared.length} of ${reference.texts.length} texts compared, min ${worst.value.toFixed(6)} (${JSON.stringify(worst.text).slice(0, 40)}), mean ${mean.toFixed(6)}`);
+  for (const [text, reason] of EXCLUDED) console.log(`not compared: ${JSON.stringify(text).slice(0, 40)}: ${reason}`);
+  assert.equal(compared.length, 48);
+  assert.deepEqual(reference.texts.filter(text => EXCLUDED.has(text)), [LONG_WORD, NO_TOKEN]);
+});
+
+test('a mismatched reference vector fails for every text that is compared', () => {
+  const compared = reference.texts.map((_, i) => i).filter(i => !EXCLUDED.has(reference.texts[i]));
+  compared.forEach((i, at) => {
+    const vectors = [...reference.vectors];
+    vectors[i] = reference.vectors[compared[(at + 1) % compared.length]];
+    assert.throws(() => compareWithReference({ ...reference, vectors }), error => error.message.includes(JSON.stringify(reference.texts[i]).slice(0, 60)));
+    vectors[i] = reference.vectors[i].map(() => 0);
+    assert.throws(() => compareWithReference({ ...reference, vectors }), /cosine NaN/);
+  });
+});
+
+test('the texts left out of the comparison differ from the reference for the stated reason only', () => {
+  const [long, none] = [LONG_WORD, NO_TOKEN].map(text => reference.texts.indexOf(text));
+  const [longVector, shortVector, noneVector] = embedWindow(table, [[LONG_WORD, ''], ['explained', ''], [NO_TOKEN, '']], { idf: false });
+  assert.notDeepEqual(tokenIds(table, LONG_WORD), reference.ids[long]);
+  assert.deepEqual(tokenIds(table, LONG_WORD), tokenIds(table, 'explained'));
+  assert.deepEqual(longVector, shortVector);
+  assert.deepEqual(reference.ids[none], []);
+  assert.ok(noneVector.every(value => value === 0));
+  assert.ok(reference.vectors[none].every(value => value === 0));
+});
+
+test('a failed or interrupted fixture generation leaves no temporary files and keeps the fixtures', { skip: process.platform === 'win32' }, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foldnex-generator-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const temp = path.join(dir, 'tmp');
+  fs.mkdirSync(temp);
+  const fixtures = () => ['embedder-reference.json', 'embedder-window.json'].map(name => fs.readFileSync(new URL(`test/fixtures/${name}`, ROOT), 'utf8'));
+  const before = fixtures();
+  // Each stands in for Python: arguments are -I, the script, the model, the texts and the output.
+  const run = (name, body) => {
+    const python = path.join(dir, name);
+    const seen = path.join(dir, `${name}.seen`);
+    fs.writeFileSync(python, `#!/bin/sh\n[ -s "$4" ] && echo "$4" > '${seen}'\n${body}\n`, { mode: 0o755 });
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('models/make-embedder-fixtures.mjs', ROOT)), dir, python], {
+      env: { ...process.env, TMPDIR: temp }, encoding: 'utf8', timeout: 20_000
+    });
+    assert.ok(fs.readFileSync(seen, 'utf8').startsWith(temp), `${name}: the texts were in the temporary folder`);
+    assert.deepEqual(fs.readdirSync(temp), [], `${name}: nothing is left`);
+    return result;
+  };
+  const failed = run('fails', 'echo "{" > "$5"\nexit 3');
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /exit 3/);
+  assert.equal(run('writes-half', 'echo "{" > "$5"').status, 1);
+  assert.equal(run('hung-up', 'kill -HUP $PPID\nexec sleep 10').status, 129);
+  assert.equal(run('interrupted', 'kill -INT $PPID\nexec sleep 10').status, 130);
+  assert.equal(run('terminated', 'kill -TERM $PPID\nexec sleep 10').status, 143);
+  // Python takes a moment to stop: the folder stays until it has.
+  const stopped = path.join(dir, 'stopped');
+  assert.equal(run('slow-stop', `trap 'sleep 0.3; [ -s "$4" ] && echo yes > "${stopped}"; exit 1' INT\nkill -INT $PPID\nwhile :; do sleep 0.05; done`).status, 130);
+  assert.ok(fs.existsSync(stopped), 'the folder was there until Python stopped');
+  assert.deepEqual(fixtures(), before);
 });
 
 test('embedWindow with idf gives unit vectors and matches the prototype on a fixture window', () => {

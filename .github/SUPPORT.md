@@ -19,7 +19,7 @@ Do not attach credentials, a real tab export, private titles or paths, exported 
 - Foldnex 2.1 removed Chrome Gemini Nano; a saved Nano choice now runs as Offline smart mode.
 - Private (Incognito) windows send nothing, whatever engine is selected: By task uses Offline smart mode and By site category stays local.
 - Auto-group works in By task on every engine and places tabs locally; it sends nothing. It excludes incognito and respects manually ungrouped tabs until their next navigation. Only tabs opened or navigated after enabling it are eligible.
-- **Provider request usage** counts every cleanup and synthetic connection-test request Foldnex starts, including failed and late ones. It is separate from **Last cleanup** and does not calculate provider charges. Use its clear control independently from **Clear last run**.
+- **Provider request usage** counts every cleanup and synthetic connection-test request Foldnex starts, including failed and late ones, unless Chrome's storage fails or does not answer in time. It is separate from **Last cleanup** and does not calculate provider charges. Use its clear control independently from **Clear last run**.
 - Shortcut assignments can be reviewed at `chrome://extensions/shortcuts`.
 - **Ungroup this window** removes groups. It does not restore tabs closed during duplicate cleanup.
 

@@ -27,10 +27,11 @@ const SHARES = [0.1, 0.2, 0.3, 0.5];
 const GAP = 0.03; // attach this far below a fresh plan: a new plan is worth a request
 const NONE = -Infinity;
 const BASE_GRID = [NONE, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8];
+const MIN_WINDOWS = 2; // leave-one-window-out needs another complete window to choose a threshold on
 const WORDS_PRODUCT_NOTE = 'product attach not available yet';
 
 const thetaLabel = theta => (theta === NONE ? 'none' : String(theta));
-const meanOf = values => values.reduce((a, b) => a + b, 0) / (values.length || 1);
+const meanOf = values => values.reduce((a, b) => a + b, 0) / values.length; // nothing measured is NaN, not a score of 0
 const round = value => (typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 1e4) / 1e4 : value);
 const deep = value => {
   if (Array.isArray(value)) return value.map(deep);
@@ -254,10 +255,10 @@ function summarise(list) {
   const out = { windows: byWindow.size };
   for (const key of METRICS) out[key] = meanOf([...byWindow.values()].map(rs => meanOf(rs.map(r => r[key]))));
   for (const key of COUNTS) out[key] = list.reduce((sum, r) => sum + r[key], 0);
-  out.right_share = out.right / (out.tasked_hidden || 1);
-  out.elsewhere_share = out.elsewhere / (out.tasked_hidden || 1);
-  out.out_share = out.out / (out.tasked_hidden || 1);
-  out.loose_attached_share = out.loose_attached / (out.loose_hidden || 1);
+  out.right_share = out.right / out.tasked_hidden;
+  out.elsewhere_share = out.elsewhere / out.tasked_hidden;
+  out.out_share = out.out / out.tasked_hidden;
+  out.loose_attached_share = out.loose_attached / out.loose_hidden;
   return out;
 }
 
@@ -300,6 +301,13 @@ for (const channel of CHANNELS) {
   if (droppedChannels.has(channel.id)) continue;
   const objectives = objective(channel.id);
   const complete = [...objectives.keys()];
+  if (complete.length < MIN_WINDOWS) {
+    decisions[channel.id] = {
+      windows: complete.length, modal_theta: null,
+      sentence: `${channel.id}: no threshold is recommended. ${complete.length} of ${names.length} windows ${complete.length === 1 ? 'has' : 'have'} a plan for every share, and the choice needs at least ${MIN_WINDOWS}.`
+    };
+    continue;
+  }
   const mean = (list, ti) => meanOf(list.map(name => objectives.get(name)[ti]));
   const inSample = GRID.map((theta, ti) => mean(complete, ti));
   const argmax = values => values.reduce((best, value, i) => (value > values[best] + 1e-12 ? i : best), 0);
@@ -404,11 +412,12 @@ function markdown(r) {
   for (const [id, d] of Object.entries(r.decisions)) {
     lines.push(`- ${d.sentence}`);
   }
-  lines.push('', '| Channel | Most-chosen threshold | Folds | Held-out F1 | Loose attached | Smallest share past the gap |', '| --- | ---: | ---: | ---: | ---: | ---: |');
-  for (const [id, d] of Object.entries(r.decisions)) {
+  const chosen = Object.entries(r.decisions).filter(([, d]) => d.modal_theta !== null);
+  if (chosen.length) lines.push('', '| Channel | Most-chosen threshold | Folds | Held-out F1 | Loose attached | Smallest share past the gap |', '| --- | ---: | ---: | ---: | ---: | ---: |');
+  for (const [id, d] of chosen) {
     lines.push(`| ${id} | ${d.modal_theta} | ${d.chosen.find(c => c.theta === d.modal_theta).chosen} of ${d.windows} | ${f(d.held_out_mean_all_f1)} | ${pct(d.loose_attached_share_at_modal)} | ${d.smallest_share_past_gap === null ? 'none up to 50%' : pct(d.smallest_share_past_gap)} |`);
   }
-  for (const [id, d] of Object.entries(r.decisions)) {
+  for (const [id, d] of chosen) {
     lines.push('', `Threshold choices, ${id}: ${d.chosen.filter(c => c.chosen).map(c => `${c.theta} x${c.chosen}`).join(', ')}.`, '');
     lines.push('| Hidden | Fresh plan | Attached at ' + d.modal_theta + ' | Gap | Left out | Gap, left out | Loose attached | Task tabs right / elsewhere / out |', '| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
     for (const s of d.per_share) lines.push(`| ${pct(s.share)} | ${f(s.fresh_all)} | ${f(s.attach_all)} | ${f(s.gap)} | ${f(s.left_out_all)} | ${f(s.left_out_gap)} | ${pct(s.loose_attached_share)} | ${pct(s.right_share)} / ${pct(s.elsewhere_share)} / ${pct(s.out_share)} |`);

@@ -76,6 +76,18 @@ test('ordinary windows retain shared session coordination and adjacent update re
   assert.ok(calls.set.every(call => call.area === 'session'));
 });
 
+test('the record of a refused update is dropped, and what the strip shows stays the starting point', async () => {
+  for (const incognito of [false, true]) {
+    const { session } = installStorage();
+    const state = await freshState();
+    await state.markProgrammaticGroupUpdate(74, 'Recipes', { incognito, color: 'blue', shownTitle: 'Dinner' });
+    await state.retireProgrammaticGroupUpdate(74, { incognito });
+    assert.equal(await state.consumeProgrammaticGroupUpdate({ id: 74, title: 'Recipes', color: 'blue' }, { incognito }), false);
+    assert.equal(await state.getGroupTitleBaseline(74, { incognito }), 'Dinner');
+    assert.deepEqual(session, incognito ? {} : { foldnex_group_title_baseline_74: 'Dinner' });
+  }
+});
+
 test('a private expected title waits out other titles, is consumed once and expires', async () => {
   const { calls } = installStorage();
   const state = await freshState();

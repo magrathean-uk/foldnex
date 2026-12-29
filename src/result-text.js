@@ -38,17 +38,23 @@ export const isReusedResult = result => REUSED_SOURCES.has(result?.source);
 /**
  * The closures Chrome confirmed, beside the number announced before the click
  * (`expectedClosures`, when one was) if the two differ. Refused tabs were asked
- * to close and did not: Chrome refused, or the page asked first.
+ * to close and did not: Chrome refused, or the page asked first. Of unknown
+ * ones Chrome did not say whether they closed.
  */
-function closures({ duplicateTabsClosed, duplicateTabsRefused, expectedClosures }) {
+function closures({ duplicateTabsClosed, duplicateTabsRefused, duplicateTabsUnknown, expectedClosures }) {
   const closed = whole(duplicateTabsClosed);
   const refused = whole(duplicateTabsRefused);
+  const unknown = whole(duplicateTabsUnknown);
   const announced = Number.isInteger(expectedClosures) ? expectedClosures : closed;
   const lead = closed > 0 ? ` Closed ${plural(closed, 'duplicate tab', 'duplicate tabs')}` : ' Closed no duplicate tabs';
-  if (refused > 0) {
-    return `${lead} (${announced > closed ? `${announced} expected; ` : ''}`
-      + `${plural(refused, 'tab', 'tabs')} did not close when asked and ${refused === 1 ? 'stays' : 'stay'} open`
-      + `${announced - closed - refused > 0 ? '; the rest were left open' : ''}).`;
+  if (refused > 0 || unknown > 0) {
+    const parts = [
+      announced > closed ? `${announced} expected` : '',
+      refused > 0 ? `${plural(refused, 'tab', 'tabs')} did not close when asked and ${refused === 1 ? 'stays' : 'stay'} open` : '',
+      unknown > 0 ? `Chrome did not say whether ${unknown === 1 ? '1 more' : `${unknown} more`} closed` : '',
+      announced - closed - refused - unknown > 0 ? 'the rest were left open' : ''
+    ];
+    return `${lead} (${parts.filter(Boolean).join('; ')}).`;
   }
   if (announced > closed) return `${lead} (${announced} expected; the rest changed or were protected, so they stay open).`;
   if (closed > announced) return `${lead} (${closed - announced} more than announced).`;
@@ -109,18 +115,23 @@ function upkeepLine(r) {
 function shortfall(r) {
   const created = whole(r.groupsCreated);
   const total = Math.max(whole(r.groupsAttempted), created);
-  const unnamed = whole(r.titlesFailed);
-  const loose = whole(r.unplacedTabs) - whole(r.ungroupFailed);
+  // Chrome refused the name and colour: a group that was there keeps those it had.
+  const notUpdated = Math.min(whole(r.titlesKept), whole(r.titlesFailed));
+  const unnamed = whole(r.titlesFailed) - notUpdated;
+  // Tabs that Chrome refused are named on their own, and the upkeep line has its own count.
+  const loose = whole(r.unplacedTabs) - whole(r.ungroupFailed) - whole(r.upkeepFailed);
+  const byUpkeep = r.source === 'plan-upkeep' && total <= created;
   const missing = [
     unnamed > 0 ? `${plural(unnamed, 'group has', 'groups have')} no name yet.` : '',
+    notUpdated > 0 ? `${plural(notUpdated, 'group', 'groups')} could not be updated.` : '',
     whole(r.upkeepFailed) > 0 ? `${plural(whole(r.upkeepFailed), 'new tab', 'new tabs')} could not be added.` : '',
     whole(r.ungroupFailed) > 0 ? `${plural(whole(r.ungroupFailed), 'tab', 'tabs')} could not be ungrouped.` : '',
-    r.source !== 'plan-upkeep' && loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped.` : ''
+    !byUpkeep && loose > 0 ? `${plural(loose, 'tab', 'tabs')} left ungrouped.` : ''
   ].filter(Boolean);
   let lead = '';
   if (total > created && created === 0 && r.source === 'plan-upkeep') lead = 'The groups already here were kept.';
   else if (total > created) lead = created > 0 ? `${created} of ${total} groups placed.` : 'Chrome refused the grouping, so no groups were created.';
-  else if (r.source === 'plan-upkeep') lead = upkeepLine(r);
+  else if (byUpkeep) lead = upkeepLine(r);
   else if (created > 0) lead = `${groupsPhrase(created)} placed.`;
   if (total <= created && missing.length === 0) missing.push('Chrome did not make every change.');
   return [lead, ...missing].filter(Boolean).join(' ');
@@ -167,7 +178,9 @@ function describeApply(r) {
   if (r.reason === 'changed') return { type: 'warning', text: 'The window changed, so the late grouping was dropped. Run a cleanup again.' };
   if (r.reason === 'settings-changed') return { type: 'warning', text: 'The late grouping was made with another engine, model or strategy. Switch back to apply it.' };
   if (r.reason === 'failed' || r.outcome === 'partial' || r.outcome === 'failed') {
-    if (groups === 0) return { type: 'error', text: 'Chrome refused the late grouping, so it was not applied. You can apply it again.' };
+    if (groups === 0) {
+      return { type: 'error', text: `Chrome refused the late grouping, so it was not applied. ${r.offerKept ? 'You can apply it again.' : 'It no longer waits. Run a cleanup again.'}` };
+    }
     return { type: 'warning', text: `${shortfall(r)} ${r.offerKept ? 'Apply again to finish.' : 'Run a cleanup again to finish.'}` };
   }
   if (r.success === false || r.reason) return { type: 'warning', text: 'No late grouping is waiting for this window.' };

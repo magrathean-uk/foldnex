@@ -1,6 +1,7 @@
 // Shared by the Phase 1 scripts (run-provider --matrix, run-engine, report-phase1). Not product code.
 // The plan request itself comes from src/ai-engine.js; this file only holds the
 // recording format: one unit per window and repeat, in the format the Phase 0 tooling reads.
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { MAX_GROUPS } from '../src/group-policy.js';
@@ -17,6 +18,17 @@ export function planRequest(tabs) {
 /** Output budget requested for a window: the Phase 0 formula. The product adds room for a model that thinks (planRequestBudget in src/ai-engine.js). */
 export const planOutputBudget = count => Math.max(1024, 400 + 12 * count);
 
+/**
+ * The most a plan request can cost, for a cap that is checked before it is sent: the prompt's and
+ * the schema's characters / 2 as input tokens, which is an estimate, and the whole output limit.
+ * `prices` are USD per million tokens, [input, output].
+ */
+export function planCostBound(tabs, maxTokens, [priceIn, priceOut]) {
+  const { system, user, schema } = planRequest(tabs);
+  const input = Math.ceil((system.length + user.length + JSON.stringify(schema).length) / 2);
+  return (input * priceIn + maxTokens * priceOut) / 1e6;
+}
+
 /** Pairwise F1 of assignment b against assignment a over all tabs (a is the reference). */
 export function agreement(a, b, tabs) {
   let tp = 0; let fp = 0; let fn = 0;
@@ -31,13 +43,13 @@ export function agreement(a, b, tabs) {
   return (2 * p * r) / (p + r || 1);
 }
 
-/** What an answer {folders:[{name, ids}]} contains: assignment, groups and raw id problems. */
+/** What an answer {folders:[{name, ids}]} contains: assignment, groups and raw id problems. No answer makes it throw: a run would lose the windows it has paid for. */
 export function readAnswer(answer, tabs) {
   const plan = readPlan(answer, tabs);
   let invalid = 0; let duplicates = 0;
   const seen = new Set();
   for (const folder of Array.isArray(answer?.folders) ? answer.folders : []) {
-    for (const id of folder?.ids || []) {
+    for (const id of Array.isArray(folder?.ids) ? folder.ids : []) {
       if (!Number.isInteger(id) || id < 0 || id >= tabs.length) invalid++;
       else if (seen.has(id)) duplicates++;
       else seen.add(id);
@@ -90,7 +102,8 @@ export function stabilityOf(units, windows) {
 /** Strip the in-memory assignment before a unit is written. */
 export const forFile = ({ _assignment, ...unit }) => unit;
 
-export const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+/** The start of a run in its file names: the second, and a random part because two runs can start in the same second. */
+export const stamp = () => `${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}-${randomBytes(4).toString('hex')}`;
 
 export function writeRun(dir, name, run) {
   fs.mkdirSync(dir, { recursive: true });

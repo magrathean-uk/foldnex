@@ -369,6 +369,21 @@ test('matching cloud authentication failure is historical, actionable, and never
   assert.equal(popup.byId('engineNote').classList.contains('hidden'), true);
 });
 
+test('a failed last run claims a grouping on this device only as far as Chrome took it', async () => {
+  const note = async outcome => (await openPopup({
+    sync: { provider: 'openai', openaiModel: 'selected-model', setupChoice: 'cloud' },
+    local: {
+      openaiApiKey: 'synthetic-key',
+      foldnex_last_run: { provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'timeout', outcome }
+    }
+  })).byId('engineNoteAction').textContent;
+  assert.match(await note('complete'), /\. The tabs were grouped on this device instead\. Try again/);
+  assert.match(await note('partial'), /\. Chrome took only part of the grouping made on this device\. Try again/);
+  const refused = await note('failed');
+  assert.match(refused, /\. Chrome also refused the grouping made on this device\. Try again/);
+  assert.doesNotMatch(refused, /instead/);
+});
+
 test('another provider or site cleanup cannot mark the selected cloud engine as failed', async () => {
   for (const run of [
     { provider: 'gemini_api', model: 'selected-model', strategy: 'task' },
@@ -499,6 +514,51 @@ test('finding 9: an announced offer is shown only after the verified lookup conf
   popup.deliver({ type: 'PLAN_OFFER_READY', windowId: 43 });
   await sleep(10);
   assert.equal(popup.byId('planOffer').classList.contains('hidden'), false);
+});
+
+test('an announced late grouping that cannot be looked up is not called failed, and Check again settles it', async () => {
+  for (const [offer, message, hidden] of [
+    [{ windowId: 45, groups: 2, createdAt: 3 }, 'The late grouping is ready below.', false],
+    [null, 'The late grouping did not come through; the local grouping stays.', true]
+  ]) {
+    let lookup = { ok: true, offer: null };
+    const popup = await openPopup({
+      sync: { provider: 'openai', setupChoice: 'cloud' },
+      activeWindowId: 45,
+      groupingResult: { success: true, outcome: 'complete', groupsCreated: 2, planPending: true, source: 'plan-pending', provider: 'openai' },
+      reply: request => (request.type === 'GET_PLAN_OFFER' ? lookup : undefined)
+    });
+    const isHidden = id => popup.byId(id).classList.contains('hidden');
+    await popup.byId('btnGroupTabs').click();
+    assert.match(popup.byId('statusMessage').textContent, /still answering/);
+
+    lookup = { ok: false, offer: null };
+    popup.deliver({ type: 'PLAN_OFFER_READY', windowId: 45 });
+    await sleep(10);
+    assert.equal(popup.byId('statusMessage').textContent, 'The model has answered, but its grouping could not be checked. Use Check again below.');
+    assert.deepEqual([isHidden('planOffer'), isHidden('btnApplyPlan'), isHidden('btnRetryOffer')], [false, true, false]);
+    await popup.byId('btnRetryOffer').click();
+    await sleep(10);
+    assert.match(popup.byId('statusMessage').textContent, /could not be checked/, 'a second failure changes nothing');
+
+    lookup = { ok: true, offer };
+    await popup.byId('btnRetryOffer').click();
+    await sleep(10);
+    assert.equal(popup.byId('statusMessage').textContent, message);
+    assert.deepEqual([isHidden('planOffer'), isHidden('btnApplyPlan')], [hidden, false]);
+  }
+
+  // A request that failed is reported with its reason, whatever the lookup says.
+  const failed = await openPopup({
+    sync: { provider: 'openai', setupChoice: 'cloud' },
+    activeWindowId: 45,
+    groupingResult: { success: true, outcome: 'complete', groupsCreated: 2, planPending: true, source: 'plan-pending', provider: 'openai' },
+    reply: request => (request.type === 'GET_PLAN_OFFER' ? { ok: false, offer: null } : undefined)
+  });
+  await failed.byId('btnGroupTabs').click();
+  failed.deliver({ type: 'PLAN_OFFER_FAILED', windowId: 45, code: 'quota', httpStatus: 429 });
+  await sleep(10);
+  assert.match(failed.byId('statusMessage').textContent, /did not come through \(the engine's quota is used up, HTTP 429\)/);
 });
 
 test('finding 14: a private window\'s popup reads no offer', async () => {
@@ -926,6 +986,85 @@ test('fresh OpenAI dropdown opens its setup without changing the active engine',
   assert.equal(popup.sync.provider, 'offline');
   assert.equal(select.value, 'offline');
   assert.ok(popup.created.some(({ url }) => url.endsWith('options/options.html#openai')));
+});
+
+/** Change one of the popup's engine controls as a person does. */
+async function choose(element, values) {
+  Object.assign(element, values);
+  await Promise.all(element.listeners.change.map(listener => listener({ target: element })));
+}
+
+test('a preference that Chrome refuses to save returns to the stored value, and the popup stays usable', async () => {
+  const popup = await openPopup({ sync: { provider: 'offline', setupChoice: 'offline', groupingStrategy: 'task' }, local: { groqApiKey: 'synthetic-key' } });
+  const strategies = popup.root.querySelectorAll('input[name="groupingStrategy"]');
+  const strategy = value => strategies.find(input => input.value === value);
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+  globalThis.chrome.storage.sync.set = async () => { throw new Error('quota'); };
+
+  strategy('task').checked = false;
+  await choose(strategy('site'), { checked: true });
+  assert.deepEqual(strategies.filter(input => input.checked).map(input => input.value), ['task']);
+  assert.match(popup.byId('statusMessage').textContent, /^Could not save this choice/);
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+
+  await choose(popup.byId('providerSelect'), { value: 'groq' });
+  assert.equal(popup.byId('providerSelect').value, 'offline');
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+
+  await choose(popup.byId('toggleOneClickMode'), { checked: true });
+  assert.equal(popup.byId('toggleOneClickMode').checked, false);
+  assert.equal(popup.byId('toggleOneClickMode').disabled, false);
+});
+
+test('the notice says where an engine was chosen when Chrome refuses only the record of this computer', async () => {
+  const popup = await openPopup({
+    sync: { provider: 'offline', setupChoice: 'offline', groupingStrategy: 'task' },
+    local: { groqApiKey: 'synthetic-key', foldnex_engine_here_v1: { provider: 'offline', groupingStrategy: 'task' } }
+  });
+  const { local, sync } = globalThis.chrome.storage;
+  const { set } = local;
+  const notice = () => popup.byId('engineNoticeText').textContent;
+  local.set = async values => { if (values.foldnex_engine_here_v1) throw new Error('synthetic write failure'); return set(values); };
+  await choose(popup.byId('providerSelect'), { value: 'groq' });
+  await sleep(20);
+  assert.match(notice(), /^Groq is saved for By task, but Chrome did not store that it was chosen on this computer/);
+
+  const strategies = popup.root.querySelectorAll('input[name="groupingStrategy"]');
+  const pick = value => { strategies.forEach(input => { input.checked = input.value === value; }); return choose(strategies.find(input => input.value === value), { checked: true }); };
+  await pick('site');
+  await sleep(20);
+  assert.equal(notice(), '');
+  await pick('task');
+  await sleep(20);
+  assert.match(notice(), /^Groq is saved for By task, but Chrome did not store/);
+
+  // Another computer changes the engine and changes it back: that choice was not made here.
+  await sync.set({ provider: 'offline' });
+  await sleep(20);
+  await sync.set({ provider: 'groq' });
+  await sleep(20);
+  assert.match(notice(), /^Groq was chosen for By task on another computer/);
+});
+
+test('when the stored preference cannot be read either, the popup shows no unsaved choice and offers Retry', async () => {
+  const popup = await openPopup({ sync: { provider: 'offline', setupChoice: 'offline', groupingStrategy: 'task' }, local: { groqApiKey: 'synthetic-key' } });
+  const { sync } = globalThis.chrome.storage;
+  const { get, set } = sync;
+  sync.set = sync.get = async () => { throw new Error('synthetic storage failure'); };
+  await choose(popup.byId('providerSelect'), { value: 'groq' });
+  assert.equal(popup.byId('providerSelect').value, 'offline');
+  assert.equal(popup.byId('btnGroupTabs').disabled, true);
+  assert.match(popup.byId('decisionWindow').textContent, /^Could not read the engine settings/);
+  assert.equal(popup.byId('btnRetryScan').classList.contains('hidden'), false);
+  await choose(popup.byId('toggleOneClickMode'), { checked: true });
+  assert.equal(popup.byId('toggleOneClickMode').checked, false);
+  assert.equal(popup.byId('toggleOneClickMode').disabled, true);
+
+  Object.assign(sync, { get, set });
+  await popup.byId('btnRetryScan').click();
+  await sleep(20);
+  assert.equal(popup.byId('btnGroupTabs').disabled, false);
+  assert.equal(popup.byId('toggleOneClickMode').disabled, false);
 });
 
 test('saved or explicitly cleared OpenAI configurations select immediately', async () => {
@@ -1990,6 +2129,85 @@ test('with nothing to close or group the button is off, says so once, and comes 
   // One tab and its copy: closing is something to do.
   const copies = await openPopup({ windowTabs: [syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a')] });
   assert.equal(copies.byId('btnGroupTabs').disabled, false);
+});
+
+test('the list of groups follows a tab that changes groups, from one read of the tabs, and another window costs none', async () => {
+  const windowTabs = [1, 2, 3].map(id => syntheticTab(id, `https://example.test/${id}`, { active: id === 1, groupId: id === 3 ? 8 : 7 }));
+  const groups = [{ id: 7, windowId: 1, title: 'Bread', color: 'blue' }, { id: 8, windowId: 1, title: 'Hiking', color: 'green' }];
+  const popup = await openPopup({ windowTabs, groups });
+  const rows = () => popup.byId('groupList').children.map(row => row.children.slice(1, 3).map(part => part.textContent).join(' '));
+  assert.deepEqual(rows(), ['Bread 2', 'Hiking 1']);
+  const count = { tabs: 0, groups: 0 };
+  for (const [area, name] of [[chrome.tabs, 'tabs'], [chrome.tabGroups, 'groups']]) {
+    const { query } = area;
+    area.query = async details => { count[name]++; return query(details); };
+  }
+
+  popup.fireTab('onUpdated', 9, { groupId: 5 }, { id: 9, windowId: 2 });
+  await sleep(250);
+  assert.deepEqual(count, { tabs: 0, groups: 0 });
+
+  windowTabs[1].groupId = 8;
+  popup.fireTab('onUpdated', 2, { groupId: 8 }, { id: 2, windowId: 1 });
+  popup.fireTab('onUpdated', 2, { title: 'Two' }, { id: 2, windowId: 1 });
+  await until(() => rows()[0] === 'Bread 1');
+  assert.deepEqual(rows(), ['Bread 1', 'Hiking 2']);
+  assert.deepEqual(count, { tabs: 1, groups: 1 });
+
+  // A tab that closes takes its group with it.
+  windowTabs.splice(0, 1);
+  windowTabs[0].active = true;
+  popup.fireTab('onRemoved', 1, { windowId: 1 });
+  await until(() => rows().length === 1);
+  assert.deepEqual(rows(), ['Hiking 2']);
+  assert.match(popup.byId('groupSummary').textContent, /^1 group now · 2 tabs$/);
+});
+
+test('a popup page moved to another window does not count that window\'s tabs in the groups of its own', async () => {
+  const windowTabs = [1, 2, 3].map(id => syntheticTab(id, `https://example.test/${id}`, { active: id === 1, groupId: 7 }));
+  const popup = await openPopup({ windowTabs, groups: [{ id: 7, windowId: 1, title: 'Bread', color: 'blue' }] });
+  const { query } = chrome.tabs;
+  // Its own tab is in window 2 now.
+  chrome.tabs.query = async details => (details.currentWindow ? [syntheticTab(9, 'https://example.test/9', { active: true, windowId: 2 })] : query(details));
+  let read = false;
+  const groupQuery = chrome.tabGroups.query;
+  chrome.tabGroups.query = async details => { read = true; return groupQuery(details); };
+  windowTabs.pop();
+  popup.fireTab('onDetached', 3, { oldWindowId: 1 });
+  await until(() => read);
+  await sleep(20);
+  assert.match(popup.byId('groupSummary').textContent, /^1 group now · 2 tabs$/);
+});
+
+test('a tab event still counts when the read that should cover it fails', async () => {
+  const scan = {};
+  const windowTabs = [1, 2].map(id => syntheticTab(id, `https://example.test/${id}`, { active: id === 1 }));
+  const popup = await openPopup({ windowTabs, scan, groupingResult: { source: 'local', groupsCreated: 1 },
+    // A tab opens as the cleanup ends, and the read after it fails.
+    reply: message => {
+      if (message.type === 'TRIGGER_GROUPING') {
+        windowTabs.push(syntheticTab(3, 'https://example.test/3'));
+        popup.fireTab('onCreated', { id: 3, windowId: 1 });
+        scan.mode = 'fail';
+      }
+      return undefined;
+    } });
+  await popup.byId('btnGroupTabs').click();
+  assert.equal(popup.byId('tabCountLabel').textContent, 'Tabs unavailable');
+  scan.mode = null;
+  await until(() => popup.byId('tabCountLabel').children[0]?.textContent === '3');
+  assert.equal(popup.byId('tabCountLabel').children[0].textContent, '3');
+});
+
+test('a changed rule makes the popup read nothing, and a new last cleanup still shows', async () => {
+  const popup = await openPopup({ local: { foldnex_last_run: { timestamp: Date.now() - 3 * 3600_000, groupsCreated: 2, source: 'local' } } });
+  assert.match(popup.byId('statLastGrouped').textContent, /3 h ago/);
+  const before = popup.reads.length;
+  await chrome.storage.local.set({ foldnex_learned_rules: [] });
+  await sleep(20);
+  assert.equal(popup.reads.length, before);
+  await chrome.storage.local.set({ foldnex_last_run: { timestamp: Date.now(), groupsCreated: 3, source: 'local' } });
+  await until(() => /just now/.test(popup.byId('statLastGrouped').textContent));
 });
 
 test('the register opens from its summary and keeps the user\'s choice when it refreshes', async () => {
