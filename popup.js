@@ -2,7 +2,7 @@
  * Foldnex - Popup Interface Controller
  */
 
-import { LearningCache, PlanOfferStore } from './src/cache-engine.js';
+import { PlanOfferStore } from './src/cache-engine.js';
 import { describeEngineElsewhere } from './src/effective-behaviour.js';
 import { describeCommand } from './src/shortcuts.js';
 import {
@@ -420,14 +420,19 @@ function coalesced(name, task, queued) {
 /**
  * Refresh current tab count. The action waits for this read; a slow read
  * offers Retry and a failed one says so, never "ready". A `quiet` read follows
- * a tab event: the action stays as it is until the new facts are in.
+ * a tab event: the action stays as it is until the new facts are in. Returns the
+ * tabs it read, or null when it failed or a later read has taken over.
  */
 async function refreshTabCount({ quiet = false } = {}) {
   const revision = ++scanRevision;
+  // This read covers every tab event before it, unless it fails.
+  const due = rescanTimer !== null;
+  clearTimeout(rescanTimer);
+  rescanTimer = null;
   if (!quiet) setReady('scan', 'pending');
   try {
     const tabs = await chrome.tabs.query({ currentWindow: true });
-    if (revision !== scanRevision) return;
+    if (revision !== scanRevision) return null;
     const facts = summariseWindow(tabs);
     tabCountLabel.textContent = '';
     if (facts.closing === 0 && facts.groupableAfter < 2) {
@@ -445,26 +450,34 @@ async function refreshTabCount({ quiet = false } = {}) {
     }
     windowFacts = facts;
     setReady('scan', 'ok');
+    return tabs;
   } catch (err) {
-    if (revision !== scanRevision) return;
+    if (due) windowTabsChanged(popupWindowId);
+    if (revision !== scanRevision) return null;
     windowFacts = null;
     tabCountLabel.textContent = 'Tabs unavailable';
     setReady('scan', 'failed');
+    return null;
   }
+}
+
+/** The tab count and the list of groups, from one read of the tabs. */
+async function refreshWindowView(options) {
+  await renderGroupRegister(popupWindowId, await refreshTabCount(options));
 }
 
 // Tab events come in bursts while a window loads: one scan follows each this long after its first.
 const RESCAN_DELAY_MS = 200;
 let rescanTimer = null;
 
-/** The tabs of a window changed: count again, so that the line says what a click would close now. */
+/** The tabs of a window changed: read them again, so that the line says what a click would close now and the list shows the groups as they are. */
 function windowTabsChanged(windowId) {
   if (!Number.isInteger(windowId) || windowId !== popupWindowId || rescanTimer !== null) return;
   rescanTimer = setTimeout(() => {
     rescanTimer = null;
     // An operation in this window is followed by a scan of its own.
     if (ownActionRunning || operationView.active) return;
-    coalesced('tabs', () => refreshTabCount({ quiet: true }));
+    coalesced('tabs', () => refreshWindowView({ quiet: true }));
   }, RESCAN_DELAY_MS);
 }
 
@@ -699,7 +712,7 @@ function groupRow(title, color, tabCount) {
   return row;
 }
 
-/** The window's groups, when the popup opens and after each action. */
+/** The window's groups, when the popup opens, after each action and when its tabs change. */
 const REGISTER_OPEN_MAX = 3;
 let registerChoice = null; // the user's own open/closed choice, kept across refreshes
 let registerRevision = 0; // only the latest read may draw the register
@@ -709,13 +722,14 @@ function setRegisterOpen(open) {
   groupList.classList.toggle('hidden', !open);
 }
 
-async function renderGroupRegister(windowId) {
+/** `readTabs` are tabs the caller has just read, used if they are this window's: the popup page can be moved to another one. */
+async function renderGroupRegister(windowId, readTabs = null) {
   if (!Number.isInteger(windowId) || !chrome.tabGroups?.query) return;
   const revision = ++registerRevision;
   try {
     const [groups, tabs] = await Promise.all([
       chrome.tabGroups.query({ windowId }),
-      chrome.tabs.query({ windowId })
+      readTabs?.every(tab => tab.windowId === windowId) ? readTabs : chrome.tabs.query({ windowId })
     ]);
     if (revision !== registerRevision) return;
     const counts = new Map();
@@ -1310,10 +1324,9 @@ function renderOperation({ ended = false } = {}) {
   }
   // Whatever its result, an operation can have closed or moved tabs.
   if (isNew || ended) {
-    refreshTabCount();
     refreshStats();
     // Read even after an ungroup: groups may have been made since, and none hides the register.
-    renderGroupRegister(popupWindowId);
+    refreshWindowView();
   }
 }
 
@@ -1404,10 +1417,9 @@ async function runCleanup({ fresh = false } = {}) {
   const event = planEventDuringCleanup;
   planEventDuringCleanup = null;
   await Promise.all([
-    refreshTabCount(),
+    refreshWindowView(),
     refreshEngineStatus(),
     refreshStats(),
-    renderGroupRegister(popupWindowId),
     // A late plan announced or failed before the answer: settle from the verified lookup.
     event && settlePlan(popupWindowId, event).catch(() => {})
   ]);
@@ -1431,9 +1443,8 @@ btnApplyPlan.addEventListener('click', async () => {
   if (!mayWait) showPlanOffer(false);
   showResult('apply', facts);
   await Promise.all([
-    refreshTabCount(),
+    refreshWindowView(),
     refreshStats(),
-    renderGroupRegister(popupWindowId),
     mayWait && refreshPlanOffer(popupWindowId).catch(() => {})
   ]);
 });
@@ -1487,10 +1498,12 @@ btnUngroup.addEventListener('click', async () => {
   }
   const facts = answerFacts(answer);
   showResult('ungroup', facts);
-  refreshTabCount();
   // Groups that remain are listed; a complete ungroup leaves none.
-  if (facts.outcome === 'partial' || facts.outcome === 'failed') renderGroupRegister(popupWindowId);
-  else hideGroupRegister();
+  if (facts.outcome === 'partial' || facts.outcome === 'failed') refreshWindowView();
+  else {
+    refreshTabCount();
+    hideGroupRegister();
+  }
 });
 
 // Event: Provider changed
@@ -1611,7 +1624,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     if (runChanged || Object.keys(changes).some(key => key === 'geminiApiKey' || key === 'openaiOAuthToken' || key.endsWith('ApiKey'))) {
       refreshEngineStatusSoon();
     }
-    if (changes[LearningCache.STORAGE_KEY] || runChanged || changes[RUN_CLEARED_KEY]) {
+    if (runChanged || changes[RUN_CLEARED_KEY]) {
       refreshStats();
     }
   }

@@ -593,9 +593,10 @@ async function recallToolbar() {
  * are), and one whose offer is gone, stale or private goes back to the direct
  * click. The waiting badge follows the offer in both modes; popup mode leaves
  * checking (and dropping) a stale offer to the popup, except after a worker
- * start, which must not bring its badge back. `windowId` adds one window to
- * those known to have an offer. Serialised, and left alone while an operation
- * runs. An offer lookup that fails changes nothing and is tried again.
+ * start, which must not bring its badge back. With `windowId` only that window
+ * is looked up, beside any whose check is still due; without it, every window
+ * known to have an offer. Serialised, and left alone while an operation runs.
+ * An offer lookup that fails changes nothing and is tried again.
  */
 function checkToolbar(windowId) {
   if (Number.isInteger(windowId) && !offerChecks.has(windowId)) offerChecks.set(windowId, false);
@@ -605,7 +606,8 @@ function checkToolbar(windowId) {
     await followToolbarMode(direct).catch(err => {
       console.warn('[Foldnex] Could not set the toolbar mode on every tab:', err?.message);
     });
-    const checks = new Map([...[...offerWindows].map(id => [id, false]), ...offerChecks]);
+    const known = Number.isInteger(windowId) ? [] : [...offerWindows];
+    const checks = new Map([...known.map(id => [id, false]), ...offerChecks]);
     offerChecks.clear();
     for (const [id, verify] of checks) {
       let offered = false;
