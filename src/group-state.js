@@ -70,6 +70,12 @@ export async function markProgrammaticGroupUpdate(groupId, title, options) {
   await chrome.storage.session.set({ [expectedKey(groupId)]: expected, [baselineKey(groupId)]: shownTitle });
 }
 
+/** Drop the record of an update that Chrome refused, or the same title given by the person would pass for it. */
+export async function retireProgrammaticGroupUpdate(groupId, options) {
+  if (await usePrivateState(groupId, options)) privateExpectedUpdates.delete(groupId);
+  else await chrome.storage.session.remove(expectedKey(groupId));
+}
+
 /**
  * Whether an event shows the recorded update. If it does, the title and colour
  * become the baseline and the record is spent; any other event leaves it for

@@ -16,6 +16,9 @@ This changelog summarises source changes. A version entry does not establish Chr
 - A key that a provider repeats in an error message is removed from that message.
 - **Clear last run** in Settings stays cleared when a late answer ends at the same moment, and the popup keeps the results of the eight windows that were worked on last.
 - When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
+- When a duplicate stays open after all, only the tabs that Foldnex moved into its group leave it again, and not one that you have moved since.
+- A new tab that Chrome cannot read for a moment is no longer forgotten: it is read again, or reported as not added and tried by the next cleanup.
+- A name you give a group just after Chrome refused Foldnex the same name is remembered as yours.
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
 - The list of groups in an open popup follows tabs that join, leave or change a group, and a tab event makes Foldnex look again only at the late grouping of its own window.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.

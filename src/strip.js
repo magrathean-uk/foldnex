@@ -5,7 +5,7 @@
  */
 
 import { CHROME_GROUP_COLORS, MAX_GROUPS } from './group-policy.js';
-import { markProgrammaticGroupUpdate } from './group-state.js';
+import { markProgrammaticGroupUpdate, retireProgrammaticGroupUpdate } from './group-state.js';
 import { isLockedGroup, isReviewGroup, REVIEW_GROUP_NAME } from './planner.js';
 
 // A change refused while the user drags a tab is tried again this often, up to
@@ -91,10 +91,9 @@ export function isDragRefusal(err) {
   return /tabs cannot be (?:edited|queried) right now|user may be dragging a tab/i.test(String(err?.message || ''));
 }
 
-/** For a failed tab read: null for a closed tab; a drag refusal is thrown on, as the tab still exists. */
-function goneUnlessDragged(err) {
-  if (isDragRefusal(err)) throw err;
-  return null;
+/** After a refused title or colour. If the record cannot be dropped either, it expires. */
+async function forgetRefusedUpdate(groupId, incognito) {
+  await retireProgrammaticGroupUpdate(groupId, { incognito }).catch(() => {});
 }
 
 /**
@@ -245,12 +244,16 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
   let titleFailed = 0;
   let titlesKept = 0;
   const unplaced = [];
+  const unread = [];
   // Each candidate is read again just before its placement: still in this
   // window and still where it was, otherwise the user moved it and it stays.
   const inPlace = tab => (ungrouped(tab) ? ungrouped(liveById.get(tab.id)) : tab.groupId === liveById.get(tab.id).groupId);
-  const stillThere = async (ids, unread = () => null) => (await Promise.all(ids.map(id => chrome.tabs.get(id).catch(unread))))
-    .filter(tab => tab && tab.windowId === windowId && !tab.pinned && inPlace(tab)).map(tab => tab.id);
-  /** Whether a live group is still in this window, read just before it is changed: a change to one that left would reach another window. */
+  // The window lists them all, so a failed read is not taken for a closed tab.
+  const stillThere = async ids => {
+    const now = new Map((await chrome.tabs.query({ windowId })).map(tab => [tab.id, tab]));
+    return ids.filter(id => now.has(id) && !now.get(id).pinned && inPlace(now.get(id)));
+  };
+  // Recheck the destination before a first join as well as a retry.
   const isHere = async id => (await chrome.tabGroups.query({ windowId })).some(item => item.id === id);
   for (const [index, group] of groups.entries()) {
     const liveId = liveFor.get(index);
@@ -272,6 +275,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
           });
         } catch (error) {
           console.warn('[Foldnex] Could not update a rule group:', error?.message);
+          await forgetRefusedUpdate(liveId, incognito);
           stale.push(...group.tabIds);
           titleFailed++;
           if (shown.title?.trim()) titlesKept++;
@@ -281,13 +285,24 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
     const candidates = group.tabIds.filter(id => liveById.has(id)
       && !(Number.isInteger(liveId) && liveById.get(id).groupId === liveId) && movesNow(liveById.get(id)));
     if (candidates.length === 0) continue;
-    const ids = await stillThere(candidates);
+    // A live group to join, or a new group that may be made.
+    const hasPlace = ids => Number.isInteger(liveId)
+      || ((index === reviewIndex || isLockedGroup(group) || released(ids)) && occupied(ids) + created < MAX_GROUPS);
+    const readCandidates = () => edit(() => stillThere(candidates));
+    const ids = await readCandidates().catch(readCandidates).catch(() => null);
+    if (ids === null) {
+      // Nobody knows where they are now. Those with a place are work left
+      // undone, which the next click tries again.
+      console.warn('[Foldnex] Could not read the tabs for a group.');
+      (hasPlace(candidates) ? refused : unread).push(...candidates);
+      continue;
+    }
     if (ids.length === 0) continue;
     if (Number.isInteger(liveId)) {
       let joining = ids;
       const join = async recheck => {
         // The user may have placed a tab, or moved the group to another window, meanwhile.
-        if (recheck) joining = await stillThere(ids, goneUnlessDragged);
+        if (recheck) joining = await stillThere(ids);
         if (joining.length === 0) return;
         if (!await isHere(liveId)) throw new Error('The group is no longer in this window');
         await chrome.tabs.group({ groupId: liveId, tabIds: joining });
@@ -306,7 +321,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
         console.warn('[Foldnex] Could not add new tabs to a live group:', error?.message);
         refused.push(...joining);
       }
-    } else if ((index === reviewIndex || isLockedGroup(group) || released(ids)) && occupied(ids) + created < MAX_GROUPS) {
+    } else if (hasPlace(ids)) {
       // Always a new group: the live one these tabs are in belongs to another plan group.
       const result = await placeGroups([{ ...group, tabIds: ids }], windowId, { incognito, collapse, liveGroups: [], edit, keep: inPlace });
       created += result.created;
@@ -351,7 +366,8 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
   const kept = live.filter(tab => joined.get(tab.id) === tab.groupId || stillPlaced(tab));
   const waiting = tab => navigated.has(tab.id) && joined.get(tab.id) !== tab.groupId;
   // A tab that closed, or that the user placed, waits for nothing.
-  const stillRefused = live.filter(tab => refused.includes(tab.id) && inPlace(tab)).map(tab => tab.id);
+  const stillWaiting = ids => live.filter(tab => ids.includes(tab.id) && inPlace(tab)).map(tab => tab.id);
+  const stillRefused = stillWaiting(refused);
   return {
     groups: placed,
     created,
@@ -362,7 +378,7 @@ export async function placeUpkeepOnStrip(groups, newIds, windowId, {
     confirmedTabs: placed.reduce((sum, group) => sum + group.tabIds.length, 0),
     attached,
     review: reviewed,
-    unplaced: [...unplaced, ...stillRefused],
+    unplaced: [...unplaced, ...stillWaiting(unread), ...stillRefused],
     refused: stillRefused,
     stale,
     reviewGroupId: liveFor.get(reviewIndex) ?? liveReview?.id ?? null,
@@ -588,6 +604,7 @@ export async function placeGroups(finalGroups, windowId, {
       } catch (retryErr) {
         titled = false;
         titleFailed++;
+        await forgetRefusedUpdate(groupId, incognito);
         console.error('[Foldnex] A group title could not be set:', retryErr?.message);
       }
     }
