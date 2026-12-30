@@ -27,31 +27,46 @@ const stored = (n, extra = {}) => Array.from({ length: n }, (_, i) => ({
 }));
 const entry = (name, category = 'New') => ({ pattern: `https://www.${name}.example/*`, category, color: 'red' });
 
-test('adding at 299 fills to exactly 300, and the next new rule is refused and counted', async () => {
-  const local = installStorage(stored(MAX - 1));
-  const first = await LearningCache.applyRules([entry('fill')]);
-  assert.deepEqual([first.added, first.unprocessed, first.total], [1, 0, MAX]);
-  const second = await LearningCache.applyRules([entry('extra')]);
-  assert.deepEqual([second.added, second.unprocessed, second.total], [0, 1, MAX]);
-  assert.equal(local[KEY].length, MAX);
-  assert.deepEqual(local[KEY].slice(0, MAX - 1), stored(MAX - 1), 'existing records are untouched');
-});
-
-test('replacing an existing pattern at capacity still works', async () => {
-  const local = installStorage(stored(MAX));
-  const result = await LearningCache.applyRules([{ pattern: 'SITE5.example/*', category: 'Renamed', color: 'green' }]);
-  assert.deepEqual([result.updated, result.added, result.unprocessed], [1, 0, 0]);
-  assert.equal(local[KEY].length, MAX);
-  assert.equal(local[KEY][5].category, 'Renamed');
-  assert.equal(local[KEY][5].createdAt, 1, 'creation time is kept on replacement');
-});
-
-test('storage already over the limit is never grown or truncated by an import', async () => {
-  const local = installStorage(stored(MAX + 20));
-  const result = await LearningCache.applyRules([entry('new1'), entry('new2'), { pattern: 'site0.example/*', category: 'Changed' }]);
-  assert.deepEqual([result.added, result.updated, result.unprocessed, result.total], [0, 1, 2, MAX + 20]);
-  assert.equal(local[KEY].length, MAX + 20);
-  assert.equal(local[KEY][0].category, 'Changed');
+test('near the rule limit, a batch adds only what fits and still replaces the rules that are there', async () => {
+  const rows = [
+    {
+      name: 'one below the limit', stored: MAX - 1, length: MAX,
+      batches: [
+        { entries: [entry('fill')], counts: { added: 1, unprocessed: 0, total: MAX } },
+        { entries: [entry('extra')], counts: { added: 0, unprocessed: 1, total: MAX } }
+      ],
+      check: (rules, name) => assert.deepEqual(rules.slice(0, MAX - 1), stored(MAX - 1), `${name}: existing records are untouched`)
+    },
+    {
+      name: 'a replacement at the limit', stored: MAX, length: MAX,
+      batches: [{ entries: [{ pattern: 'SITE5.example/*', category: 'Renamed', color: 'green' }], counts: { updated: 1, added: 0, unprocessed: 0 } }],
+      check: (rules, name) => {
+        assert.equal(rules[5].category, 'Renamed', name);
+        assert.equal(rules[5].createdAt, 1, `${name}: creation time is kept on replacement`);
+      }
+    },
+    {
+      name: 'storage already over the limit', stored: MAX + 20, length: MAX + 20,
+      batches: [{
+        entries: [entry('new1'), entry('new2'), { pattern: 'site0.example/*', category: 'Changed' }],
+        counts: { added: 0, updated: 1, unprocessed: 2, total: MAX + 20 }
+      }],
+      check: (rules, name) => assert.equal(rules[0].category, 'Changed', name)
+    },
+    {
+      name: 'a batch that exactly fills the room left', stored: MAX - 3, length: MAX,
+      batches: [{ entries: [entry('a'), entry('b'), entry('c')], counts: { added: 3, unprocessed: 0, total: MAX } }]
+    }
+  ];
+  for (const row of rows) {
+    const local = installStorage(stored(row.stored));
+    for (const { entries, counts } of row.batches) {
+      const result = await LearningCache.applyRules(entries);
+      assert.deepEqual(Object.fromEntries(Object.keys(counts).map(key => [key, result[key]])), counts, row.name);
+    }
+    assert.equal(local[KEY].length, row.length, row.name);
+    row.check?.(local[KEY], row.name);
+  }
 });
 
 test('invalid stored records survive an add', async () => {
@@ -94,12 +109,6 @@ test('a rule saved right after a large import counts as saved last, also when th
     await LearningCache.applyRules([{ pattern: 'docs.example/a/*/*', category: 'Edited' }]);
     assert.equal(winner(), 'Edited');
   } finally { Date.now = now; }
-});
-
-test('an exactly full final batch reports no unprocessed entries', async () => {
-  installStorage(stored(MAX - 3));
-  const result = await LearningCache.applyRules([entry('a'), entry('b'), entry('c')]);
-  assert.deepEqual([result.added, result.unprocessed, result.total], [3, 0, MAX]);
 });
 
 test('manual additions and imports share one normalisation', () => {

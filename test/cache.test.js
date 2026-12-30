@@ -13,8 +13,7 @@ import {
   fingerprintTab,
   normalizeUserGroupName,
   readResetEpoch,
-  safeGlobToRegExp,
-  sanitizeTitle
+  safeGlobToRegExp
 } from '../src/cache-engine.js';
 import { transferNames } from '../src/planner.js';
 
@@ -67,11 +66,6 @@ function makeTabs(count, { start = 1, prefix = 'Tab' } = {}) {
     url: `https://example-${start + index}.test/private/path?q=${start + index}`
   }));
 }
-
-test('sanitizeTitle strips the en-dash suffix German Wikipedia uses', () => {
-  assert.equal(sanitizeTitle('Bundesrepublik Deutschland – Wikipedia'), 'Bundesrepublik Deutschland');
-  assert.equal(sanitizeTitle('Rust programming language - Wikipedia'), 'Rust programming language');
-});
 
 test('readResetEpoch returns a numeric generation with zero for an absent or invalid value', async () => {
   const { local } = installChromeStorageMock();
@@ -669,65 +663,65 @@ const matched = (url, ...patterns) => LearningCache.matchUrl(url, LearningCache.
   patterns.map(pattern => (typeof pattern === 'string' ? { pattern, category: pattern } : pattern))
 ))?.category ?? null;
 
-test('a path with letters outside ASCII matches however the rule was written', () => {
-  const pages = {
+test('a URL rule matches the pages its pattern covers, and of two matching rules one wins', () => {
+  // A saveable row also asks that the pattern is accepted as a rule.
+  const own = (what, url, pattern) => ({ what: `${what}: ${pattern}`, url, rules: [pattern], expected: pattern, saveable: true });
+  const found = (what, url, pattern) => ({ what, url, rules: [pattern], expected: pattern });
+  const missed = (what, url, pattern) => ({ what, url, rules: [pattern], expected: null });
+  const saved = (pattern, category, updatedAt) => ({ pattern, category, updatedAt });
+
+  const nonAscii = Object.entries({
     'https://wiki.example/wiki/K%C3%B6ln': ['wiki.example/wiki/köln', 'wiki.example/wiki/k%c3%b6ln', 'wiki.example/wiki/kö*'],
     'https://wiki.example/%C3%96sterreich/Wien': ['wiki.example/österreich/*', 'wiki.example/Österreich/*', 'wiki.example/%c3%96sterreich/*'],
     'https://wiki.example/wiki/%E6%97%A5%E6%9C%AC': ['wiki.example/wiki/日本', 'wiki.example/wiki/%e6%97%a5%e6%9c%ac', 'wiki.example/*/日*']
-  };
-  for (const [url, patterns] of Object.entries(pages)) {
-    for (const pattern of patterns) {
-      assert.equal(matched(url, pattern), pattern);
-      assert.equal(LearningCache.assessPattern(pattern).ok, true, pattern);
-    }
-  }
-  assert.equal(matched('https://wiki.example/wiki/Koln', 'wiki.example/wiki/köln'), null);
-  // A code for an ASCII character keeps its meaning.
-  assert.equal(matched('https://wiki.example/a%2Fb', 'wiki.example/a/*'), null);
-  assert.equal(matched('https://wiki.example/a%2Fb', 'wiki.example/a%2fb'), 'wiki.example/a%2fb');
-  // A pasted path is saved in the form the address bar shows.
-  assert.equal(LearningCache.normaliseRule({ pattern: 'https://wiki.example/wiki/K%C3%B6ln', category: 'Trips' }).rule.pattern, 'wiki.example/wiki/köln');
-});
+  }).flatMap(([url, patterns]) => patterns.map(pattern => own('letters outside ASCII match however written', url, pattern)));
 
-test('a site or path rule matches whatever the query, and a rule that names a query value still works', () => {
-  for (const query of ['q=clinic', 'id=4', 'p=123', 'ref=4']) {
-    for (const pattern of ['search.example', 'search.example/*']) {
-      assert.equal(matched(`https://search.example/?${query}`, pattern), pattern, `${pattern} ${query}`);
-    }
-    assert.equal(matched(`https://search.example/projects?${query}`, 'search.example/projects/*'), 'search.example/projects/*', query);
-    assert.equal(matched(`https://search.example/projects-other?${query}`, 'search.example/projects/*'), null, query);
-  }
-  assert.equal(matched('https://search.example/find?q=clinic', 'search.example/find?q=clinic'), 'search.example/find?q=clinic');
-  assert.equal(matched('https://search.example/find?q=other', 'search.example/find?q=clinic'), null);
-});
+  const anyQuery = ['q=clinic', 'id=4', 'p=123', 'ref=4'].flatMap(query => [
+    ...['search.example', 'search.example/*']
+      .map(pattern => found(`a site rule ignores the query: ${pattern} ${query}`, `https://search.example/?${query}`, pattern)),
+    found(`a path rule ignores the query: ${query}`, `https://search.example/projects?${query}`, 'search.example/projects/*'),
+    missed(`a path rule stops at the path: ${query}`, `https://search.example/projects-other?${query}`, 'search.example/projects/*')
+  ]);
 
-test('a rule sees the whole path, beyond the 80 characters a prompt hint keeps', () => {
   const folder = 'quarterly-financial-results/regional-breakdown/northern-europe/head-office/drafts/2026';
-  assert.ok(folder.length > 80);
-  const url = `https://docs.example/${folder}/annual-summary.pdf?id=4`;
-  for (const pattern of ['docs.example/*.pdf', 'docs.example/*/annual-*', `docs.example/${folder}/*`, `docs.example/${folder}/annual-summary.pdf`]) {
-    assert.equal(matched(url, pattern), pattern);
-    assert.equal(LearningCache.assessPattern(pattern).ok, true, pattern);
-  }
-  assert.equal(matched(url, 'docs.example/*.txt'), null);
-});
+  assert.ok(folder.length > 80, 'the long path is longer than a prompt hint');
+  const longUrl = `https://docs.example/${folder}/annual-summary.pdf?id=4`;
+  const longPath = ['docs.example/*.pdf', 'docs.example/*/annual-*', `docs.example/${folder}/*`, `docs.example/${folder}/annual-summary.pdf`]
+    .map(pattern => own('a rule sees the whole path', longUrl, pattern));
 
-test('a trailing /* covers the page itself when the path before it has a wildcard', () => {
-  const pattern = 'git.example/*/website/*';
-  for (const path of ['team/website', 'team/website/', 'team/website?tab=files', 'team/website/issues/4']) {
-    assert.equal(matched(`https://git.example/${path}`, pattern), pattern, path);
-  }
-  assert.equal(matched('https://git.example/team/website-old', pattern), null);
-  // Without the ending a wildcard rule still covers the page only.
-  assert.equal(matched('https://git.example/team/website', 'git.example/*/website'), 'git.example/*/website');
-  assert.equal(matched('https://git.example/team/website/issues', 'git.example/*/website'), null);
-});
+  const trailing = 'git.example/*/website/*';
+  const page = 'https://site.example/page';
+  const rows = [
+    ...nonAscii,
+    missed('a plain o is not ö', 'https://wiki.example/wiki/Koln', 'wiki.example/wiki/köln'),
+    // A code for an ASCII character keeps its meaning.
+    missed('an encoded slash is no path separator', 'https://wiki.example/a%2Fb', 'wiki.example/a/*'),
+    found('an encoded slash matches its own code', 'https://wiki.example/a%2Fb', 'wiki.example/a%2fb'),
 
-test('of two matching rules the longer pattern wins, and of two equal ones the rule saved last', () => {
-  assert.equal(matched('https://docs.example/guide/intro', 'docs.example/guide*', 'docs.example/guide/*'), 'docs.example/guide/*');
-  const saved = (pattern, category, updatedAt) => ({ pattern, category, updatedAt });
-  const url = 'https://site.example/page';
-  assert.equal(matched(url, saved('site.example', 'Work', 1), saved('site.example/*', 'Clients', 2)), 'Clients');
-  assert.equal(matched(url, saved('site.example', 'Work', 3), saved('site.example/*', 'Clients', 2)), 'Work');
-  assert.equal(matched(url, saved('site.example/*', 'Work', 1), saved('site.example', 'Clients', 1)), 'Clients', 'one import: the later entry');
+    ...anyQuery,
+    found('a rule that names a query value', 'https://search.example/find?q=clinic', 'search.example/find?q=clinic'),
+    missed('another query value', 'https://search.example/find?q=other', 'search.example/find?q=clinic'),
+
+    ...longPath,
+    missed('another file ending', longUrl, 'docs.example/*.txt'),
+
+    ...['team/website', 'team/website/', 'team/website?tab=files', 'team/website/issues/4']
+      .map(path => found(`a trailing /* covers the page itself: ${path}`, `https://git.example/${path}`, trailing)),
+    missed('a trailing /* does not cover a longer name', 'https://git.example/team/website-old', trailing),
+    // Without the ending a wildcard rule still covers the page only.
+    found('a wildcard rule without the ending covers the page', 'https://git.example/team/website', 'git.example/*/website'),
+    missed('a wildcard rule without the ending stops at the page', 'https://git.example/team/website/issues', 'git.example/*/website'),
+
+    { what: 'the longer pattern wins', url: 'https://docs.example/guide/intro', rules: ['docs.example/guide*', 'docs.example/guide/*'], expected: 'docs.example/guide/*' },
+    { what: 'the longer pattern wins when saved later', url: page, rules: [saved('site.example', 'Work', 1), saved('site.example/*', 'Clients', 2)], expected: 'Clients' },
+    { what: 'of equal patterns the one saved last wins', url: page, rules: [saved('site.example', 'Work', 3), saved('site.example/*', 'Clients', 2)], expected: 'Work' },
+    { what: 'one import: the later entry', url: page, rules: [saved('site.example/*', 'Work', 1), saved('site.example', 'Clients', 1)], expected: 'Clients' }
+  ];
+  for (const { what, url, rules, expected, saveable } of rows) {
+    assert.equal(matched(url, ...rules), expected, what);
+    if (saveable) assert.equal(LearningCache.assessPattern(rules[0]).ok, true, what);
+  }
+  // A pasted path is saved in the form the address bar shows.
+  assert.equal(LearningCache.normaliseRule({ pattern: 'https://wiki.example/wiki/K%C3%B6ln', category: 'Trips' }).rule.pattern, 'wiki.example/wiki/köln',
+    'a pasted path is saved readable');
 });

@@ -122,24 +122,42 @@ test('the request body per model: Opus 5.5 low effort, Sonnet 5.5 between_tools,
   assert.equal(jsonMode.output_config, undefined, 'JSON mode drops the schema');
 });
 
-test('effort choices follow the model: none only where thinking can be off', () => {
-  assert.deepEqual([...getReasoningEffortOptions('anthropic', 'claude-opus-5-5')], ['low', 'medium', 'high', 'xhigh', 'max']);
-  assert.deepEqual([...getReasoningEffortOptions('anthropic', 'claude-sonnet-5-5')], ['none', 'low', 'medium', 'high', 'xhigh', 'max']);
-  assert.deepEqual([...getReasoningEffortOptions('anthropic', 'claude-sonnet-4-6')], ['none', 'low', 'medium', 'high', 'max']);
-  assert.deepEqual([...getReasoningEffortOptions('anthropic', 'claude-haiku-4-5-20251001')], [], 'no effort on Haiku 4.5');
-  assert.deepEqual([...getReasoningEffortOptions('anthropic', 'claude-fable-5-2')], ['low', 'medium', 'high', 'xhigh', 'max']);
-});
-
-test('the family table matches exact names and dated ones, so a later version gets no foreign field', () => {
+test('the profile of a Claude model, from its name or its listed capabilities, decides which thinking and effort settings it takes', () => {
   registerAnthropicModelProfile(null);
-  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
-    assert.equal(anthropicModelProfile(model).off, null, `${model} cannot turn thinking off`);
-    assert.equal(planReasoningEffort('anthropic', model), 'low');
-  }
-  for (const model of ['claude-opus-5', 'claude-opus-5-20260101']) assert.equal(anthropicModelProfile(model).off, 'disabled', model);
-  for (const model of ['claude-opus-5-7', 'claude-sonnet-5-7', 'claude-haiku-5-5-1']) {
-    assert.deepEqual([...getReasoningEffortOptions('anthropic', model)], [], model);
-    assert.equal(anthropicModelProfile(model).off, null, model);
+  const efforts = model => () => [...getReasoningEffortOptions('anthropic', model)];
+  const off = model => () => anthropicModelProfile(model).off;
+  const planned = model => () => planReasoningEffort('anthropic', model);
+  const listed = capabilities => () => anthropicProfileFromCapabilities(capabilities);
+  const fromListed = capabilities => () => {
+    const profile = anthropicProfileFromCapabilities(capabilities);
+    return { efforts: [...profile.efforts], off: profile.off };
+  };
+  for (const [name, read, expected, message] of [
+    ['Opus 5.5 efforts', efforts('claude-opus-5-5'), ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['Sonnet 5.5 efforts', efforts('claude-sonnet-5-5'), ['none', 'low', 'medium', 'high', 'xhigh', 'max']],
+    ['Sonnet 4.6 efforts', efforts('claude-sonnet-4-6'), ['none', 'low', 'medium', 'high', 'max']],
+    ['dated Haiku 4.5 efforts', efforts('claude-haiku-4-5-20251001'), [], 'no effort on Haiku 4.5'],
+    ['Fable 5.2 efforts', efforts('claude-fable-5-2'), ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['Opus 5.6 off setting', off('claude-opus-5-6'), null, 'claude-opus-5-6 cannot turn thinking off'],
+    ['Opus 5.6 planned effort', planned('claude-opus-5-6'), 'low'],
+    ['Sonnet 5.6 off setting', off('claude-sonnet-5-6'), null, 'claude-sonnet-5-6 cannot turn thinking off'],
+    ['Sonnet 5.6 planned effort', planned('claude-sonnet-5-6'), 'low'],
+    ['Opus 5 off setting', off('claude-opus-5'), 'disabled', 'claude-opus-5'],
+    ['dated Opus 5 off setting', off('claude-opus-5-20260101'), 'disabled', 'claude-opus-5-20260101'],
+    ['later Opus has no efforts', efforts('claude-opus-5-7'), [], 'claude-opus-5-7'],
+    ['later Opus has no off setting', off('claude-opus-5-7'), null, 'claude-opus-5-7'],
+    ['later Sonnet has no efforts', efforts('claude-sonnet-5-7'), [], 'claude-sonnet-5-7'],
+    ['later Sonnet has no off setting', off('claude-sonnet-5-7'), null, 'claude-sonnet-5-7'],
+    ['longer Haiku name has no efforts', efforts('claude-haiku-5-5-1'), [], 'claude-haiku-5-5-1'],
+    ['longer Haiku name has no off setting', off('claude-haiku-5-5-1'), null, 'claude-haiku-5-5-1'],
+    ['listed efforts and off setting', fromListed({
+      effort: { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: { supported: false }, max: { supported: true } },
+      thinking: { supported: true, types: { adaptive: { supported: true }, disabled: { supported: true }, between_tools: { supported: false } } }
+    }), { efforts: ['low', 'medium', 'high', 'max'], off: 'disabled' }],
+    ['no capabilities', listed(null), null],
+    ['effort without thinking', listed({ effort: { supported: true } }), null, 'no thinking types: not a profile']
+  ]) {
+    assert.deepEqual(read(), expected, message ? `${name}: ${message}` : name);
   }
 });
 
@@ -176,16 +194,6 @@ test('a retry that drops the thinking-off setting gets room to think', async () 
   } finally {
     api.restore();
   }
-});
-
-test('Models API capabilities give the profile: efforts and the off setting as listed', () => {
-  const profile = anthropicProfileFromCapabilities({
-    effort: { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: { supported: false }, max: { supported: true } },
-    thinking: { supported: true, types: { adaptive: { supported: true }, disabled: { supported: true }, between_tools: { supported: false } } }
-  });
-  assert.deepEqual({ efforts: [...profile.efforts], off: profile.off }, { efforts: ['low', 'medium', 'high', 'max'], off: 'disabled' });
-  assert.equal(anthropicProfileFromCapabilities(null), null);
-  assert.equal(anthropicProfileFromCapabilities({ effort: { supported: true } }), null, 'no thinking types: not a profile');
 });
 
 test('the endpoint is fixed: no saved or synced override reaches the key, and redirects are refused', async () => {
@@ -260,38 +268,40 @@ test('a refusal, a cut-off answer and malformed JSON end the plan without a usab
   }
 });
 
-test('usage is recorded under anthropic with input, output, cache read and cache write tokens', async () => {
-  installBrowser([]);
-  const api = installAnthropic({ usage: { input_tokens: 600, output_tokens: 80, cache_read_input_tokens: 100, cache_creation_input_tokens: 40, output_tokens_details: { thinking_tokens: 12 } } });
-  try {
-    const result = await planWindowWithCloud(rows, 2, ANTHROPIC);
-    assert.deepEqual(result.meta.usage, { promptTokens: 740, completionTokens: 80, totalTokens: 820, cachedTokens: 100, cacheWriteTokens: 40, reasoningTokens: 12 });
-    const { readProviderUsageSummary } = await import('../src/provider-usage.js');
-    const summary = await readProviderUsageSummary();
-    assert.deepEqual(
-      { ...summary.byProvider.anthropic },
-      { calls: 1, unknownUsageCalls: 0, promptTokens: 740, completionTokens: 80, cachedTokens: 100, cacheWriteTokens: 40, reasoningTokens: 12, totalTokens: 820 }
-    );
-  } finally {
-    api.restore();
-  }
-});
-
-test('usage of a plan that fell back to another model adds up every attempt', async () => {
-  installBrowser([]);
-  // The top level covers only the attempt that answered.
-  const api = installAnthropic({ usage: {
-    input_tokens: 600, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
-    iterations: [
-      { type: 'message', input_tokens: 500, output_tokens: 30, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 },
-      { type: 'fallback_message', input_tokens: 600, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-    ]
-  } });
-  try {
-    const result = await planWindowWithCloud(rows, 2, ANTHROPIC);
-    assert.deepEqual(result.meta.usage, { promptTokens: 1200, completionTokens: 110, totalTokens: 1310, cachedTokens: 100, cacheWriteTokens: 0, reasoningTokens: null });
-  } finally {
-    api.restore();
+test('the usage of a Claude plan counts every model attempt and keeps cache reads and writes apart', async () => {
+  for (const { name, usage, planUsage, totals } of [
+    {
+      name: 'one attempt, recorded under anthropic',
+      usage: { input_tokens: 600, output_tokens: 80, cache_read_input_tokens: 100, cache_creation_input_tokens: 40, output_tokens_details: { thinking_tokens: 12 } },
+      planUsage: { promptTokens: 740, completionTokens: 80, totalTokens: 820, cachedTokens: 100, cacheWriteTokens: 40, reasoningTokens: 12 },
+      totals: { calls: 1, unknownUsageCalls: 0, promptTokens: 740, completionTokens: 80, cachedTokens: 100, cacheWriteTokens: 40, reasoningTokens: 12, totalTokens: 820 }
+    },
+    {
+      name: 'a fallback to another model',
+      // The top level covers only the attempt that answered.
+      usage: {
+        input_tokens: 600, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+        iterations: [
+          { type: 'message', input_tokens: 500, output_tokens: 30, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 },
+          { type: 'fallback_message', input_tokens: 600, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+        ]
+      },
+      planUsage: { promptTokens: 1200, completionTokens: 110, totalTokens: 1310, cachedTokens: 100, cacheWriteTokens: 0, reasoningTokens: null }
+    }
+  ]) {
+    installBrowser([]);
+    const api = installAnthropic({ usage });
+    try {
+      const result = await planWindowWithCloud(rows, 2, ANTHROPIC);
+      assert.deepEqual(result.meta.usage, planUsage, name);
+      if (totals) {
+        const { readProviderUsageSummary } = await import('../src/provider-usage.js');
+        const summary = await readProviderUsageSummary();
+        assert.deepEqual({ ...summary.byProvider.anthropic }, totals, name);
+      }
+    } finally {
+      api.restore();
+    }
   }
 });
 
@@ -557,9 +567,7 @@ test('M1: the grant is checked before every catalogue page and before the compat
   }
 });
 
-test('M2: a failed Anthropic response, an unreadable body and a bad header carry no provider text and no key fragment', async () => {
-  installBrowser([]);
-  setPermission(true);
+test('a failed Anthropic request reports what went wrong in fixed words, whatever the failure holds', async () => {
   const secret = 'sk-ant-api03-SYNTHETICKEYMATERIAL0123456789abcdef';
   const echoed = `invalid x-api-key ${secret} near "Tokyo hotel" in row 2`;
   const settings = { provider: 'anthropic', anthropicApiKey: secret, groupingStrategy: 'task' };
@@ -567,57 +575,56 @@ test('M2: a failed Anthropic response, an unreadable body and a bad header carry
     const text = JSON.stringify({ ...error, message: error.message, stack: undefined });
     return /SYNTHETICKEY|ant-api03|Tokyo hotel|invalid x-api-key|near/i.test(text) || secret.split('').some((_, index) => index + 8 <= secret.length && text.includes(secret.slice(index, index + 8)));
   };
+  const answer = response => () => { globalThis.fetch = async () => response; };
+  const plan = use => () => planWindowWithCloud(rows, 2, use, { recordUsage: false });
+  const models = apiKey => () => listProviderModels('anthropic', { apiKey });
+
+  // What can carry the key or a row into an error: a quoting answer, a SyntaxError that quotes a clip of
+  // the body, and a Fetch header TypeError that quotes the header.
+  const quoting401 = answer({ ok: false, status: 401, statusText: echoed, async json() { return { error: { message: echoed } }; } });
+  const unparsed = answer({ ok: true, status: 200, async json() { throw new SyntaxError(`Unexpected token in "${echoed}"`); } });
+  const badHeader = () => { globalThis.fetch = async () => { throw new TypeError(`Headers.append: "${secret}" is an invalid header value.`); }; };
+  const refused = { status: 401, message: /^Anthropic · Claude API HTTP 401 \(authentication failed\)$/, secretSent: true };
+  const unread = { message: 'Anthropic · Claude response could not be read', secretSent: true };
+  const failed = { message: 'Anthropic · Claude request failed', secretSent: true };
+  const malformed = status => answer({ ok: false, status, statusText: 'Synthetic', async json() { return { error: { message: Object.create(null), param: 5, type: ['x'] } }; } });
+
   const original = globalThis.fetch;
-  try {
-    // A 400 that quotes the key and a row, on the Messages endpoint and the Models endpoint.
-    const quoting = installAnthropic({ fail: () => echoed });
+  for (const { name, install, call, status, code, message, secretSent } of [
+    { name: 'a 400 quoting the key and a row, plan', install: () => installAnthropic({ fail: () => echoed }), call: plan(settings),
+      status: 400, message: 'Anthropic · Claude API HTTP 400 (invalid request)', secretSent: true },
+    { name: 'a 401 quoting the key and a row, catalogue', install: quoting401, call: models(secret), ...refused },
+    { name: 'a 401 quoting the key and a row, plan', install: quoting401, call: plan(settings), ...refused },
+    { name: 'a 200 that does not parse, catalogue', install: unparsed, call: models(secret), ...unread },
+    { name: 'a 200 that does not parse, plan', install: unparsed, call: plan(settings), ...unread },
+    { name: 'a header TypeError, catalogue', install: badHeader, call: models(secret), ...failed },
+    { name: 'a header TypeError, plan', install: badHeader, call: plan(settings), ...failed },
+    { name: 'a 401 with malformed error metadata', install: malformed(401), call: plan(ANTHROPIC),
+      status: 401, code: 'http_401', message: /^Anthropic · Claude API HTTP 401 / },
+    { name: 'a 400 with malformed error metadata', install: malformed(400), call: plan(ANTHROPIC),
+      status: 400, code: 'http_400', message: /^Anthropic · Claude API HTTP 400 / },
+    { name: 'a 401 whose body cannot be read at all', install: answer({ ok: false, status: 401, get statusText() { throw new Error('boom'); }, async json() { throw new Error('boom'); } }), call: plan(ANTHROPIC),
+      status: 401, code: 'http_401' },
+    { name: 'a catalogue body cut off by the timeout', install: answer({ ok: true, status: 200, async json() { throw new DOMException('This operation was aborted', 'AbortError'); } }), call: models(KEY),
+      message: 'Model catalogue request timed out' },
+    { name: 'a catalogue body that is not JSON', install: answer({ ok: true, status: 200, async json() { throw new SyntaxError('Unexpected token'); } }), call: models(KEY),
+      message: 'Anthropic · Claude response could not be read' }
+  ]) {
+    installBrowser([]);
+    setPermission(true);
     try {
-      await assert.rejects(planWindowWithCloud(rows, 2, settings, { recordUsage: false }), error => {
-        assert.equal(error.status, 400);
-        assert.equal(error.message, 'Anthropic · Claude API HTTP 400 (invalid request)');
-        assert.equal(leaks(error), false, JSON.stringify(error));
+      install();
+      await assert.rejects(call(), error => {
+        if (status !== undefined) assert.equal(error.status, status, name);
+        if (code !== undefined) assert.equal(error.code, code, name);
+        if (message instanceof RegExp) assert.match(error.message, message, name);
+        else if (message !== undefined) assert.equal(error.message, message, name);
+        if (secretSent) assert.equal(leaks(error), false, `${name}: ${JSON.stringify(error)}`);
         return true;
-      });
+      }, name);
     } finally {
-      quoting.restore();
+      globalThis.fetch = original;
     }
-    globalThis.fetch = async () => ({ ok: false, status: 401, statusText: echoed, async json() { return { error: { message: echoed } }; } });
-    for (const attempt of [
-      () => listProviderModels('anthropic', { apiKey: secret }),
-      () => planWindowWithCloud(rows, 2, settings, { recordUsage: false })
-    ]) {
-      await assert.rejects(attempt(), error => {
-        assert.equal(error.status, 401);
-        assert.match(error.message, /^Anthropic · Claude API HTTP 401 \(authentication failed\)$/);
-        assert.equal(leaks(error), false);
-        return true;
-      });
-    }
-    // A 200 whose body does not parse (a SyntaxError quotes a clip of it), and a Fetch header TypeError quoting the key.
-    globalThis.fetch = async () => ({ ok: true, status: 200, async json() { throw new SyntaxError(`Unexpected token in "${echoed}"`); } });
-    for (const attempt of [
-      () => listProviderModels('anthropic', { apiKey: secret }),
-      () => planWindowWithCloud(rows, 2, settings, { recordUsage: false })
-    ]) {
-      await assert.rejects(attempt(), error => {
-        assert.equal(error.message, 'Anthropic · Claude response could not be read');
-        assert.equal(leaks(error), false);
-        return true;
-      });
-    }
-    globalThis.fetch = async () => { throw new TypeError(`Headers.append: "${secret}" is an invalid header value.`); };
-    for (const attempt of [
-      () => listProviderModels('anthropic', { apiKey: secret }),
-      () => planWindowWithCloud(rows, 2, settings, { recordUsage: false })
-    ]) {
-      await assert.rejects(attempt(), error => {
-        assert.equal(error.message, 'Anthropic · Claude request failed');
-        assert.equal(leaks(error), false);
-        return true;
-      });
-    }
-  } finally {
-    globalThis.fetch = original;
   }
 });
 
@@ -708,31 +715,6 @@ test('L3: a catalogue answered for the page is published only when the page says
   }
 });
 
-test('M2: a 401 whose error metadata is malformed still reports its HTTP status, and a malformed 400 body only loses its retry hint', async () => {
-  installBrowser([]);
-  setPermission(true);
-  const original = globalThis.fetch;
-  try {
-    for (const status of [401, 400]) {
-      globalThis.fetch = async () => ({
-        ok: false, status, statusText: 'Synthetic',
-        async json() { return { error: { message: Object.create(null), param: 5, type: ['x'] } }; }
-      });
-      await assert.rejects(planWindowWithCloud(rows, 2, ANTHROPIC, { recordUsage: false }), error => {
-        assert.equal(error.status, status);
-        assert.equal(error.code, `http_${status}`);
-        assert.match(error.message, new RegExp(`^Anthropic · Claude API HTTP ${status} `));
-        return true;
-      });
-    }
-    // A body that cannot be read at all, on a 401.
-    globalThis.fetch = async () => ({ ok: false, status: 401, get statusText() { throw new Error('boom'); }, async json() { throw new Error('boom'); } });
-    await assert.rejects(planWindowWithCloud(rows, 2, ANTHROPIC, { recordUsage: false }), error => error.status === 401 && error.code === 'http_401');
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-
 test('M3: an empty or invalid usage keeps the reservation; valid usage books the real cost', () => {
   // A model that keeps thinking reserves the reasoning headroom as well, which the threshold below counts on.
   const prices = ['--model', 'claude-opus-5-5', '--price-in', '0', '--price-out', '25', '--max-cost', '5'];
@@ -757,20 +739,6 @@ test('N1: a stub run never uses or prints the environment credential, for any en
       assert.doesNotMatch(text, /ENVSYNTHETIC/);
       for (let index = 0; index + 8 <= secret.length; index++) assert.equal(text.includes(secret.slice(index, index + 8)), false, `${engine}: ${secret.slice(index, index + 8)}`);
     }
-  }
-});
-
-test('N4: a Models body read cut off by the timeout is reported as a timeout, not an unreadable answer', async () => {
-  installBrowser([]);
-  setPermission(true);
-  const original = globalThis.fetch;
-  try {
-    globalThis.fetch = async () => ({ ok: true, status: 200, async json() { throw new DOMException('This operation was aborted', 'AbortError'); } });
-    await assert.rejects(listProviderModels('anthropic', { apiKey: KEY }), error => error.message === 'Model catalogue request timed out');
-    globalThis.fetch = async () => ({ ok: true, status: 200, async json() { throw new SyntaxError('Unexpected token'); } });
-    await assert.rejects(listProviderModels('anthropic', { apiKey: KEY }), error => error.message === 'Anthropic · Claude response could not be read');
-  } finally {
-    globalThis.fetch = original;
   }
 });
 

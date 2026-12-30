@@ -15,63 +15,72 @@ function colourByTitle(calls) {
   return Object.fromEntries(calls.update.map(call => [call.title, call.color]));
 }
 
-test('two adjacent deliberate rule colours both keep the chosen colour', async () => {
-  const tabs = makeTabs(1, 100, { count: 4 });
-  tabs[0].url = 'https://alpha.example.com/a';
-  tabs[1].url = 'https://alpha.example.com/b';
-  tabs[2].url = 'https://beta.example.com/a';
-  tabs[3].url = 'https://beta.example.com/b';
-  const { local, calls } = installBrowser(tabs);
-  addRule(local, 'alpha.example.com', 'Alpha', 'red');
-  addRule(local, 'beta.example.com', 'Beta', 'red');
-  await executeTabGrouping(1, { provider: 'offline', groupingStrategy: 'task' });
-  const colours = colourByTitle(calls);
-  assert.equal(colours.Alpha, 'red');
-  assert.equal(colours.Beta, 'red');
-});
-
-test('an automatic colour beside a deliberate one rotates, the deliberate one stays', async () => {
-  const build = () => {
-    const tabs = makeTabs(1, 200, { count: 4 });
+test('a deliberate colour stays as chosen whatever colour stands beside it', async () => {
+  const rows = [
+    {
+      name: 'two adjacent rule colours that are the same',
+      firstId: 100,
+      secondHost: 'beta.example.com',
+      strategy: 'task',
+      arrange: async ({ local }) => {
+        addRule(local, 'alpha.example.com', 'Alpha', 'red');
+        addRule(local, 'beta.example.com', 'Beta', 'red');
+      },
+      check: ({ calls, name }) => {
+        const colours = colourByTitle(calls);
+        assert.equal(colours.Alpha, 'red', name);
+        assert.equal(colours.Beta, 'red', name);
+      }
+    },
+    {
+      name: 'an automatic colour beside a rule colour',
+      firstId: 200,
+      secondHost: 'beta.example.org',
+      strategy: 'site',
+      baseline: true,
+      arrange: async ({ local, automatic }) => addRule(local, 'alpha.example.com', 'Alpha', automatic.color),
+      check: ({ calls, automatic, name }) => {
+        const alpha = calls.update.find(call => call.title === 'Alpha');
+        const beta = calls.update.find(call => call.title === automatic.title);
+        assert.ok(alpha && beta, `${name}: both groups are placed`);
+        assert.equal(alpha.color, automatic.color, `${name}: the deliberate colour stays`);
+        assert.notEqual(beta.color, alpha.color, `${name}: the automatic neighbour rotates`);
+      }
+    },
+    {
+      name: 'a saved rename beside a rule of the same colour, which is also the automatic one',
+      firstId: 300,
+      secondHost: 'www.sample-ledger.org',
+      strategy: 'site',
+      baseline: true,
+      arrange: async ({ local, tabs, automatic }) => {
+        addRule(local, 'alpha.example.com', 'Alpha', automatic.color);
+        await LearningCache.learnGroupRename(tabs.slice(2), 'Taxes', automatic.color);
+      },
+      check: ({ calls, automatic, name }) => {
+        assert.deepEqual(colourByTitle(calls), { Alpha: automatic.color, Taxes: automatic.color }, name);
+      }
+    }
+  ];
+  for (const { name, firstId, secondHost, strategy, baseline, arrange, check } of rows) {
+    const settings = { provider: 'offline', groupingStrategy: strategy };
+    const tabs = makeTabs(1, firstId, { count: 4 });
     tabs[0].url = 'https://alpha.example.com/a';
     tabs[1].url = 'https://alpha.example.com/b';
-    tabs[2].url = 'https://beta.example.org/a';
-    tabs[3].url = 'https://beta.example.org/b';
-    return tabs;
-  };
-  const settings = { provider: 'offline', groupingStrategy: 'site' };
-
-  // Baseline: what the automatic group asks for when nothing precedes it.
-  const base = installBrowser(build().slice(2));
-  await executeTabGrouping(1, settings);
-  const automatic = base.calls.update[0];
-
-  const { local, calls } = installBrowser(build());
-  addRule(local, 'alpha.example.com', 'Alpha', automatic.color);
-  await executeTabGrouping(1, settings);
-  const alpha = calls.update.find(call => call.title === 'Alpha');
-  const beta = calls.update.find(call => call.title === automatic.title);
-  assert.ok(alpha && beta, 'both groups are placed');
-  assert.equal(alpha.color, automatic.color, 'the deliberate colour stays');
-  assert.notEqual(beta.color, alpha.color, 'the automatic neighbour rotates');
-});
-
-test('a saved rename keeps its colour beside the same one, also when it equals the automatic colour', async () => {
-  const settings = { provider: 'offline', groupingStrategy: 'site' };
-  const tabs = makeTabs(1, 300, { count: 4 });
-  tabs[0].url = 'https://alpha.example.com/a';
-  tabs[1].url = 'https://alpha.example.com/b';
-  tabs[2].url = 'https://www.sample-ledger.org/a';
-  tabs[3].url = 'https://www.sample-ledger.org/b';
-  const base = installBrowser(tabs.slice(2).map(tab => ({ ...tab })));
-  await executeTabGrouping(1, settings);
-  const automatic = base.calls.update[0].color;
-
-  const { local, calls } = installBrowser(tabs);
-  addRule(local, 'alpha.example.com', 'Alpha', automatic);
-  await LearningCache.learnGroupRename(tabs.slice(2), 'Taxes', automatic);
-  await executeTabGrouping(1, settings);
-  assert.deepEqual(colourByTitle(calls), { Alpha: automatic, Taxes: automatic });
+    tabs[2].url = `https://${secondHost}/a`;
+    tabs[3].url = `https://${secondHost}/b`;
+    // Baseline: what the automatic group asks for when nothing precedes it.
+    let automatic;
+    if (baseline) {
+      const base = installBrowser(tabs.slice(2).map(tab => ({ ...tab })));
+      await executeTabGrouping(1, settings);
+      automatic = base.calls.update[0];
+    }
+    const { local, calls } = installBrowser(tabs);
+    await arrange({ local, tabs, automatic });
+    await executeTabGrouping(1, settings);
+    check({ calls, automatic, name });
+  }
 });
 
 test('same-name merges: the explicit colour wins, else the first colour', () => {

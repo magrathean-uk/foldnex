@@ -33,7 +33,7 @@ Store artwork (`store-assets/`) and the font licence are untouched by this issue
 
 Settings uses `rule`, `settings`, `tune`, `visibility` and `visibility_off`; the popup uses none. The version and the icon names were read from the tables of the file itself.
 
-To add an icon, make a new subset that also holds every icon in use. Google Fonts serves one when the stylesheet address names the icons in alphabetical order, for example `https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded&icon_names=edit,rule,settings,tune,visibility,visibility_off`. Take a TrueType file, then replace the font, this list and the checksum together. `test/icon-font.test.js` fails when a page uses an icon that is not in the list, or when the font and the checksum differ.
+To add an icon, make a new subset that also holds every icon in use. Google Fonts serves one when the stylesheet address names the icons in alphabetical order, for example `https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded&icon_names=edit,rule,settings,tune,visibility,visibility_off`. Take a TrueType file, then replace the font, this list and the checksum together. `test/icon-font.test.js` fails when a page uses an icon that is not in the list. No test compares the font with the checksum: `shasum -a 256 icons/material-symbols-rounded.ttf` does.
 
 ## What was compared (no Chrome available)
 

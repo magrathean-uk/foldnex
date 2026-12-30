@@ -220,47 +220,63 @@ test('duplicate identity preserves the whole fragment, the query and the scheme'
   assert.equal(getDuplicateTabKey({ url: 'chrome-extension://abc/options.html' }), null);
 });
 
-test('site-category grouping keeps brands together and uses the requested taxonomy', () => {
-  const groups = clusterTabsBySite([
-    { id: 1, url: 'https://elements.envato.com/3d' },
-    { id: 2, url: 'https://account.envato.com/subscriptions' },
-    { id: 3, url: 'https://x.com/home' },
-    { id: 4, url: 'https://www.reddit.com/r/chrome/' },
-    { id: 5, url: 'https://app.slack.com/client/workspace/channel' },
-    { id: 6, url: 'https://chatgpt.com/c/123' },
-    { id: 7, url: 'https://grok.com/' },
-    { id: 8, url: 'https://docs.acme.co.uk/start' },
-    { id: 9, url: 'https://app.acme.co.uk/dashboard' }
-  ]);
-
-  assert.deepEqual(groups.find(group => group.name === 'Envato')?.tabIds, [1, 2]);
-  assert.deepEqual(groups.find(group => group.name === 'Socials')?.tabIds, [3, 4, 5]);
-  assert.deepEqual(groups.find(group => group.name === 'AI · Assistants')?.tabIds, [6, 7]);
-  assert.deepEqual(groups.find(group => group.name === 'Acme')?.tabIds, [8, 9]);
-  assert.equal(getSiteCategory('https://app.slack.com/client').name, 'Socials');
-});
-
-test('address taxonomy separates AI, code, email, social, and dedicated heavy services', () => {
-  const groups = clusterTabsBySite([
-    { id: 1, url: 'https://chatgpt.com/c/one' },
-    { id: 2, url: 'https://grok.com/' },
-    { id: 3, url: 'https://platform.openai.com/docs' },
-    { id: 4, url: 'https://console.groq.com/docs' },
-    { id: 5, url: 'https://github.com/example/repo' },
-    { id: 6, url: 'https://outlook.live.com/mail/' },
-    { id: 7, url: 'https://x.com/home' },
-    { id: 8, url: 'https://studio.youtube.com/channel/example' },
-    { id: 9, url: 'https://www.linkedin.com/jobs/search/' },
-    { id: 10, url: 'https://www.linkedin.com/feed/' }
-  ]);
-
-  assert.deepEqual(groups.find(group => group.name === 'AI · Assistants')?.tabIds, [1, 2]);
-  assert.deepEqual(groups.find(group => group.name === 'AI · Platforms')?.tabIds, [3, 4]);
-  assert.deepEqual(groups.find(group => group.name === 'Code & Repositories')?.tabIds, [5]);
-  assert.deepEqual(groups.find(group => group.name === 'Email')?.tabIds, [6]);
-  assert.deepEqual(groups.find(group => group.name === 'Socials')?.tabIds, [7, 10]);
-  assert.deepEqual(groups.find(group => group.name === 'YouTube')?.tabIds, [8]);
-  assert.deepEqual(groups.find(group => group.name === 'Careers')?.tabIds, [9]);
+test('By site category puts each address in the group of its brand, service or network', () => {
+  for (const { name, urls = [], groups = [], categories = [] } of [
+    {
+      name: 'brands stay together',
+      urls: [
+        'https://elements.envato.com/3d',
+        'https://account.envato.com/subscriptions',
+        'https://x.com/home',
+        'https://www.reddit.com/r/chrome/',
+        'https://app.slack.com/client/workspace/channel',
+        'https://chatgpt.com/c/123',
+        'https://grok.com/',
+        'https://docs.acme.co.uk/start',
+        'https://app.acme.co.uk/dashboard'
+      ],
+      groups: [['Envato', [1, 2]], ['Socials', [3, 4, 5]], ['AI · Assistants', [6, 7]], ['Acme', [8, 9]]],
+      categories: [['https://app.slack.com/client', 'Socials']]
+    },
+    {
+      name: 'AI, code, email, social and heavy services are separate',
+      urls: [
+        'https://chatgpt.com/c/one',
+        'https://grok.com/',
+        'https://platform.openai.com/docs',
+        'https://console.groq.com/docs',
+        'https://github.com/example/repo',
+        'https://outlook.live.com/mail/',
+        'https://x.com/home',
+        'https://studio.youtube.com/channel/example',
+        'https://www.linkedin.com/jobs/search/',
+        'https://www.linkedin.com/feed/'
+      ],
+      groups: [
+        ['AI · Assistants', [1, 2]], ['AI · Platforms', [3, 4]], ['Code & Repositories', [5]], ['Email', [6]],
+        ['Socials', [7, 10]], ['YouTube', [8]], ['Careers', [9]]
+      ]
+    },
+    {
+      name: 'private network addresses are infrastructure, loopback is development',
+      categories: [
+        ['http://192.168.1.2/admin/', 'Network & Devices'],
+        ['http://10.0.0.2/', 'Network & Devices'],
+        ['http://172.16.0.2/', 'Network & Devices'],
+        ['http://nas.local/', 'Network & Devices'],
+        ['http://localhost:3000/', 'Local Development'],
+        ['http://[::1]:3000/', 'Local Development']
+      ]
+    }
+  ]) {
+    const clustered = clusterTabsBySite(urls.map((url, index) => ({ id: index + 1, url })));
+    for (const [title, tabIds] of groups) {
+      assert.deepEqual(clustered.find(group => group.name === title)?.tabIds, tabIds, `${name}: ${title}`);
+    }
+    for (const [url, category] of categories) {
+      assert.equal(getSiteCategory(url).name, category, `${name}: ${url}`);
+    }
+  }
 });
 
 test('oversized multi-service categories split at site boundaries', () => {
@@ -647,49 +663,60 @@ test('Gemini thinking controls are version-aware', () => {
   }
 });
 
-test('exact result cache only reuses an identical semantic window', async () => {
-  installChromeStorageMock();
-  const tabs = [
+test('the exact result cache reuses a stored grouping only for a window with the same titles and paths', async () => {
+  const video = [
     { id: 10, title: 'Video edit', url: 'https://example.com/video' },
     { id: 11, title: 'Motion template', url: 'https://example.com/template' }
   ];
-  const context = await ExactResultCache.makeContext(tabs, 'semantic-v2:groq:20b');
-  await ExactResultCache.put(context, [{ name: 'Video', color: 'green', tabIds: [10, 11] }]);
-
-  const hit = await ExactResultCache.get([
-    { ...tabs[0], id: 20 },
-    { ...tabs[1], id: 21 }
-  ], 'semantic-v2:groq:20b');
-  assert.deepEqual(hit.groups, [{ name: 'Video', color: 'green', tabIds: [20, 21] }]);
-
-  const miss = await ExactResultCache.get([
-    { ...tabs[0], id: 20, title: 'Different task' },
-    { ...tabs[1], id: 21 }
-  ], 'semantic-v2:groq:20b');
-  assert.equal(miss.groups, null);
-});
-
-test('exact result cache misses when a long URL path changes', async () => {
-  const { local } = installChromeStorageMock();
   const sharedPath = 'a'.repeat(90);
-  const originalTabs = [
+  const account = [
     { id: 10, title: 'Account', url: `https://example.com/${sharedPath}one` },
     { id: 11, title: 'Reference', url: 'https://docs.example.com/reference' }
   ];
-  const scope = 'semantic-v2:offline';
-  const context = await ExactResultCache.makeContext(originalTabs, scope);
-  await ExactResultCache.put(context, [
-    { name: 'Account', color: 'blue', tabIds: [10] },
-    { name: 'Reference', color: 'green', tabIds: [11] }
-  ]);
-
-  const changed = await ExactResultCache.get([
-    { id: 20, title: 'Account', url: `https://example.com/${sharedPath}two` },
-    { id: 21, title: 'Reference', url: 'https://docs.example.com/reference' }
-  ], scope);
-
-  assert.equal(changed.groups, null);
-  assert.ok(!JSON.stringify(local.foldnex_exact_results_v1).includes(originalTabs[0].url));
+  for (const { name, scope, tabs, groups, lookups, checkStore = () => {} } of [
+    {
+      name: 'titles and new tab ids',
+      scope: 'semantic-v2:groq:20b',
+      tabs: video,
+      groups: [{ name: 'Video', color: 'green', tabIds: [10, 11] }],
+      lookups: [
+        {
+          name: 'the same window under new ids',
+          tabs: [{ ...video[0], id: 20 }, { ...video[1], id: 21 }],
+          expected: [{ name: 'Video', color: 'green', tabIds: [20, 21] }]
+        },
+        {
+          name: 'a changed title',
+          tabs: [{ ...video[0], id: 20, title: 'Different task' }, { ...video[1], id: 21 }],
+          expected: null
+        }
+      ]
+    },
+    {
+      name: 'long addresses',
+      scope: 'semantic-v2:offline',
+      tabs: account,
+      groups: [
+        { name: 'Account', color: 'blue', tabIds: [10] },
+        { name: 'Reference', color: 'green', tabIds: [11] }
+      ],
+      lookups: [{
+        name: 'a path that changes after its 90th character',
+        tabs: [{ ...account[0], id: 20, url: `https://example.com/${sharedPath}two` }, { ...account[1], id: 21 }],
+        expected: null
+      }],
+      checkStore: (local, message) => assert.ok(!JSON.stringify(local.foldnex_exact_results_v1).includes(account[0].url), message)
+    }
+  ]) {
+    const { local } = installChromeStorageMock();
+    const context = await ExactResultCache.makeContext(tabs, scope);
+    await ExactResultCache.put(context, groups);
+    for (const lookup of lookups) {
+      const found = await ExactResultCache.get(lookup.tabs, scope);
+      assert.deepEqual(found.groups, lookup.expected, `${name}: ${lookup.name}`);
+    }
+    checkStore(local, `${name}: the full address is not stored`);
+  }
 });
 
 test('exact cache fingerprint excludes sensitive query values and fragments', async () => {
@@ -1080,15 +1107,6 @@ test('a hostile plan answer loses no tab, places none twice and names no group w
   } finally {
     cloud.restore();
   }
-});
-
-test('private network dashboards are infrastructure while loopback development remains Coding', () => {
-  assert.equal(getSiteCategory('http://192.168.1.2/admin/').name, 'Network & Devices');
-  assert.equal(getSiteCategory('http://10.0.0.2/').name, 'Network & Devices');
-  assert.equal(getSiteCategory('http://172.16.0.2/').name, 'Network & Devices');
-  assert.equal(getSiteCategory('http://nas.local/').name, 'Network & Devices');
-  assert.equal(getSiteCategory('http://localhost:3000/').name, 'Local Development');
-  assert.equal(getSiteCategory('http://[::1]:3000/').name, 'Local Development');
 });
 
 test('provider error details are not persisted in run diagnostics', async () => {

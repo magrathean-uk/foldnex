@@ -196,29 +196,46 @@ test('a late plan takes the colour and spelling that a rule has when it is appli
   }
 });
 
-test('a cleanup waits out a short drag, and leaves out a tab that closed or was pinned meanwhile', async () => {
-  const W = 806;
-  const tabs = makeTabs(W, 80600);
-  installBrowser(tabs);
-  const pinned = tabs[4];
-  const drag = dragDuring('tabs', 'group', 3, count => {
-    if (count === 1) pinned.pinned = true;
-  });
-  const result = await quiet(() => executeTabGrouping(W, OFFLINE));
-  assert.equal(drag.refused, 3);
-  assert.equal(result.outcome, 'complete');
-  assert.equal(pinned.groupId, -1, 'the tabs are read again after the wait');
-  assert.ok(tabs.filter(tab => tab !== pinned).every(tab => tab.groupId !== -1));
-});
-
-test('a title refused during a drag is set afterwards', async () => {
-  const W = 807;
-  const tabs = makeTabs(W, 80700);
-  const browser = installBrowser(tabs);
-  dragDuring('tabGroups', 'update', 2);
-  const result = await quiet(() => executeTabGrouping(W, OFFLINE));
-  assert.equal(result.outcome, 'complete');
-  assert.ok(tabs.every(tab => titleOf(browser, tab)));
+test('a cleanup that meets a short drag finishes its work once Chrome accepts changes again', async () => {
+  const rows = [
+    {
+      name: 'grouping refused while a tab is pinned', windowId: 806, startId: 80600, refused: ['tabs', 'group', 3],
+      meanwhile: tabs => count => {
+        if (count === 1) tabs[4].pinned = true;
+      },
+      check: ({ name, tabs, drag, result }) => {
+        const pinned = tabs[4];
+        assert.equal(drag.refused, 3, `${name}: refusals`);
+        assert.equal(result.outcome, 'complete', `${name}: outcome`);
+        assert.equal(pinned.groupId, -1, `${name}: the tabs are read again after the wait`);
+        assert.ok(tabs.filter(tab => tab !== pinned).every(tab => tab.groupId !== -1), `${name}: the other tabs have a group`);
+      }
+    },
+    {
+      name: 'a title refused', windowId: 807, startId: 80700, refused: ['tabGroups', 'update', 2],
+      check: ({ name, tabs, browser, result }) => {
+        assert.equal(result.outcome, 'complete', `${name}: outcome`);
+        assert.ok(tabs.every(tab => titleOf(browser, tab)), `${name}: every group has its title`);
+      }
+    },
+    {
+      name: 'a title refused with Auto-collapse on', windowId: 857, startId: 85700, refused: ['tabGroups', 'update', 1],
+      settings: { collapseGroupsOnCreation: true },
+      check: ({ name, tabs, browser }) => {
+        const open = tabs[0].groupId;
+        const others = [...browser.groups.values()].filter(group => group.id !== open);
+        assert.equal(browser.groups.get(open).collapsed, false, `${name}: the group with the active tab stays open`);
+        assert.ok(others.length > 0 && others.every(group => group.collapsed === true), `${name}: the other groups are collapsed`);
+      }
+    }
+  ];
+  for (const { name, windowId, startId, refused, meanwhile, settings, check } of rows) {
+    const tabs = makeTabs(windowId, startId);
+    const browser = installBrowser(tabs);
+    const drag = dragDuring(...refused, meanwhile?.(tabs));
+    const result = await quiet(() => executeTabGrouping(windowId, { ...OFFLINE, ...settings }));
+    check({ name, tabs, browser, drag, result });
+  }
 });
 
 test('upkeep waits out a drag, and a new tab the user placed meanwhile stays there', async () => {
@@ -529,18 +546,6 @@ test('a tab does not follow its group into another window', async () => {
     assert.ok(mates.every(tab => tab.windowId === W + 1 && tab.groupId === kept), `${moment}: the moved group stays where the person put it`);
     assert.equal(result.success, true);
   }
-});
-
-test('Auto-collapse leaves the group with the active tab open, also when its title is refused at first', async () => {
-  const W = 857;
-  const tabs = makeTabs(W, 85700);
-  const browser = installBrowser(tabs);
-  dragDuring('tabGroups', 'update', 1);
-  await quiet(() => executeTabGrouping(W, { ...OFFLINE, collapseGroupsOnCreation: true }));
-  const open = tabs[0].groupId;
-  const others = [...browser.groups.values()].filter(group => group.id !== open);
-  assert.equal(browser.groups.get(open).collapsed, false);
-  assert.ok(others.length > 0 && others.every(group => group.collapsed === true));
 });
 
 test('both halves of a split view go to one group: that of a rule, else of the active half, else of the left one', async () => {

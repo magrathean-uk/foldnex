@@ -67,40 +67,40 @@ test('describeRules agrees with classifyExplicit for exact hosts, path wildcards
   assert.equal(await groupOf(records, 8), null);
 });
 
-test('overlap notes follow the matcher: the longer pattern wins', async () => {
-  const records = [rule('docs.example/*', 'Docs'), rule('docs.example/guide/*', 'Guide'), rule('other.example/*', 'Other')];
-  const [broad, narrow, other] = LearningCache.describeRules(records);
-  assert.deepEqual(broad.overlaps, ['docs.example/guide/*']);
-  assert.equal(broad.shadowedBy, null);
-  assert.equal(narrow.shadowedBy, null);
-  assert.deepEqual(narrow.overlaps, ['docs.example/*']);
-  assert.deepEqual(other.overlaps, []);
-  assert.equal(await groupOf(records, 3), 'Guide');
-  assert.equal(await groupOf(records, 4), 'Docs');
+test('the register notes which of two overlapping rules gives way as the matcher decides it', async () => {
+  const site = [{ id: 1, url: 'https://site.example/page?ref=4' }];
+  const savedAt = (siteSaved, treeSaved) => [
+    rule('site.example', 'Site', { updatedAt: siteSaved }),
+    rule('site.example/*', 'Tree', { updatedAt: treeSaved })
+  ];
+  // shadowedBy and overlaps are listed in the order of the records; groups are what the matcher makes of the open tabs.
+  const rows = [
+    {
+      name: 'the longer pattern wins',
+      records: [rule('docs.example/*', 'Docs'), rule('docs.example/guide/*', 'Guide'), rule('other.example/*', 'Other')],
+      shadowedBy: [null, null],
+      overlaps: [['docs.example/guide/*'], ['docs.example/*'], []],
+      open: tabs, groups: [['Guide', [3]], ['Docs', [4]]]
+    },
+    {
+      // guide and guide/* mean the same page tree, so the rule for the tree wins over the wider guide*.
+      name: 'the rule for the tree wins over the wider guide*',
+      records: [rule('docs.example/guide*', 'Wide'), rule('docs.example/guide/*', 'Deep')],
+      shadowedBy: [null, null],
+      open: tabs, groups: [['Deep', [3]]]
+    },
+    { name: 'site saved 1, tree saved 2', records: savedAt(1, 2), shadowedBy: ['site.example/*', null], open: site, groups: [['Tree', [1]]] },
+    { name: 'site saved 2, tree saved 1', records: savedAt(2, 1), shadowedBy: [null, 'site.example'], open: site, groups: [['Site', [1]]] },
+    { name: 'site saved 1, tree saved 1', records: savedAt(1, 1), shadowedBy: ['site.example/*', null], open: site, groups: [['Tree', [1]]] }
+  ];
+  for (const row of rows) {
+    const states = LearningCache.describeRules(row.records);
+    row.shadowedBy.forEach((pattern, i) => assert.equal(states[i].shadowedBy, pattern, row.name));
+    row.overlaps?.forEach((patterns, i) => assert.deepEqual(states[i].overlaps, patterns, row.name));
 
-  // guide and guide/* mean the same page tree, so the rule for the tree wins over the wider guide*.
-  const records2 = [rule('docs.example/guide*', 'Wide'), rule('docs.example/guide/*', 'Deep')];
-  const [wide, deep] = LearningCache.describeRules(records2);
-  assert.equal(wide.shadowedBy, null);
-  assert.equal(deep.shadowedBy, null);
-  assert.equal(await groupOf(records2, 3), 'Deep');
-});
-
-test('of two patterns for the same pages the register names the one saved last, as the matcher does', async () => {
-  const tab = { id: 1, url: 'https://site.example/page?ref=4' };
-  for (const [siteSaved, treeSaved, winner] of [[1, 2, 'Tree'], [2, 1, 'Site'], [1, 1, 'Tree']]) {
-    const label = `site saved ${siteSaved}, tree saved ${treeSaved}`;
-    const records = [
-      rule('site.example', 'Site', { updatedAt: siteSaved }),
-      rule('site.example/*', 'Tree', { updatedAt: treeSaved })
-    ];
-    const [site, tree] = LearningCache.describeRules(records);
-    assert.equal(site.shadowedBy, winner === 'Tree' ? 'site.example/*' : null, label);
-    assert.equal(tree.shadowedBy, winner === 'Site' ? 'site.example' : null, label);
-
-    installStorage(records);
-    const { matchedGroups } = await LearningCache.classifyExplicit([tab]);
-    assert.deepEqual(matchedGroups.map(group => group.name), [winner], label);
+    installStorage(row.records);
+    const { matchedGroups } = await LearningCache.classifyExplicit(row.open);
+    assert.deepEqual(matchedGroups.map(group => [group.name, group.tabs.map(tab => tab.id)]), row.groups, row.name);
   }
 });
 

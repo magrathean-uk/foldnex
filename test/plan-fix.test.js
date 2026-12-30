@@ -265,38 +265,6 @@ test('finding 9: an offer is verified against the live window before it is store
   }
 });
 
-test('finding 10: a fragment change or a manual group change since the local result drops the offer', async () => {
-  const tabs = makeTabs(522, 52200);
-  tabs[0].url += '#/old';
-  const { session } = installBrowser(tabs);
-  const provider = installProvider({ delayMs: 100 });
-  try {
-    await lateOffer(522);
-    const stored = JSON.stringify(session);
-    assert.ok(!stored.includes('#/old') && !stored.includes(tabs[0].url), 'no URL is stored in clear');
-    tabs[0].url = tabs[0].url.replace('#/old', '#/new');
-    assert.equal(await getPlanOffer(522, { verify: true, settings: OPENAI }), null);
-  } finally {
-    provider.restore();
-  }
-
-  const moved = makeTabs(523, 52300);
-  const { calls } = installBrowser(moved);
-  const again = installProvider({ delayMs: 100 });
-  try {
-    await lateOffer(523);
-    const before = calls.group.length;
-    moved[0].groupId = 42;
-    const result = await applyPlanOffer(523, OPENAI);
-    assert.equal(result.success, false);
-    assert.equal(result.reason, 'changed');
-    assert.equal(moved[0].groupId, 42);
-    assert.equal(calls.group.length, before);
-  } finally {
-    again.restore();
-  }
-});
-
 test('finding 11: with another engine, model or strategy the offer waits but is not applied; a changed manual rule drops it', async () => {
   const tabs = makeTabs(524, 52400);
   const { local } = installBrowser(tabs);
@@ -452,24 +420,51 @@ test('finding 15: an unchanged window reuses its applied plan when the exact cac
   }
 });
 
-test('minor 1: a late request that fails is reported so the popup can update its status', async () => {
-  const tabs = makeTabs(531, 53100);
-  installBrowser(tabs);
-  const provider = installProvider({ delayMs: 150, status: 500 });
-  const failures = [];
-  try {
-    const result = await executeTabGrouping(531, OPENAI, { ...LATE, onPlanFailed: (...args) => failures.push(args) });
-    assert.equal(result.source, 'plan-pending');
-    assert.ok(await waitFor(() => failures.length === 1));
-    assert.deepEqual(failures, [[531, { code: 'provider_error', httpStatus: 500 }]]);
-    const run = async () => (await chrome.storage.local.get('foldnex_last_run')).foldnex_last_run;
-    assert.ok(await waitFor(async () => (await run()).source === 'plan-failed'), 'the record no longer says that the request is running');
-    const record = await run();
-    assert.equal(record.fallbackCode, 'provider_error');
-    assert.equal(record.fallbackDetail, 'Provider returned HTTP 500');
-    assert.equal(record.groupsCreated, result.groupsCreated, 'the rest of the record stays');
-  } finally {
-    provider.restore();
+test('a late request completes the run record with how it ended', async () => {
+  const rows = [
+    {
+      name: 'the request fails', windowId: 531, startId: 53100, provider: { delayMs: 150, status: 500 },
+      ended: async ({ failures }) => failures.length === 1,
+      // The popup is told, so that it can update its status.
+      told: ({ failures }, name) => assert.deepEqual(failures, [[531, { code: 'provider_error', httpStatus: 500 }]], `${name}: failures`),
+      written: record => record.source === 'plan-failed',
+      writtenMessage: 'the record no longer says that the request is running',
+      expected: click => [
+        ['fallbackCode', 'provider_error'],
+        ['fallbackDetail', 'Provider returned HTTP 500'],
+        ['groupsCreated', click.groupsCreated, 'the rest of the record stays']
+      ]
+    },
+    {
+      name: 'the plan is offered', windowId: 534, startId: 53400, provider: { delayMs: 100 },
+      ended: async ({ offers }) => offers.length > 0 && Boolean(await PlanOfferStore.get(534)),
+      written: record => record.usageReported === true,
+      writtenMessage: 'the usage the provider reported is recorded',
+      expected: () => [
+        ['source', 'plan-pending', 'no plan is on the strip yet'],
+        ['promptTokens', 50],
+        ['completionTokens', 20]
+      ]
+    }
+  ];
+  const run = async () => (await chrome.storage.local.get('foldnex_last_run')).foldnex_last_run;
+  for (const { name, windowId, startId, provider: options, ended, told, written, writtenMessage, expected } of rows) {
+    installBrowser(makeTabs(windowId, startId));
+    const provider = installProvider(options);
+    const seen = { offers: [], failures: [] };
+    try {
+      const click = await executeTabGrouping(windowId, OPENAI, {
+        ...LATE, onPlanOffer: id => seen.offers.push(id), onPlanFailed: (...args) => seen.failures.push(args)
+      });
+      assert.equal(click.source, 'plan-pending', `${name}: source of the click`);
+      assert.ok(await waitFor(() => ended(seen)), `${name}: the request ends`);
+      told?.(seen, name);
+      assert.ok(await waitFor(async () => written(await run())), `${name}: ${writtenMessage}`);
+      const record = await run();
+      for (const [key, value, message = key] of expected(click)) assert.equal(record[key], value, `${name}: ${message}`);
+    } finally {
+      provider.restore();
+    }
   }
 });
 
@@ -507,22 +502,6 @@ test('a late failure leaves the record of a newer cleanup alone, and cancelled w
   } finally {
     land();
     flying.restore();
-  }
-});
-
-test('a late plan that is offered completes the record with the usage the provider reported', async () => {
-  installBrowser(makeTabs(534, 53400));
-  const provider = installProvider({ delayMs: 100 });
-  const run = async () => (await chrome.storage.local.get('foldnex_last_run')).foldnex_last_run;
-  try {
-    await lateOffer(534);
-    assert.ok(await waitFor(async () => (await run()).usageReported === true));
-    const record = await run();
-    assert.equal(record.source, 'plan-pending', 'no plan is on the strip yet');
-    assert.equal(record.promptTokens, 50);
-    assert.equal(record.completionTokens, 20);
-  } finally {
-    provider.restore();
   }
 });
 

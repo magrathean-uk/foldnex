@@ -108,80 +108,98 @@ test('a private expected title waits out other titles, is consumed once and expi
   assert.deepEqual(calls.set, []);
 });
 
-test('seeding resolves TabGroup privacy from its window and removes old private session titles', async () => {
-  const { local, session, sync, calls } = installStorage();
-  const state = await freshState();
-  const windowCalls = [];
-  chrome.windows = {
-    async get(windowId) { windowCalls.push(windowId); return { id: windowId, incognito: windowId === 2 }; }
-  };
-  session.foldnex_group_title_baseline_92 = 'Legacy private title';
-  session.foldnex_expected_group_update_92 = { title: 'Legacy private title', expiresAt: Date.now() + 60_000 };
-  await state.seedGroupTitleBaselines([
-    { id: 90, windowId: 1, title: 'Public code' },
-    { id: 91, windowId: 1, title: 'Public recipes' },
-    { id: 92, windowId: 2, title: 'Private work' },
-    { id: 93, windowId: 2, title: 'Private notes', incognito: false },
-    { id: 94, windowId: 2, title: '' }
-  ]);
-  assert.deepEqual(windowCalls, [1, 2], 'each window is resolved once per seed');
-  assert.deepEqual(session, { foldnex_group_title_baseline_90: 'Public code', foldnex_group_title_baseline_91: 'Public recipes' });
-  assert.equal(await state.getGroupTitleBaseline(92), 'Private work');
-  assert.equal(await state.getGroupTitleBaseline(93), 'Private notes');
-  await state.setGroupTitleBaseline(94, 'Later private title');
-  assert.equal(await state.getGroupTitleBaseline(94), 'Later private title');
-  assert.deepEqual(local, {});
-  assert.deepEqual(sync, {});
-  assert.ok(!JSON.stringify(calls).includes('Private'));
-  assert.ok(!JSON.stringify(calls).includes('Legacy private'));
-});
-
-test('legacy privacy flags are accepted and unresolved seed privacy is kept in memory', async () => {
-  const { session, calls } = installStorage();
-  const state = await freshState();
-  await state.seedGroupTitleBaselines([
-    { id: 95, title: 'Legacy private', incognito: true },
-    { id: 96, title: 'Legacy public', incognito: false },
-    { id: 97, title: 'Unresolved title' },
-    null,
-    { id: -1, title: 'Invalid group' }
-  ]);
-  assert.deepEqual(session, { foldnex_group_title_baseline_96: 'Legacy public' });
-  assert.equal(await state.getGroupTitleBaseline(95), 'Legacy private');
-  assert.equal(await state.getGroupTitleBaseline(97), 'Unresolved title');
-  assert.ok(!JSON.stringify(calls.set).includes('Legacy private'));
-  assert.ok(!JSON.stringify(calls.set).includes('Unresolved'));
-});
-
-test('member tabs establish seed privacy when the window API is absent', async () => {
-  const { session } = installStorage();
-  const state = await freshState();
-  chrome.tabs = {
-    async query({ groupId }) {
-      if (groupId === 100) return [{ incognito: true }, { incognito: false }];
-      if (groupId === 101) return [{ incognito: false }];
-      return [];
+test('seeding writes no private or unresolved title to storage and keeps it in memory', async () => {
+  const rows = [
+    {
+      name: 'TabGroup privacy comes from its window and old private session titles are removed',
+      chromeApis: windowCalls => ({
+        windows: {
+          async get(windowId) { windowCalls.push(windowId); return { id: windowId, incognito: windowId === 2 }; }
+        }
+      }),
+      stored: {
+        foldnex_group_title_baseline_92: 'Legacy private title',
+        foldnex_expected_group_update_92: { title: 'Legacy private title', expiresAt: Date.now() + 60_000 }
+      },
+      groups: [
+        { id: 90, windowId: 1, title: 'Public code' },
+        { id: 91, windowId: 1, title: 'Public recipes' },
+        { id: 92, windowId: 2, title: 'Private work' },
+        { id: 93, windowId: 2, title: 'Private notes', incognito: false },
+        { id: 94, windowId: 2, title: '' }
+      ],
+      windowsAsked: [[1, 2], 'each window is resolved once per seed'],
+      session: { foldnex_group_title_baseline_90: 'Public code', foldnex_group_title_baseline_91: 'Public recipes' },
+      baselines: [[92, 'Private work'], [93, 'Private notes']],
+      renamed: [94, 'Later private title'],
+      untouched: ['local', 'sync'],
+      absentFromCalls: ['Private', 'Legacy private']
+    },
+    {
+      name: 'legacy privacy flags are accepted and unresolved privacy is kept in memory',
+      groups: [
+        { id: 95, title: 'Legacy private', incognito: true },
+        { id: 96, title: 'Legacy public', incognito: false },
+        { id: 97, title: 'Unresolved title' },
+        null,
+        { id: -1, title: 'Invalid group' }
+      ],
+      session: { foldnex_group_title_baseline_96: 'Legacy public' },
+      baselines: [[95, 'Legacy private'], [97, 'Unresolved title']],
+      absentFromWrites: ['Legacy private', 'Unresolved']
+    },
+    {
+      name: 'member tabs establish privacy when the window API is absent',
+      chromeApis: () => ({
+        tabs: {
+          async query({ groupId }) {
+            if (groupId === 100) return [{ incognito: true }, { incognito: false }];
+            if (groupId === 101) return [{ incognito: false }];
+            return [];
+          }
+        }
+      }),
+      groups: [
+        { id: 100, title: 'Private member title' },
+        { id: 101, title: 'Public member title' },
+        { id: 102, title: 'Unavailable members' }
+      ],
+      session: { foldnex_group_title_baseline_101: 'Public member title' },
+      baselines: [[100, 'Private member title'], [102, 'Unavailable members']]
+    },
+    {
+      name: 'privacy lookups that fail leave the name unresolved',
+      chromeApis: () => ({
+        windows: { get() { throw new Error('Window closed'); } },
+        tabs: { async query() { throw new Error('Group closed'); } }
+      }),
+      groups: [{ id: 103, windowId: 3, title: 'Unresolved private research' }],
+      session: {},
+      writes: [],
+      baselines: [[103, 'Unresolved private research']]
     }
-  };
-  await state.seedGroupTitleBaselines([
-    { id: 100, title: 'Private member title' },
-    { id: 101, title: 'Public member title' },
-    { id: 102, title: 'Unavailable members' }
-  ]);
-  assert.deepEqual(session, { foldnex_group_title_baseline_101: 'Public member title' });
-  assert.equal(await state.getGroupTitleBaseline(100), 'Private member title');
-  assert.equal(await state.getGroupTitleBaseline(102), 'Unavailable members');
-});
+  ];
 
-test('privacy lookup failures do not send unresolved names to session storage', async () => {
-  const { session, calls } = installStorage();
-  const state = await freshState();
-  chrome.windows = { get() { throw new Error('Window closed'); } };
-  chrome.tabs = { async query() { throw new Error('Group closed'); } };
-  await state.seedGroupTitleBaselines([{ id: 103, windowId: 3, title: 'Unresolved private research' }]);
-  assert.deepEqual(session, {});
-  assert.deepEqual(calls.set, []);
-  assert.equal(await state.getGroupTitleBaseline(103), 'Unresolved private research');
+  for (const row of rows) {
+    const storage = installStorage();
+    const state = await freshState();
+    const windowCalls = [];
+    Object.assign(chrome, row.chromeApis?.(windowCalls));
+    Object.assign(storage.session, structuredClone(row.stored));
+    await state.seedGroupTitleBaselines(row.groups);
+    if (row.windowsAsked) assert.deepEqual(windowCalls, row.windowsAsked[0], `${row.name}: ${row.windowsAsked[1]}`);
+    assert.deepEqual(storage.session, row.session, row.name);
+    if (row.writes) assert.deepEqual(storage.calls.set, row.writes, row.name);
+    for (const [id, title] of row.baselines) assert.equal(await state.getGroupTitleBaseline(id), title, `${row.name}: group ${id}`);
+    if (row.renamed) {
+      const [id, title] = row.renamed;
+      await state.setGroupTitleBaseline(id, title);
+      assert.equal(await state.getGroupTitleBaseline(id), title, `${row.name}: group ${id}`);
+    }
+    for (const area of row.untouched || []) assert.deepEqual(storage[area], {}, `${row.name}: ${area}`);
+    for (const text of row.absentFromCalls || []) assert.ok(!JSON.stringify(storage.calls).includes(text), `${row.name}: ${text}`);
+    for (const text of row.absentFromWrites || []) assert.ok(!JSON.stringify(storage.calls.set).includes(text), `${row.name}: ${text}`);
+  }
 });
 
 test('removing a private group clears memory and allows an ID reused by an ordinary group', async () => {

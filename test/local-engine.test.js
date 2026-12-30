@@ -92,17 +92,29 @@ test('clusterTabs places every tab once, within the group limit, deterministical
   }
 });
 
-test('clusterTabs joins tabs that share distinctive title words and leaves strangers out', () => {
-  const tabs = [
+test('clusterTabs joins only the tabs whose title words or vectors agree', () => {
+  const titled = [
     tab(1, 'Lisbon apartment viewing checklist'),
     tab(2, 'Quarterly revenue forecast spreadsheet'),
     tab(3, 'Lisbon apartment rental prices'),
     tab(4, 'Revenue forecast assumptions'),
     tab(5, 'Sourdough starter troubleshooting')
   ];
-  const result = clusterTabs(tabs);
-  assert.deepEqual(membership(result.groups), [[1, 3], [2, 4]]);
-  assert.deepEqual(result.unassigned, [5]);
+  const wordless = [tab(1, 'Ferry timetable'), tab(2, 'Harbour crossing times'), tab(3, 'Mortgage calculator'), tab(4, 'Interest rates today')];
+  const vectors = new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)]]);
+  const groupsOf = result => membership(result.groups);
+  const whole = result => result;
+  const rows = [
+    ['shared distinctive title words join', titled, {}, groupsOf, [[1, 3], [2, 4]]],
+    ['a stranger is left out', titled, {}, result => result.unassigned, [5]],
+    ['no shared words and no vectors', wordless, {}, result => result.groups, []],
+    ['agreeing vectors join without shared words', wordless, { vectors }, groupsOf, [[1, 2], [3, 4]]],
+    ['an empty window', [], {}, whole, { groups: [], unassigned: [], channel: 'words' }],
+    ['a single-tab window', [tab(1, 'Alone')], {}, whole, { groups: [], unassigned: [1], channel: 'words' }]
+  ];
+  for (const [name, tabs, options, read, expected] of rows) {
+    assert.deepEqual(read(clusterTabs(tabs, options)), expected, name);
+  }
 });
 
 test('everyday words of other languages neither join unrelated tabs nor name a group', () => {
@@ -133,13 +145,6 @@ test('everyday words of other languages neither join unrelated tabs nor name a g
   const tabs = [tab(1, 'Recept voor zuurdesem', 'https://one.example/x'), tab(2, 'Zuurdesem bakken voor beginners', 'https://two.example/y')];
   const plan = planLocally(tabs);
   assert.deepEqual(plan.groups.map(group => [group.name, group.tabIds]), [['Zuurdesem', [1, 2]]]);
-});
-
-test('clusterTabs with vectors joins tabs whose vectors agree even without shared words', () => {
-  const tabs = [tab(1, 'Ferry timetable'), tab(2, 'Harbour crossing times'), tab(3, 'Mortgage calculator'), tab(4, 'Interest rates today')];
-  const vectors = new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)]]);
-  assert.deepEqual(clusterTabs(tabs).groups, []);
-  assert.deepEqual(membership(clusterTabs(tabs, { vectors }).groups), [[1, 2], [3, 4]]);
 });
 
 test('titles in a script the word table cannot read are joined by shared words, not by their vectors', () => {
@@ -238,14 +243,9 @@ test('a window about one project on many sites stays one group when most titles 
   assert.deepEqual(clusterTabs(tabs, { vectors }), { groups: [{ tabIds: tabs.map(t => t.id) }], unassigned: [], channel: 'vectors' });
 });
 
-test('clusterTabs handles empty and single-tab windows', () => {
-  assert.deepEqual(clusterTabs([]), { groups: [], unassigned: [], channel: 'words' });
-  assert.deepEqual(clusterTabs([tab(1, 'Alone')]), { groups: [], unassigned: [1], channel: 'words' });
-});
-
-test('attachTabs leaves a weak match out at the 0.05 threshold', () => {
+test('attachTabs places a tab only in a group whose title words are similar enough to its own', () => {
   // Shares one common word with a group of long titles: similar, but below 0.05.
-  const tabs = [
+  const long = [
     tab(1, 'Lisbon apartment viewing checklist printable landlord questions'),
     tab(2, 'Lisbon apartment rental prices district comparison table'),
     tab(3, 'Revenue forecast spreadsheet'),
@@ -256,10 +256,38 @@ test('attachTabs leaves a weak match out at the 0.05 threshold', () => {
     tab(8, 'Sourdough starter guide'),
     tab(9, 'Sourdough hydration chart')
   ];
-  const tabsById = new Map(tabs.map(t => [t.id, t]));
-  const groups = [{ tabIds: [1, 2] }, { tabIds: [3, 4] }, { tabIds: [6, 7] }, { tabIds: [8, 9] }];
-  assert.ok(attachTabs(groups, [tabs[4]], tabsById, { theta: 0.02 }).placed.has(5), 'the old 0.02 would attach it');
-  assert.deepEqual(attachTabs(groups, [tabs[4]], tabsById).unplaced, [5]);
+  const weak = {
+    groups: [{ tabIds: [1, 2] }, { tabIds: [3, 4] }, { tabIds: [6, 7] }, { tabIds: [8, 9] }],
+    tabsById: new Map(long.map(t => [t.id, t]))
+  };
+  const short = attachWindow();
+  // Pins the measured channel (titleTokens): a different issue in the same
+  // repository joins on the project token even with no title word in common.
+  const issues = [
+    { id: 1, title: 'Telescope mount alignment', url: 'https://github.com/acme/schedulerproject/issues/1' },
+    { id: 2, title: 'Telescope eyepiece focus', url: 'https://github.com/acme/schedulerproject/issues/2' },
+    { id: 3, title: 'Sourdough', url: 'https://github.com/acme/schedulerproject/issues/3' },
+    { id: 4, title: 'Sourdough', url: 'https://www.bread.example/sourdough' }
+  ];
+  const repository = { groups: [{ tabIds: [1, 2] }], tabsById: new Map(issues.map(t => [t.id, t])) };
+  const placed = result => [...result.placed];
+  const unplaced = result => result.unplaced;
+  const rows = [
+    { name: 'a weak match at a 0.02 threshold', window: weak, pool: [long[4]], options: { theta: 0.02 },
+      read: result => result.placed.has(5), expected: true, note: 'the old 0.02 would attach it' },
+    { name: 'a weak match at the 0.05 threshold', window: weak, pool: [long[4]], read: unplaced, expected: [5] },
+    { name: 'each new tab joins its most similar group', window: short, pool: [short.tabs[4], short.tabs[6]], read: placed, expected: [[5, 0], [7, 1]] },
+    { name: 'no matching tab is left over', window: short, pool: [short.tabs[4], short.tabs[6]], read: unplaced, expected: [] },
+    { name: 'an unrelated tab is not placed', window: short, pool: [short.tabs[5]], read: result => result.placed.size, expected: 0 },
+    { name: 'an unrelated tab is reported unplaced', window: short, pool: [short.tabs[5]], read: unplaced, expected: [6] },
+    { name: 'a threshold above every similarity', window: short, pool: [short.tabs[4]], options: { theta: 2 }, read: unplaced, expected: [5] },
+    { name: 'a shared repository name places an issue', window: repository, pool: [3, 4], read: placed, expected: [[3, 0]] },
+    { name: 'another site does not share the repository name', window: repository, pool: [3, 4], read: unplaced, expected: [4] }
+  ];
+  for (const { name, window, pool, options, read, expected, note } of rows) {
+    const result = attachTabs(window.groups, pool, window.tabsById, options);
+    assert.deepEqual(read(result), expected, note ? `${name}: ${note}` : name);
+  }
 });
 
 test('a 200-tab window clusters in bounded work and time, title words only and with vectors', () => {
@@ -322,13 +350,6 @@ function attachWindow() {
   return { tabs, groups, tabsById: new Map(tabs.map(t => [t.id, t])) };
 }
 
-test('attachTabs joins each new tab to the group it is most similar to', () => {
-  const { tabs, groups, tabsById } = attachWindow();
-  const result = attachTabs(groups, [tabs[4], tabs[6]], tabsById);
-  assert.deepEqual([...result.placed], [[5, 0], [7, 1]]);
-  assert.deepEqual(result.unplaced, []);
-});
-
 test('attachTabs keeps adding matching tabs to a group that holds most or all of the window', () => {
   const members = ['viewing checklist', 'rental contract', 'deposit rules', 'furniture delivery', 'broadband setup', 'neighbourhood map']
     .map((rest, index) => tab(index + 1, `Lisbon apartment ${rest}`));
@@ -341,15 +362,6 @@ test('attachTabs keeps adding matching tabs to a group that holds most or all of
   assert.deepEqual(result.unplaced, [9]);
   const all = [...members, match];
   assert.deepEqual([...attachTabs(groups, [match], new Map(all.map(t => [t.id, t]))).placed], [[8, 0]]);
-});
-
-test('attachTabs leaves a tab out below the threshold', () => {
-  const { tabs, groups, tabsById } = attachWindow();
-  const result = attachTabs(groups, [tabs[5]], tabsById);
-  assert.equal(result.placed.size, 0);
-  assert.deepEqual(result.unplaced, [6]);
-  // A threshold above every similarity places nothing.
-  assert.deepEqual(attachTabs(groups, [tabs[4]], tabsById, { theta: 2 }).unplaced, [5]);
 });
 
 test('attachTabs never joins Review Later or a locked group', () => {
@@ -400,103 +412,114 @@ test('planLocally keeps locked groups first, then named clusters, then Review La
   }
 });
 
-test('planLocally names a group by its majority category, then its site, then its shared words', () => {
-  const tabs = [
-    // Shopping by site for most members.
-    tab(1, 'Walnut desk lamp - Amazon.co.uk', 'https://www.amazon.co.uk/lamp/dp/1'),
-    tab(2, 'Walnut desk organiser - Amazon.co.uk', 'https://www.amazon.co.uk/organiser/dp/2'),
-    tab(3, 'Walnut desk review', 'https://example.net/walnut-desk'),
-    // One unknown site with no category.
-    tab(4, 'Pelican hydraulics notes', 'https://pelican-hydraulics.example/a'),
-    tab(5, 'Pelican hydraulics manual', 'https://pelican-hydraulics.example/b'),
-    // Distinctive shared words on unrelated sites.
-    tab(6, 'Marrakesh riad shortlist', 'https://one.example/x'),
-    tab(7, 'Marrakesh riad pool photos', 'https://two.example/y'),
-    tab(8, 'Unrelated loner page', 'https://three.example/z')
+test('planLocally gives each group a telling name of its own, from its category, site or shared words', () => {
+  const rows = [
+    {
+      name: 'majority category, then site, then shared words',
+      tabs: [
+        // Shopping by site for most members.
+        tab(1, 'Walnut desk lamp - Amazon.co.uk', 'https://www.amazon.co.uk/lamp/dp/1'),
+        tab(2, 'Walnut desk organiser - Amazon.co.uk', 'https://www.amazon.co.uk/organiser/dp/2'),
+        tab(3, 'Walnut desk review', 'https://example.net/walnut-desk'),
+        // One unknown site with no category.
+        tab(4, 'Pelican hydraulics notes', 'https://pelican-hydraulics.example/a'),
+        tab(5, 'Pelican hydraulics manual', 'https://pelican-hydraulics.example/b'),
+        // Distinctive shared words on unrelated sites.
+        tab(6, 'Marrakesh riad shortlist', 'https://one.example/x'),
+        tab(7, 'Marrakesh riad pool photos', 'https://two.example/y'),
+        tab(8, 'Unrelated loner page', 'https://three.example/z')
+      ],
+      names: { 1: 'Shopping', 4: 'Pelican Hydraulics', 6: 'Marrakesh Riad', 8: REVIEW_GROUP_NAME }
+    },
+    {
+      name: 'no digits, shared brand or weak single word',
+      tabs: [
+        // A site whose name is digits.
+        tab(1, 'Lisbon apartment viewing', 'https://www.2024.com/a'),
+        tab(2, 'Lisbon apartment prices', 'https://www.2024.com/b'),
+        // Two groups on the same brand's hosts.
+        tab(3, 'Wedding guest list', 'https://docs.google.com/document/d/3'),
+        tab(4, 'Wedding venue shortlist', 'https://docs.google.com/spreadsheets/d/4'),
+        tab(5, 'Revenue forecast board', 'https://docs.google.com/spreadsheets/d/5'),
+        tab(6, 'Revenue forecast assumptions', 'https://docs.google.com/document/d/6'),
+        // A two-letter site name.
+        tab(7, 'Residence card renewal', 'https://www.go.jp/x'),
+        tab(8, 'Residence card office hours', 'https://www.go.jp/y'),
+        // Only a function word in common, so they do not belong together.
+        tab(9, 'Meine Bestellungen', 'https://www.amazon.de/orders'),
+        tab(10, 'Meine Verträge', 'https://www.allianz.de/vertraege')
+      ],
+      names: { 1: 'Lisbon Apartment', 7: 'Residence Card', 9: REVIEW_GROUP_NAME, 10: REVIEW_GROUP_NAME },
+      check: ({ nameOf, name }) => {
+        assert.notEqual(nameOf(3), 'Google', name);
+        assert.notEqual(nameOf(5), 'Google', name);
+        assert.notEqual(nameOf(3), nameOf(5), name);
+      }
+    },
+    {
+      // Other tickets of the same help desk stay outside, so its site is no name either.
+      name: 'a shared word ahead of an everyday one',
+      tabs: [
+        tab(1, 'Ticket 4821 Halden refund', 'https://helpdesk.example.com/t/4821'),
+        tab(2, 'Ticket 4822 Halden invoice', 'https://helpdesk.example.com/t/4822'),
+        tab(3, 'Ticket 4830 Orsted parcel', 'https://helpdesk.example.com/t/4830')
+      ],
+      names: { 1: 'Halden' }
+    },
+    {
+      // A word that does mean a category still comes after a word that every tab shares.
+      name: 'a shared word ahead of a category word',
+      tabs: [
+        tab(1, 'Halden workshop notes', 'https://one.example/a'),
+        tab(2, 'Halden interview notes', 'https://two.example/b'),
+        tab(3, 'Orsted parcel', 'https://three.example/c')
+      ],
+      names: { 1: 'Halden' }
+    },
+    {
+      name: 'the category without such a shared word',
+      tabs: [
+        tab(1, 'Kyoto ramen recipe', 'https://one.example/a'),
+        tab(2, 'Ramen broth recipe', 'https://two.example/b'),
+        tab(3, 'Broth kettle recipe', 'https://three.example/c')
+      ],
+      names: { 1: 'Food & Recipes' }
+    },
+    {
+      name: 'both sites of an even split',
+      tabs: [
+        tab(1, 'Meine Bestellungen', 'https://www.amazon.de/orders'),
+        tab(2, 'Meine Verträge', 'https://www.allianz.de/vertraege'),
+        tab(3, 'Marrakesh riad shortlist', 'https://one.example/x'),
+        tab(4, 'Marrakesh riad pool photos', 'https://two.example/y')
+      ],
+      vectors: new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)]]),
+      check: ({ plan, name }) => {
+        assert.deepEqual(plan.groups.map(group => [group.name, group.tabIds]), [['Allianz & Amazon', [1, 2]], ['Marrakesh Riad', [3, 4]]], name);
+      }
+    },
+    {
+      name: 'unique names for two groups of one category',
+      tabs: [
+        tab(1, 'Walnut desk lamp', 'https://www.amazon.co.uk/lamp/dp/1'),
+        tab(2, 'Walnut desk organiser', 'https://www.amazon.co.uk/organiser/dp/2'),
+        tab(3, 'Trail running shoes', 'https://www.amazon.co.uk/shoes/dp/3'),
+        tab(4, 'Trail running socks', 'https://www.amazon.co.uk/socks/dp/4')
+      ],
+      check: ({ plan, name }) => {
+        const names = namesOf(plan);
+        assert.equal(names.length, 2, name);
+        assert.ok(names.includes('Shopping'), `${name}: ${names.join(', ')}`);
+        assert.equal(new Set(names.map(item => item.toLowerCase())).size, 2, name);
+      }
+    }
   ];
-  const plan = planLocally(tabs, { tabsById: new Map(tabs.map(t => [t.id, t])) });
-  const byMember = id => plan.groups.find(group => group.tabIds.includes(id));
-  assert.equal(byMember(1).name, 'Shopping');
-  assert.equal(byMember(4).name, 'Pelican Hydraulics');
-  assert.equal(byMember(6).name, 'Marrakesh Riad');
-  assert.equal(byMember(8).name, REVIEW_GROUP_NAME);
-});
-
-test('local names are never digits only, never a brand shared with other groups, and avoid weak single words', () => {
-  const tabs = [
-    // A site whose name is digits.
-    tab(1, 'Lisbon apartment viewing', 'https://www.2024.com/a'),
-    tab(2, 'Lisbon apartment prices', 'https://www.2024.com/b'),
-    // Two groups on the same brand's hosts.
-    tab(3, 'Wedding guest list', 'https://docs.google.com/document/d/3'),
-    tab(4, 'Wedding venue shortlist', 'https://docs.google.com/spreadsheets/d/4'),
-    tab(5, 'Revenue forecast board', 'https://docs.google.com/spreadsheets/d/5'),
-    tab(6, 'Revenue forecast assumptions', 'https://docs.google.com/document/d/6'),
-    // A two-letter site name.
-    tab(7, 'Residence card renewal', 'https://www.go.jp/x'),
-    tab(8, 'Residence card office hours', 'https://www.go.jp/y'),
-    // Only a function word in common, so they do not belong together.
-    tab(9, 'Meine Bestellungen', 'https://www.amazon.de/orders'),
-    tab(10, 'Meine Verträge', 'https://www.allianz.de/vertraege')
-  ];
-  const plan = planLocally(tabs, { tabsById: new Map(tabs.map(t => [t.id, t])) });
-  const byMember = id => plan.groups.find(group => group.tabIds.includes(id))?.name;
-  assert.equal(byMember(1), 'Lisbon Apartment');
-  assert.notEqual(byMember(3), 'Google');
-  assert.notEqual(byMember(5), 'Google');
-  assert.notEqual(byMember(3), byMember(5));
-  assert.equal(byMember(7), 'Residence Card');
-  assert.equal(byMember(9), REVIEW_GROUP_NAME);
-  assert.equal(byMember(10), REVIEW_GROUP_NAME);
-});
-
-test('an everyday word in the titles does not name a group ahead of the words its tabs share', () => {
-  const nameOf = (tabs, id) => planLocally(tabs, { tabsById: new Map(tabs.map(t => [t.id, t])) })
-    .groups.find(group => group.tabIds.includes(id)).name;
-  // Other tickets of the same help desk stay outside, so its site is no name either.
-  assert.equal(nameOf([
-    tab(1, 'Ticket 4821 Halden refund', 'https://helpdesk.example.com/t/4821'),
-    tab(2, 'Ticket 4822 Halden invoice', 'https://helpdesk.example.com/t/4822'),
-    tab(3, 'Ticket 4830 Orsted parcel', 'https://helpdesk.example.com/t/4830')
-  ], 1), 'Halden');
-  // A word that does mean a category still comes after a word that every tab shares.
-  assert.equal(nameOf([
-    tab(1, 'Halden workshop notes', 'https://one.example/a'),
-    tab(2, 'Halden interview notes', 'https://two.example/b'),
-    tab(3, 'Orsted parcel', 'https://three.example/c')
-  ], 1), 'Halden');
-  // Without such a word the category names the group.
-  assert.equal(nameOf([
-    tab(1, 'Kyoto ramen recipe', 'https://one.example/a'),
-    tab(2, 'Ramen broth recipe', 'https://two.example/b'),
-    tab(3, 'Broth kettle recipe', 'https://three.example/c')
-  ], 1), 'Food & Recipes');
-});
-
-test('a group split evenly over two sites is named after both, never after one of them', () => {
-  const tabs = [
-    tab(1, 'Meine Bestellungen', 'https://www.amazon.de/orders'),
-    tab(2, 'Meine Verträge', 'https://www.allianz.de/vertraege'),
-    tab(3, 'Marrakesh riad shortlist', 'https://one.example/x'),
-    tab(4, 'Marrakesh riad pool photos', 'https://two.example/y')
-  ];
-  const vectors = new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)]]);
-  const plan = planLocally(tabs, { tabsById: new Map(tabs.map(t => [t.id, t])), vectors });
-  assert.deepEqual(plan.groups.map(group => [group.name, group.tabIds]), [['Allianz & Amazon', [1, 2]], ['Marrakesh Riad', [3, 4]]]);
-});
-
-test('planLocally keeps names unique when two groups share a category', () => {
-  const tabs = [
-    tab(1, 'Walnut desk lamp', 'https://www.amazon.co.uk/lamp/dp/1'),
-    tab(2, 'Walnut desk organiser', 'https://www.amazon.co.uk/organiser/dp/2'),
-    tab(3, 'Trail running shoes', 'https://www.amazon.co.uk/shoes/dp/3'),
-    tab(4, 'Trail running socks', 'https://www.amazon.co.uk/socks/dp/4')
-  ];
-  const plan = planLocally(tabs, { tabsById: new Map(tabs.map(t => [t.id, t])) });
-  const names = namesOf(plan);
-  assert.equal(names.length, 2);
-  assert.ok(names.includes('Shopping'), names.join(', '));
-  assert.equal(new Set(names.map(name => name.toLowerCase())).size, 2);
+  for (const { name, tabs, vectors, names = {}, check } of rows) {
+    const plan = planLocally(tabs, { tabsById: new Map(tabs.map(t => [t.id, t])), vectors });
+    const nameOf = id => plan.groups.find(group => group.tabIds.includes(id))?.name;
+    for (const [id, expected] of Object.entries(names)) assert.equal(nameOf(Number(id)), expected, name);
+    check?.({ plan, nameOf, name });
+  }
 });
 
 test('planLocally names survive hostile titles', () => {
@@ -538,19 +561,4 @@ test('planLocally with no room left puts every pool tab in Review Later', () => 
   assert.equal(plan.groups.length, MAX_GROUPS);
   assert.deepEqual(plan.groups.at(-1).tabIds, [1, 2, 5]);
   assert.equal(plan.groups.at(-1).kind, 'review');
-});
-
-test('attach works on the planner\'s title words, which include a code host\'s repository name', () => {
-  // Pins the measured channel (titleTokens): a different issue in the same
-  // repository joins on the project token even with no title word in common.
-  const tabs = [
-    { id: 1, title: 'Telescope mount alignment', url: 'https://github.com/acme/schedulerproject/issues/1' },
-    { id: 2, title: 'Telescope eyepiece focus', url: 'https://github.com/acme/schedulerproject/issues/2' },
-    { id: 3, title: 'Sourdough', url: 'https://github.com/acme/schedulerproject/issues/3' },
-    { id: 4, title: 'Sourdough', url: 'https://www.bread.example/sourdough' }
-  ];
-  const tabsById = new Map(tabs.map(tab => [tab.id, tab]));
-  const { placed, unplaced } = attachTabs([{ tabIds: [1, 2] }], [3, 4], tabsById);
-  assert.deepEqual([...placed], [[3, 0]]);
-  assert.deepEqual(unplaced, [4]);
 });

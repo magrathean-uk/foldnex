@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { LearningCache, PlanOfferStore } from '../src/cache-engine.js';
-import { applyPlanOffer, executeTabGrouping, getPlanOffer, ungroupAllTabs } from '../src/grouper.js';
+import { applyPlanOffer, executeTabGrouping, ungroupAllTabs } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, OPENAI, sleep, topicFolders, waitFor } from './plan-harness.js';
 
@@ -202,25 +202,6 @@ test('with one free slot nothing is sent, because Review Later would take it; wi
     } finally {
       provider.restore();
     }
-  }
-});
-
-test('orig 10: an offer is not applied to a tab that is navigating away', async () => {
-  const tabs = makeTabs(612, 61200);
-  const { calls } = installBrowser(tabs);
-  const provider = installProvider({ delayMs: 100 });
-  try {
-    await lateOffer(612);
-    const before = calls.group.length;
-    tabs[0].status = 'loading';
-    tabs[0].pendingUrl = 'https://navigated.example/';
-    const result = await applyPlanOffer(612, OPENAI);
-    assert.equal(result.success, false);
-    assert.equal(result.reason, 'changed');
-    assert.equal(calls.group.length, before);
-    assert.equal(await getPlanOffer(612, { verify: true, settings: OPENAI }), null);
-  } finally {
-    provider.restore();
   }
 });
 

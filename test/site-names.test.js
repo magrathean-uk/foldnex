@@ -3,30 +3,23 @@ import test from 'node:test';
 
 import { clusterTabsBySite, describeSite, isSocialSite, siteKeyForUrl } from '../src/site-clusterer.js';
 
-test('a country registry ending is never the name of a site', () => {
-  for (const [host, key] of [
-    ['www.diario-prueba.com.ar', 'diario-prueba'],
-    ['shop.example-store.co.il', 'example-store'],
-    ['www.example-museum.or.jp', 'example-museum'],
-    ['www.example-college.ac.jp', 'example-college'],
-    ['www.example-agency.gov.au', 'example-agency'],
-    ['www.example-shop.co.uk', 'example-shop'],
-    ['news.example.de', 'example']
+test('the site key is the label before the ending, and an ending counts only as whole labels in the last place', () => {
+  for (const [host, key, shows] of [
+    ['www.diario-prueba.com.ar', 'diario-prueba', 'com.ar is an ending'],
+    ['shop.example-store.co.il', 'example-store', 'co.il is an ending'],
+    ['www.example-museum.or.jp', 'example-museum', 'or.jp is an ending'],
+    ['www.example-college.ac.jp', 'example-college', 'ac.jp is an ending'],
+    ['www.example-agency.gov.au', 'example-agency', 'gov.au is an ending'],
+    ['www.example-shop.co.uk', 'example-shop', 'co.uk is an ending'],
+    ['news.example.de', 'example', 'a plain country ending'],
+    ['docs.ada-example.github.io', 'ada-example', 'github.io is an ending'],
+    ['ada.example-github.io', 'example-github', 'part of a label is not an ending'],
+    ['github.io.example.com', 'example', 'an ending that is not last does not count'],
+    ['shop.co.example', 'co', 'co alone is not an ending'],
+    ['github.io', 'github', 'a hosting ending as the whole host keeps a label'],
+    ['www.gov.pl', 'gov', 'a registry ending as the whole host keeps a label']
   ]) {
-    assert.equal(siteKeyForUrl(`https://${host}/page`), key, host);
-  }
-});
-
-test('an ending counts only as whole labels in the last place, and keeps a label when it is the whole host', () => {
-  for (const [host, key] of [
-    ['docs.ada-example.github.io', 'ada-example'],
-    ['ada.example-github.io', 'example-github'],
-    ['github.io.example.com', 'example'],
-    ['shop.co.example', 'co'],
-    ['github.io', 'github'],
-    ['www.gov.pl', 'gov']
-  ]) {
-    assert.equal(siteKeyForUrl(`https://${host}/page`), key, host);
+    assert.equal(siteKeyForUrl(`https://${host}/page`), key, `${shows}: ${host}`);
   }
 });
 
