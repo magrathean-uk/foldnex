@@ -70,7 +70,7 @@
       "file": "marquee-promo-1400x560.png",
       "dimensions": "1400x560",
       "source": "promo-src/marquee.html, promo-src/tiles.css, icon-concepts/foldnex-icon-concept-4-tab-tray.png and promo-src/popup.png",
-      "method": "promo-src/popup.png is the popup before the cleanup from screenshot 01, without content edits. scripts/render-promo-tiles.sh renders the HTML template headless (Chrome for Testing 159 on Linux, device scale 1, font Inter) with the popup scaled to 524 CSS pixels on an accent blue panel beside the icon, name, headline and one supporting line, and saves 24-bit RGB without alpha.",
+      "method": "promo-src/popup.png is the popup before the cleanup from screenshot 01 of version 2026.12.2, captured on 23 December 2026, without content edits. scripts/render-promo-tiles.sh renders the HTML template headless (Chrome for Testing 159 on Linux, device scale 1, font Inter) with the popup scaled to 524 CSS pixels on an accent blue panel beside the icon, name, headline and one supporting line, and saves 24-bit RGB without alpha.",
       "capturedAt": "2026-12-23"
     }
   ],
