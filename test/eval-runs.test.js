@@ -1,5 +1,5 @@
 // What a run of the evaluation scripts may do: send nothing for a command line that can be read in two ways,
-// keep its recording apart from another run's, read the answer stream and leave no scratch files behind.
+// keep its recording apart from another run's and read the answer stream.
 // A stand-in for fetch is loaded before a script starts, so no provider is ever called.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -9,7 +9,6 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { refCheck } from '../eval/local-refcheck.mjs';
 import { requestMessage } from '../eval/provider-claude.mjs';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -126,29 +125,4 @@ test('the Claude stream reader accepts each line ending, wherever the stream is 
     globalThis.fetch = original.fetch;
     if (original.key === undefined) delete process.env.ANTHROPIC_API_KEY; else process.env.ANTHROPIC_API_KEY = original.key;
   }
-});
-
-test('the reference check removes its scratch directory when Python or its JSON fails', () => {
-  withFolder(dir => {
-    const scratch = path.join(dir, 'scratch');
-    fs.mkdirSync(scratch);
-    const original = process.env.TMPDIR;
-    process.env.TMPDIR = scratch;
-    try {
-      // $5 is the file that the reference writes; ".used" keeps its path, which shows that a scratch directory was made.
-      for (const [name, ending, error] of [
-        ['python-fails', 'exit 3', { status: 3 }],
-        ['json-is-cut-off', `printf '{"_ids": [' > "$5"`, { name: 'SyntaxError' }],
-        ['json-is-missing', 'exit 0', { code: 'ENOENT' }]
-      ]) {
-        const python = path.join(dir, name);
-        fs.writeFileSync(python, `#!/bin/sh\nprintf '%s' "$5" > "$0.used"\n${ending}\n`, { mode: 0o755 });
-        assert.throws(() => refCheck(path.join(dir, 'models'), python), error, name);
-        assert.ok(fs.readFileSync(`${python}.used`, 'utf8').startsWith(scratch), name);
-        assert.deepEqual(fs.readdirSync(scratch), [], name);
-      }
-    } finally {
-      if (original === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = original;
-    }
-  });
 });

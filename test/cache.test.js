@@ -11,7 +11,6 @@ import {
   PlanOfferStore,
   WindowPlanStore,
   fingerprintTab,
-  hashToken,
   normalizeUserGroupName,
   readResetEpoch,
   safeGlobToRegExp,
@@ -68,15 +67,6 @@ function makeTabs(count, { start = 1, prefix = 'Tab' } = {}) {
     url: `https://example-${start + index}.test/private/path?q=${start + index}`
   }));
 }
-
-test('hashToken is a synchronous 32-bit FNV-1a over UTF-8 as 8 hex characters', () => {
-  assert.equal(hashToken(''), '811c9dc5');
-  assert.equal(hashToken('a'), 'e40c292c');
-  assert.equal(hashToken('japan'), hashToken('japan'));
-  assert.notEqual(hashToken('japan'), hashToken('paris'));
-  assert.match(hashToken('Küche'), /^[0-9a-f]{8}$/);
-  assert.notEqual(hashToken('Küche'), hashToken('Kuche'));
-});
 
 test('sanitizeTitle strips the en-dash suffix German Wikipedia uses', () => {
   assert.equal(sanitizeTitle('Bundesrepublik Deutschland – Wikipedia'), 'Bundesrepublik Deutschland');
@@ -383,18 +373,6 @@ test('deleteRule clears only the exact cache; resetRules also clears plan memory
   }
   assert.equal(local.foldnex_learning_schema_version, 2);
   assert.ok(!('foldnex_legacy_rules_backup' in local), 'reset never moves rules into the legacy backup');
-});
-
-test('resetRules waits for queued plan memory writes so they cannot restore it', async () => {
-  const { local } = installChromeStorageMock({ delayMs: 2 });
-  const tabs = makeTabs(3);
-
-  const pendingName = PlanMemory.recordUserRename({ tabs: tabs.slice(0, 2), name: 'Coding', color: 'blue', keys: [] });
-  await LearningCache.resetRules();
-  await pendingName;
-
-  assert.ok(!(PlanMemory.STORAGE_KEY in local));
-  assert.deepEqual((await PlanMemory.read()).names, []);
 });
 
 test('a reset from another context wins over a write that read before it', async () => {

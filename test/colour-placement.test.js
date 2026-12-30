@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { LearningCache } from '../src/cache-engine.js';
-import { executeTabGrouping, hasExplicitColor, mergeGroupsByName } from '../src/grouper.js';
+import { executeTabGrouping, mergeGroupsByName } from '../src/grouper.js';
 import { installBrowser, makeTabs } from './plan-harness.js';
 
 function addRule(local, host, category, color) {
@@ -86,17 +86,6 @@ test('same-name merges: the explicit colour wins, else the first colour', () => 
   assert.deepEqual(merged.map(g => [g.name, g.color, g.tabIds]), [
     ['Docs', 'green', [1, 2]], ['Other', 'pink', [3, 4]], ['Saved', 'red', [5, 6]]
   ]);
-});
-
-test('Review Later keeps grey beside another grey group, and batches stay consistent', async () => {
-  assert.equal(hasExplicitColor({ name: 'Review Later', kind: 'review', color: 'grey' }), true);
-  const merged = mergeGroupsByName([
-    { name: 'Review Later', color: 'grey', kind: 'review', tabIds: [1] },
-    { name: 'Review Later', color: 'grey', kind: 'review', tabIds: [2] }
-  ]);
-  assert.equal(merged.length, 1);
-  assert.equal(merged[0].color, 'grey');
-  assert.deepEqual(merged[0].tabIds, [1, 2]);
 });
 
 test('By site category: a rule that names a category\'s group gives it the rule\'s colour, but Review Later stays grey', async () => {

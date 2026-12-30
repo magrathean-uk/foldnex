@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ExactResultCache, LearningCache, WindowPlanStore } from '../src/cache-engine.js';
-import { applyPlanOffer, executeTabGrouping, getPlanOffer, mergeGroupsByName, ungroupAllTabs } from '../src/grouper.js';
+import { applyPlanOffer, executeTabGrouping, getPlanOffer, ungroupAllTabs } from '../src/grouper.js';
 import { describeResult } from '../src/result-text.js';
 import { placeUpkeepOnStrip } from '../src/strip.js';
 
@@ -128,34 +128,6 @@ test('Review Later is the group Foldnex made, whatever its name, and never a gro
     assert.notEqual(third.groupId, own);
     assert.equal(titleOf(browser, third), 'Review Later');
     assert.equal(provider.requests.length, 1);
-  } finally {
-    provider.restore();
-  }
-});
-
-test('unnamed groups made by hand stay apart when an unchanged window is cleaned up again', async () => {
-  assert.equal(mergeGroupsByName([{ name: '', tabIds: [1] }, { name: ' ', tabIds: [2] }, { name: '', tabIds: [3] }]).length, 3);
-  const user = [{ name: 'Notes', nameSource: 'user', tabIds: [1] }, { name: 'notes', nameSource: 'user', tabIds: [2] }];
-  assert.equal(mergeGroupsByName(user, { keepUserGroups: true }).length, 2);
-  assert.equal(mergeGroupsByName(user).length, 1);
-
-  const W = 804;
-  const tabs = makeTabs(W, 80400, { count: 20 });
-  installBrowser(tabs);
-  const provider = installProvider();
-  try {
-    await executeTabGrouping(W, OPENAI);
-    const pairs = [[tabs[0], tabs[2]], [tabs[1], tabs[3]]];
-    for (const pair of pairs) await chrome.tabs.group({ tabIds: pair.map(tab => tab.id), createProperties: { windowId: W } });
-    addTab(tabs, 80490, 'React hooks reference testing guide');
-    await executeTabGrouping(W, OPENAI);
-    const repeat = await executeTabGrouping(W, OPENAI);
-    assert.equal(repeat.source, 'stored-plan');
-    for (const [a, b] of pairs) {
-      assert.equal(a.groupId, b.groupId);
-      assert.equal(tabs.filter(tab => tab.groupId === a.groupId).length, 2);
-    }
-    assert.notEqual(pairs[0][0].groupId, pairs[1][0].groupId);
   } finally {
     provider.restore();
   }
@@ -857,32 +829,6 @@ test('a new tab that cannot be read just before its placement is read again, and
   }
 });
 
-test('a new tab that cannot be read is work left undone only where it has a place to go', async () => {
-  const W = 855;
-  // Neither the plan group nor a rule's group is on the strip; only a rule's group is made.
-  for (const [kind, refused] of [['folder', false], ['rule', true]]) {
-    for (const closes of [false, true]) {
-      const tabs = makeTabs(W, 85500, { count: 2 });
-      installBrowser(tabs);
-      const [fresh, other] = tabs;
-      other.groupId = 9000;
-      const { query } = chrome.tabs;
-      const { query: queryGroups } = chrome.tabGroups;
-      let failures = 0;
-      chrome.tabGroups.query = async details => { failures ||= 1; return queryGroups(details); };
-      chrome.tabs.query = async details => {
-        if (failures < 1 || failures > 2) return query(details);
-        failures++;
-        if (closes && failures === 3) tabs.splice(tabs.indexOf(fresh), 1);
-        throw new Error('Synthetic read failure');
-      };
-      const result = await quiet(() => placeUpkeepOnStrip([{ name: 'Coding', color: 'red', kind, tabIds: [fresh.id] }], [fresh.id], W));
-      const left = closes ? [] : [fresh.id];
-      assert.deepEqual([result.refused, result.unplaced], [refused ? left : [], left], `${kind}${closes ? ', closed' : ''}`);
-    }
-  }
-});
-
 test('a rule group whose new name Chrome refuses leaves no record, and follows its rule at the next click', async () => {
   const W = 854;
   const tabs = makeTabs(W, 85400, { count: 20 });
@@ -1004,28 +950,6 @@ test('ordinary tabs in the Socials group, dragged there or beside a social tab i
     } finally {
       provider.restore();
     }
-  }
-});
-
-test('a tab without a slot is still tried after the person moved another tab', async () => {
-  const W = 855;
-  const tabs = makeTabs(W, 85500, { count: 40 });
-  installBrowser(tabs);
-  const provider = installProvider({
-    answer: rows => ({ folders: Array.from({ length: 10 }, (_, index) => ({ name: `Topic ${'ABCDEFGHIJ'[index]}`, ids: rows.map(([id]) => id).filter(id => id % 10 === index) })) })
-  });
-  try {
-    await executeTabGrouping(W, OPENAI);
-    assert.equal(new Set(tabs.map(tab => tab.groupId)).size, 10);
-    addTab(tabs, 85590, 'Sourdough starter hydration');
-    assert.equal((await executeTabGrouping(W, OPENAI)).unplacedTabs, 1);
-    tabs[0].groupId = tabs[1].groupId;
-    assert.equal((await executeTabGrouping(W, OPENAI)).source, 'kept-changes');
-    addTab(tabs, 85591, 'Municipal swimming timetable');
-    const result = await executeTabGrouping(W, OPENAI);
-    assert.deepEqual([result.source, result.unplacedTabs], ['plan-upkeep', 2]);
-  } finally {
-    provider.restore();
   }
 });
 

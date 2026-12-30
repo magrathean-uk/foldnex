@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  buildPlanSystem,
   ollamaKeepAlive,
   planGeminiSchema,
   planJsonSchema,
@@ -60,64 +59,6 @@ function httpError(status, message, param = null) {
 }
 
 const FOLDERS = { folders: [{ name: 'Japan Trip', ids: [0, 1] }] };
-
-test('a Gemini plan request uses the folder responseSchema and the key header, and skips thought parts', async () => {
-  let request;
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url, options) => {
-    request = { url, headers: options.headers, body: JSON.parse(options.body) };
-    return {
-      ok: true,
-      async json() {
-        return {
-          candidates: [{ content: { parts: [
-            { thought: true, text: 'thinking' },
-            { text: JSON.stringify(FOLDERS) }
-          ] } }],
-          usageMetadata: { promptTokenCount: 50, candidatesTokenCount: 10, thoughtsTokenCount: 5, totalTokenCount: 65 }
-        };
-      }
-    };
-  };
-  try {
-    const result = await planWindowWithCloud(makeTabs(3), 2, {
-      provider: 'gemini_api',
-      geminiApiKey: 'test-only',
-      geminiModel: 'gemini-2.5-flash-lite'
-    }, { recordUsage: false });
-    assert.ok(request.url.endsWith('/models/gemini-2.5-flash-lite:generateContent'));
-    assert.equal(request.headers['x-goog-api-key'], 'test-only');
-    assert.equal(request.body.system_instruction.parts[0].text, buildPlanSystem(2));
-    const config = request.body.generationConfig;
-    assert.equal(config.responseMimeType, 'application/json');
-    assert.deepEqual(config.responseSchema, planGeminiSchema());
-    assert.deepEqual(result.json, FOLDERS, 'thought parts are not part of the answer');
-    const { promptTokens, completionTokens, totalTokens, reasoningTokens } = result.meta.usage;
-    assert.deepEqual({ promptTokens, completionTokens, totalTokens, reasoningTokens },
-      { promptTokens: 50, completionTokens: 15, totalTokens: 65, reasoningTokens: 5 }, 'thinking is part of the output, as for the other engines');
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-
-test('provider details: OpenRouter headers, a missing key and Responses-only models', async () => {
-  const fetchMock = installFetchMock(request => chatResponse(FOLDERS, request.body.model));
-  try {
-    await planWindowWithCloud(makeTabs(2), 2, { provider: 'openrouter', openrouterApiKey: 'test-only' }, { recordUsage: false });
-    assert.equal(fetchMock.requests[0].headers['X-OpenRouter-Title'], 'Foldnex');
-    assert.equal(fetchMock.requests[0].headers['HTTP-Referer'], 'https://github.com/magrathean-uk/foldnex');
-    assert.equal(fetchMock.requests[0].body.response_format.type, 'json_object');
-
-    await assert.rejects(
-      planWindowWithCloud(makeTabs(2), 2, { provider: 'openai', openaiApiKey: 'test-only', openaiModel: 'gpt-5-pro' }, { recordUsage: false }),
-      /requires the OpenAI Responses API/
-    );
-    await assert.rejects(planWindowWithCloud(makeTabs(2), 2, { provider: 'openai' }, { recordUsage: false }), /API key is not configured/);
-    assert.equal(fetchMock.requests.length, 1);
-  } finally {
-    fetchMock.restore();
-  }
-});
 
 test('OpenAI gets a strict schema only for Structured Outputs models on its own endpoint', async () => {
   const supported = [

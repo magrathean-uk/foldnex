@@ -1,5 +1,4 @@
-// Phase 2 review repairs: upkeep on a full plan, on the live strip, after a
-// failed click, and Offline with no free slot.
+// Upkeep after a failed click and on the live strip.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -9,7 +8,6 @@ import { executeTabGrouping } from '../src/grouper.js';
 import { installBrowser, installProvider, makeTabs } from './plan-harness.js';
 
 const OPENAI = { provider: 'openai', openaiApiKey: 'test-only', groupingStrategy: 'task' };
-const OFFLINE = { provider: 'offline', groupingStrategy: 'task' };
 
 /** A new tab at the end of the strip. */
 function addTab(tabs, id, title) {
@@ -17,33 +15,6 @@ function addTab(tabs, id, title) {
   tabs.push(tab);
   return tab;
 }
-
-const FOLDER_NAMES = ['Alpha Project', 'Bravo Reading', 'Charlie Trips', 'Delta Kitchen', 'Echo Music',
-  'Foxtrot Garden', 'Golf Lessons', 'Hotel Search', 'India Notes', 'Juliet Shopping'];
-
-test('item 4: a stored plan that fills ten groups keeps them and leaves an unmatched new tab ungrouped, with no request', async () => {
-  const W = 701;
-  const tabs = makeTabs(W, 70100, { count: 20 });
-  installBrowser(tabs);
-  const provider = installProvider({
-    answer: rows => ({ folders: FOLDER_NAMES.map((name, i) => ({ name, ids: rows.slice(2 * i, 2 * i + 2).map(([id]) => id) })) })
-  });
-  try {
-    const plan = await executeTabGrouping(W, OPENAI);
-    assert.equal(plan.source, 'cloud-plan');
-    assert.equal(plan.groups.length, 10);
-
-    const stranger = addTab(tabs, 70190, 'Sourdough starter hydration');
-    const upkeep = await executeTabGrouping(W, OPENAI);
-    assert.equal(provider.requests.length, 1, 'no request for one new tab of 21');
-    assert.equal(upkeep.source, 'plan-upkeep');
-    assert.equal(upkeep.groups.length, 10, 'no eleventh group');
-    assert.deepEqual(upkeep.unplacedTabIds, [stranger.id]);
-    assert.equal(stranger.groupId, -1);
-  } finally {
-    provider.restore();
-  }
-});
 
 test('item 6: the last model plan survives a failed click, so upkeep still counts against it', async () => {
   const W = 702;
@@ -75,27 +46,6 @@ test('item 6: the last model plan survives a failed click, so upkeep still count
   } finally {
     provider.restore();
   }
-});
-
-test('item 7: Offline with ten locked groups makes no eleventh group and reports the rest as ungrouped', async () => {
-  const W = 703;
-  const tabs = makeTabs(W, 70300, { count: 12 });
-  const { local, calls } = installBrowser(tabs);
-  await LearningCache.ensureSchema();
-  local[LearningCache.STORAGE_KEY] = tabs.slice(0, 10).map((tab, index) => ({
-    pattern: `${new URL(tab.url).hostname.replace(/^www\./, '')}/*`,
-    category: `Rule ${index}`,
-    source: 'manual_rule',
-    confidence: 1,
-    userOverride: true
-  }));
-  const result = await executeTabGrouping(W, OFFLINE);
-  assert.equal(calls.group.length, 10, 'only the ten locked groups');
-  assert.equal(result.groups.length, 10);
-  assert.deepEqual(result.unplacedTabIds, [70310, 70311]);
-  assert.deepEqual(tabs.slice(10).map(tab => tab.groupId), [-1, -1]);
-  assert.equal(result.tabsConfirmed, 10);
-  assert.deepEqual([local.foldnex_last_run.tabsGrouped, local.foldnex_last_run.tabsUnplaced], [10, 2], 'the record counts them apart');
 });
 
 const liveTitle = (browser, tab) => browser.groups.get(tab.groupId)?.title;

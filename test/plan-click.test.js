@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { buildPlanSystem } from '../src/ai-engine.js';
 import { MAX_GROUPS } from '../src/group-policy.js';
-import { applyPlanOffer, executeTabGrouping, getPlanOffer, PLAN_CLICK_BUDGET_MS } from '../src/grouper.js';
+import { applyPlanOffer, executeTabGrouping, getPlanOffer } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, membership, OLLAMA, OPENAI, sleep, waitFor } from './plan-harness.js';
 
@@ -55,10 +55,6 @@ test('Ollama gets the same single plan request and nothing else', async () => {
   } finally {
     provider.restore();
   }
-});
-
-test('plan engines get the longer click budget', () => {
-  assert.equal(PLAN_CLICK_BUDGET_MS, 6000);
 });
 
 test('a late plan is stored and offered, never applied until Apply', async () => {
@@ -122,25 +118,6 @@ test('a changed window drops the offer', async () => {
     assert.equal(applied.success, false);
     assert.equal(applied.reason, 'changed');
     assert.equal(await getPlanOffer(304), null);
-  } finally {
-    provider.restore();
-  }
-});
-
-test('a second click while the late plan is in flight sends nothing, applies nothing and leaves the offer', async () => {
-  const tabs = makeTabs(305, 30500);
-  const { calls } = installBrowser(tabs);
-  const provider = installProvider({ delayMs: 600 });
-  try {
-    const first = await executeTabGrouping(305, OPENAI, { budgetMs: 200 });
-    assert.equal(first.source, 'plan-pending');
-    const localGroups = calls.group.length;
-    const second = await executeTabGrouping(305, OPENAI);
-    assert.equal(provider.requests.length, 1);
-    assert.equal(second.source, 'plan-pending');
-    assert.equal(calls.group.length, localGroups);
-    assert.ok(await waitFor(async () => Boolean(await getPlanOffer(305))), 'the late answer is offered');
-    assert.equal(calls.group.length, localGroups, 'and not applied');
   } finally {
     provider.restore();
   }

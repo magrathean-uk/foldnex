@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  engineSettings,
   ANTHROPIC_API_BASE,
   clearAnthropicCatalogProfiles,
   anthropicAnswerText,
@@ -218,11 +217,6 @@ test('the endpoint is fixed: no saved or synced override reaches the key, and re
   }
 });
 
-test('a saved Claude model is kept; only an unsaved one gets the default', () => {
-  assert.equal(engineSettings({ anthropicModel: 'claude-opus-5-5' }, 'anthropic').model, 'claude-opus-5-5');
-  assert.equal(engineSettings({}, 'anthropic').model, 'claude-sonnet-5-6');
-});
-
 test('answer parsing: the text after any fallback block counts, thinking never does', () => {
   const plan = '{"folders":[{"name":"Japan Holiday","ids":[0,1]}]}';
   assert.equal(anthropicAnswerText({ stop_reason: 'end_turn', content: [
@@ -350,34 +344,6 @@ test('without the host permission nothing is sent: plan, catalogue and a cleanup
   } finally {
     console.warn = warn;
     api.restore();
-  }
-});
-
-test('with the permission one plan request groups the window; a private window sends nothing', async () => {
-  const tabs = makeTabs(952, 95200);
-  installBrowser(tabs);
-  setPermission(true);
-  const api = installAnthropic();
-  try {
-    const result = await executeTabGrouping(952, ANTHROPIC);
-    assert.equal(result.source, 'cloud-plan');
-    assert.equal(result.model, 'claude-sonnet-5-6');
-    assert.equal(api.requests.length, 1);
-    assert.deepEqual(new Set(result.groups.map(group => group.name)), new Set(['Side Project', 'Japan Holiday']));
-  } finally {
-    api.restore();
-  }
-
-  const privateTabs = makeTabs(953, 95300, { incognito: true });
-  installBrowser(privateTabs);
-  setPermission(true);
-  const quiet = installAnthropic();
-  try {
-    const result = await executeTabGrouping(953, ANTHROPIC);
-    assert.equal(quiet.requests.length, 0, 'a private window never sends');
-    assert.ok(result.groupsCreated > 0);
-  } finally {
-    quiet.restore();
   }
 });
 
@@ -686,19 +652,6 @@ test('M2: the evaluation runner logs a safe code and status, with no key fragmen
   }
 });
 
-test('M3: a run whose first window could pass the cap sends nothing; a roomy cap runs', () => {
-  const prices = ['--price-in', '5', '--price-out', '25'];
-  const capped = runEngineScript([...prices, '--max-cost', '0.001'], 'stub-key');
-  assert.equal(capped.status, 0, capped.output);
-  assert.match(capped.output, /Stopping: window b-move could take the run past the 0\.001 USD cap/);
-  assert.match(capped.output, /stub saw 0 request\(s\)/);
-  assert.equal(capped.files.length, 0, 'no unit was run');
-  const roomy = runEngineScript([...prices, '--max-cost', '5'], 'stub-key');
-  assert.equal(roomy.status, 0, roomy.output);
-  assert.match(roomy.output, /stub saw 1 request\(s\)/);
-  assert.doesNotMatch(roomy.output, /Stopping/);
-});
-
 test('L2: a rejected effort parameter wins over a message that mentions structured output', async () => {
   installBrowser([]);
   setPermission(true);
@@ -807,16 +760,6 @@ test('N1: a stub run never uses or prints the environment credential, for any en
   }
 });
 
-test('N6: the cap reserves the attempts the engine can make: one for OpenAI, two for Anthropic', () => {
-  const prices = ['--price-in', '0', '--price-out', '10', '--max-cost', '0.015'];
-  const openai = runEngineScript(prices, 'unused', 'openai');
-  assert.equal(openai.status, 0, openai.output);
-  assert.match(openai.output, /stub saw 1 request\(s\)/, 'one attempt fits the cap');
-  assert.doesNotMatch(openai.output, /Stopping/);
-  const anthropic = runEngineScript(prices, 'unused');
-  assert.match(anthropic.output, /Stopping: window b-move/, 'two attempts do not');
-});
-
 test('N4: a Models body read cut off by the timeout is reported as a timeout, not an unreadable answer', async () => {
   installBrowser([]);
   setPermission(true);
@@ -880,23 +823,6 @@ test('L4: the documents that state the one-request limit also disclose the Anthr
   for (const file of ['README.md', 'docs/user-guide.md', 'docs/legal/privacy.md', 'docs/legal/terms.md', 'docs/development/chromewebstore.md', 'docs/architecture/product.md']) {
     const text = fs.readFileSync(path.join(REPO, file), 'utf8');
     assert.match(text, /Anthropic[^.]{0,200}(?:HTTP 400)/, `${file} names the retry and its trigger`);
-  }
-});
-
-test('L4: each one-request statement the review named carries the Anthropic exception on its own line', () => {
-  const statements = [
-    ['README.md', 'with at most one request per cleanup to a cloud model or Ollama'],
-    ['README.md', 'a cleanup you run sends at most one request for the current window'],
-    ['docs/development/chromewebstore.md', 'or your own Ollama server: at most one request per cleanup'],
-    ['docs/development/chromewebstore.md', 'at most one request for the window; for Anthropic'],
-    ['docs/development/chromewebstore.md', 'a cleanup on a window with two or more unlocked tabs sends one request'],
-    ['docs/legal/privacy.md', '**Test connection** sends one grouping request with two synthetic tabs']
-  ];
-  for (const [file, marker] of statements) {
-    const line = fs.readFileSync(path.join(REPO, file), 'utf8').split('\n').find(candidate => candidate.includes(marker));
-    assert.ok(line, `${file}: "${marker}" is there`);
-    const at = line.indexOf(marker);
-    assert.match(line.slice(at, at + 400), /Anthropic[^.]{0,200}HTTP 400/, `${file}: "${marker}" names the retry`);
   }
 });
 

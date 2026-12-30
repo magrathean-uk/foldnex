@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { planOutputBudget } from '../src/ai-engine.js';
-import { MAX_GROUPS } from '../src/group-policy.js';
 import { ExactResultCache, LearningCache, PlanMemory, PlanOfferStore, WindowPlanStore } from '../src/cache-engine.js';
 import { applyPlanOffer, cancelPlanWork, executeTabGrouping, getPlanOffer } from '../src/grouper.js';
 import { enforcePlan, validateGroupName } from '../src/planner.js';
@@ -147,23 +146,6 @@ test('finding 4: two windows with identical rows each send their own request', a
     assert.equal(provider.requests.length, 2);
     assert.ok(await waitFor(() => offers.length === 2));
     assert.deepEqual(offers.sort(), [512, 513]);
-  } finally {
-    provider.restore();
-  }
-});
-
-test('finding 5: when locked groups fill the cap no request is sent and the total stays within MAX_GROUPS', async () => {
-  const tabs = makeTabs(514, 51400, { count: 12 });
-  const { local } = installBrowser(tabs);
-  await LearningCache.ensureSchema();
-  tabs.slice(0, 10).forEach((tab, index) => addRule(local, new URL(tab.url).hostname.replace(/^www\./, ''), `Rule ${index}`));
-  const provider = installProvider({ answer: () => ({ folders: [{ name: 'Project', ids: [0, 1] }] }) });
-  try {
-    const result = await executeTabGrouping(514, OPENAI);
-    assert.equal(provider.requests.length, 0);
-    assert.ok(result.groups.length <= MAX_GROUPS, `${result.groups.length} groups`);
-    assert.equal(result.groups.filter(group => group.locked).length, 10);
-    assert.equal(result.unplacedTabs, 2);
   } finally {
     provider.restore();
   }

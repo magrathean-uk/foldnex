@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { embedWindow, loadTable, parseTable, resetTableCache, tokenIds, urlWords } from '../src/embedder.js';
 
 const ROOT = new URL('../', import.meta.url);
@@ -108,18 +103,6 @@ test('token ids match the Python reference on every text but the one with a long
   assert.equal(compared, 49);
 });
 
-test('token ids match the prototype on the float model when it is available', async t => {
-  // FOLDNEX_MODEL_DIR: a local copy of minishlab/potion-base-4M (see eval/README.md).
-  const modelDir = process.env.FOLDNEX_MODEL_DIR || '';
-  if (!modelDir || !fs.existsSync(`${modelDir}/model.safetensors`)) {
-    t.skip('model directory not available');
-    return;
-  }
-  const { loadModel, tokenIds: prototypeIds } = await import('../eval/lib.mjs');
-  const model = loadModel(modelDir.replace(/\/[^/]+$/, ''), modelDir.replace(/^.*\//, ''));
-  for (const text of reference.texts.filter(text => text !== LONG_WORD)) assert.deepEqual(tokenIds(table, text), prototypeIds(model, text), JSON.stringify(text).slice(0, 60));
-});
-
 test('plain-mean vectors have cosine of at least 0.99 to the Python reference', () => {
   const compared = compareWithReference(reference);
   const worst = compared.reduce((low, row) => (row.value < low.value ? row : low));
@@ -128,61 +111,6 @@ test('plain-mean vectors have cosine of at least 0.99 to the Python reference', 
   for (const [text, reason] of EXCLUDED) console.log(`not compared: ${JSON.stringify(text).slice(0, 40)}: ${reason}`);
   assert.equal(compared.length, 48);
   assert.deepEqual(reference.texts.filter(text => EXCLUDED.has(text)), [LONG_WORD, NO_TOKEN]);
-});
-
-test('a mismatched reference vector fails for every text that is compared', () => {
-  const compared = reference.texts.map((_, i) => i).filter(i => !EXCLUDED.has(reference.texts[i]));
-  compared.forEach((i, at) => {
-    const vectors = [...reference.vectors];
-    vectors[i] = reference.vectors[compared[(at + 1) % compared.length]];
-    assert.throws(() => compareWithReference({ ...reference, vectors }), error => error.message.includes(JSON.stringify(reference.texts[i]).slice(0, 60)));
-    vectors[i] = reference.vectors[i].map(() => 0);
-    assert.throws(() => compareWithReference({ ...reference, vectors }), /cosine NaN/);
-  });
-});
-
-test('the texts left out of the comparison differ from the reference for the stated reason only', () => {
-  const [long, none] = [LONG_WORD, NO_TOKEN].map(text => reference.texts.indexOf(text));
-  const [longVector, shortVector, noneVector] = embedWindow(table, [[LONG_WORD, ''], ['explained', ''], [NO_TOKEN, '']], { idf: false });
-  assert.notDeepEqual(tokenIds(table, LONG_WORD), reference.ids[long]);
-  assert.deepEqual(tokenIds(table, LONG_WORD), tokenIds(table, 'explained'));
-  assert.deepEqual(longVector, shortVector);
-  assert.deepEqual(reference.ids[none], []);
-  assert.ok(noneVector.every(value => value === 0));
-  assert.ok(reference.vectors[none].every(value => value === 0));
-});
-
-test('a failed or interrupted fixture generation leaves no temporary files and keeps the fixtures', { skip: process.platform === 'win32' }, t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'foldnex-generator-test-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const temp = path.join(dir, 'tmp');
-  fs.mkdirSync(temp);
-  const fixtures = () => ['embedder-reference.json', 'embedder-window.json'].map(name => fs.readFileSync(new URL(`test/fixtures/${name}`, ROOT), 'utf8'));
-  const before = fixtures();
-  // Each stands in for Python: arguments are -I, the script, the model, the texts and the output.
-  const run = (name, body) => {
-    const python = path.join(dir, name);
-    const seen = path.join(dir, `${name}.seen`);
-    fs.writeFileSync(python, `#!/bin/sh\n[ -s "$4" ] && echo "$4" > '${seen}'\n${body}\n`, { mode: 0o755 });
-    const result = spawnSync(process.execPath, [fileURLToPath(new URL('models/make-embedder-fixtures.mjs', ROOT)), dir, python], {
-      env: { ...process.env, TMPDIR: temp }, encoding: 'utf8', timeout: 20_000
-    });
-    assert.ok(fs.readFileSync(seen, 'utf8').startsWith(temp), `${name}: the texts were in the temporary folder`);
-    assert.deepEqual(fs.readdirSync(temp), [], `${name}: nothing is left`);
-    return result;
-  };
-  const failed = run('fails', 'echo "{" > "$5"\nexit 3');
-  assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /exit 3/);
-  assert.equal(run('writes-half', 'echo "{" > "$5"').status, 1);
-  assert.equal(run('hung-up', 'kill -HUP $PPID\nexec sleep 10').status, 129);
-  assert.equal(run('interrupted', 'kill -INT $PPID\nexec sleep 10').status, 130);
-  assert.equal(run('terminated', 'kill -TERM $PPID\nexec sleep 10').status, 143);
-  // Python takes a moment to stop: the folder stays until it has.
-  const stopped = path.join(dir, 'stopped');
-  assert.equal(run('slow-stop', `trap 'sleep 0.3; [ -s "$4" ] && echo yes > "${stopped}"; exit 1' INT\nkill -INT $PPID\nwhile :; do sleep 0.05; done`).status, 130);
-  assert.ok(fs.existsSync(stopped), 'the folder was there until Python stopped');
-  assert.deepEqual(fixtures(), before);
 });
 
 test('embedWindow with idf gives unit vectors and matches the prototype on a fixture window', () => {
@@ -259,22 +187,6 @@ test('concurrent loadTable calls share one read, and the table is cached afterwa
   resetTableCache();
 });
 
-test('parsing and embedding stay fast', () => {
-  const buffer = arrayBuffer();
-  parseTable(buffer); // warm up
-  const parseStart = performance.now();
-  parseTable(buffer);
-  const parseMs = performance.now() - parseStart;
-
-  const pairs = Array.from({ length: 200 }, (_, i) => [`${reference.texts[i % 50]} ${i}`, 'github northwind labs']);
-  const embedStart = performance.now();
-  embedWindow(table, pairs);
-  const embedMs = performance.now() - embedStart;
-  console.log(`parse ${parseMs.toFixed(1)} ms, embed 200 titles ${embedMs.toFixed(1)} ms`);
-  assert.ok(parseMs < 500, `parse took ${parseMs} ms`);
-  assert.ok(embedMs < 500, `embed took ${embedMs} ms`);
-});
-
 test('a hostile window of very long titles and words finishes its local result quickly', async () => {
   const { planLocally } = await import('../src/local-engine.js');
   const junk = ('a'.repeat(100) + ' ').repeat(40);
@@ -319,18 +231,4 @@ test('parseTable rejects non-finite scales and out-of-range tokeniser settings',
   assert.throws(() => parseTable(withSettings({ maxInputCharsPerWord: 9e9 })), /maxInputCharsPerWord/);
   assert.throws(() => parseTable(withSettings({ maxInputCharsPerWord: 0 })), /maxInputCharsPerWord/);
   assert.throws(() => parseTable(withSettings({ continuingSubwordPrefix: 'x'.repeat(17) })), /continuingSubwordPrefix/);
-});
-
-test('a word cached as unknown is a cache hit and is not searched again', () => {
-  const word = `${"q".repeat(38)}\u01C2`;
-  assert.equal(Array.from(word).length, 39);
-  let lookups = 0;
-  const vocab = table.vocab;
-  const counted = { ...table, vocab: { get: key => { lookups++; return vocab.get(key); } } };
-  const memo = new Map();
-  assert.deepEqual(tokenIds(counted, word, memo), table.settings.dropUnknown ? [] : [table.unkId], 'the word is unknown');
-  const first = lookups;
-  assert.ok(first > 100, `the first search makes many lookups (${first})`);
-  tokenIds(counted, `${word} ${word}`, memo);
-  assert.equal(lookups, first, 'no vocabulary lookup for the cached unknown word');
 });

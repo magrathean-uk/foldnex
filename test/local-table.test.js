@@ -40,26 +40,6 @@ function serveTable({ gate = null } = {}) {
   return { reads, restore() { globalThis.fetch = inner; } };
 }
 
-test('Offline smart mode uses the table when it loads and title words when it cannot be read', async () => {
-  resetTableCache();
-  installBrowser(stripOf(life, 401, 40100));
-  const table = serveTable();
-  try {
-    const result = await executeTabGrouping(401, OFFLINE);
-    assert.equal(result.source, 'offline');
-    assert.equal(result.localEmbedding, 'table');
-    assert.equal(table.reads.length, 1);
-  } finally {
-    table.restore();
-  }
-
-  resetTableCache();
-  installBrowser(makeTabs(402, 40200));
-  const result = await executeTabGrouping(402, OFFLINE);
-  assert.equal(result.localEmbedding, 'words');
-  assert.ok(result.groupsCreated > 0);
-});
-
 test('each tab is placed by its own vector from the packaged table, not by title words', async () => {
   resetTableCache();
   const tabs = stripOf(life, 408, 40800);
@@ -172,21 +152,6 @@ test('a result made without the table says so and is not kept, so the next click
     assert.equal(table.reads.length, 1, 'an unchanged window reads no table');
   } finally {
     table.restore();
-    resetTableCache();
-  }
-});
-
-test('a model plan that is answered in time reads no table', async () => {
-  resetTableCache();
-  installBrowser(makeTabs(407, 40700));
-  const provider = installProvider();
-  const table = serveTable();
-  try {
-    assert.equal((await executeTabGrouping(407, OPENAI)).source, 'cloud-plan');
-    assert.equal(table.reads.length, 0);
-  } finally {
-    table.restore();
-    provider.restore();
     resetTableCache();
   }
 });

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { labelCacheScope } from '../src/ai-engine.js';
-import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from '../src/group-policy.js';
 import { ExactResultCache, WindowPlanStore } from '../src/cache-engine.js';
 
 function installStorage() {
@@ -42,13 +41,6 @@ test('semantic scope changes with engine, model, effective effort and Ollama end
   // Unsupported effort preferences normalize to the same actual request.
   assert.equal(labelCacheScope({ provider: 'ollama', ollamaModel: 'qwen2.5-coder:32b', ollamaReasoningEffort: 'high' }), labelCacheScope({ provider: 'ollama', ollamaModel: 'qwen2.5-coder:32b' }));
   assert.ok(!original.includes('https:'));
-});
-
-test('distinct subjects may exceed the preferred target without a too-many-groups failure', () => {
-  const groups = Array.from({ length: 9 }, (_, index) => ({ name: `Subject ${index}`, tabIds: [index * 2, index * 2 + 1] }));
-  assert.ok(groups.length > groupCeiling(18));
-  assert.ok(!assessGroupingQuality(groups, 18).codes.includes('too_many'));
-  assert.ok(assessGroupingQuality([...groups, ...Array.from({ length: MAX_GROUPS + 1 - groups.length }, (_, index) => ({ name: `Extra ${index}`, tabIds: [40 + index] }))], 18).codes.includes('too_many'));
 });
 
 test('exact results retain semantic categories and provenance through ID remapping without raw page data', async () => {

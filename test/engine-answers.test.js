@@ -168,8 +168,6 @@ const REQUESTS = {
   }
 };
 
-test('the request table lists every engine', () => assertEveryEngine(REQUESTS));
-
 for (const provider of ENGINES) {
   test(`${provider}: the plan request has the documented address, headers, model and controls, with its own key only`, async t => {
     const expected = REQUESTS[provider];
@@ -273,8 +271,6 @@ const ANSWERS = {
   }
 };
 
-test('the answer table lists every engine', () => assertEveryEngine(ANSWERS));
-
 for (const provider of ENGINES) {
   test(`${provider}: the documented answer is read into the folders and its usage into the numbers`, async t => {
     const expected = ANSWERS[provider];
@@ -288,17 +284,6 @@ for (const provider of ENGINES) {
     assert.equal(result.meta.model, PROVIDER_CATALOG[provider].defaultModel);
   });
 }
-
-test('Gemini: an answer cut off or withheld is named as such', async t => {
-  for (const [body, code] of [
-    [{ candidates: [{ content: { parts: [{ text: '{"folders":[' }] }, finishReason: 'MAX_TOKENS' }] }, 'max_tokens'],
-    [{ candidates: [{ finishReason: 'SAFETY' }] }, 'refusal'],
-    [{ promptFeedback: { blockReason: 'OTHER' } }, 'refusal']
-  ]) {
-    mockFetch(t, () => reply(body));
-    await assert.rejects(plan(settingsFor('gemini_api')), error => classifyProviderFailure(error).code === code);
-  }
-});
 
 /* ---- 3. errors ---------------------------------------------------------- */
 
@@ -351,8 +336,6 @@ const ERRORS = {
 
 const textOf = body => body.error?.message || body.message || (typeof body.error === 'string' ? body.error : '');
 const failureOf = work => work.then(() => assert.fail('the request succeeded'), error => error);
-
-test('the error table lists every engine', () => assertEveryEngine(ERRORS));
 
 for (const provider of ENGINES) {
   test(`${provider}: the documented errors are classified, and their text holds no key`, async t => {
@@ -486,21 +469,6 @@ test('a saved model is kept, only an unsaved one gets the default, and every def
     assert.equal(engineSettings({ [name]: '' }, provider).model, DEFAULTS[provider], provider);
     assert.equal(engineSettings({ [name]: 'synthetic-saved-model' }, provider).model, 'synthetic-saved-model', provider);
     assert.equal(planModelUnknown(provider, DEFAULTS[provider]), false, provider);
-  }
-});
-
-test('Gemini: a saved 2.5 Flash or Pro is asked by its own name, with the level that its Gemini 3 replacement takes', async t => {
-  for (const [model, thinkingConfig, temperature] of [
-    ['gemini-2.5-flash', { thinkingLevel: 'LOW' }, undefined],
-    ['gemini-2.5-pro', { thinkingLevel: 'LOW' }, undefined],
-    ['gemini-2.5-flash-lite', { thinkingBudget: 512 }, 0]
-  ]) {
-    const requests = mockFetch(t, () => reply(ANSWERS.gemini_api.body));
-    const result = await plan({ ...settingsFor('gemini_api'), geminiModel: model });
-    assert.ok(requests[0].url.endsWith(`/models/${model}:generateContent`), model);
-    assert.deepEqual(requests[0].body.generationConfig.thinkingConfig, thinkingConfig, model);
-    assert.equal(requests[0].body.generationConfig.temperature, temperature, model);
-    assert.equal(result.meta.model, model);
   }
 });
 

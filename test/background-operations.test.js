@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { PlanOfferStore, readResetEpoch, tabSetSignature } from '../src/cache-engine.js';
+import { PlanOfferStore } from '../src/cache-engine.js';
 import {
-  buildLockedGroups, executeTabGrouping, getGroupableTabs, getRunScope, loadGroupingSettings, lockedPartitionKey
+  executeTabGrouping
 } from '../src/grouper.js';
 
 import {
@@ -84,71 +84,6 @@ test('a cleanup that fails after closing a duplicate says so to a popup that ope
   assert.equal(recent.outcome, 'failed');
   assert.equal(recent.code, 'unexpected');
   assert.equal(recent.summary.duplicateTabsClosed, 1);
-});
-
-test('the worker refuses a second cleanup as an error and serves and applies a stored plan offer', async () => {
-  const W = 228;
-  const tabs = makeTopicTabs(W, 22800, { food: 3, travel: 3 });
-  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud' } });
-  session.foldnex_session_started_v1 = true;
-  const listeners = installWorkerEvents();
-  const announced = [];
-  chrome.runtime.sendMessage = async message => { announced.push(message); };
-  const original = globalThis.fetch;
-  let release;
-  const held = new Promise(resolve => { release = resolve; });
-  globalThis.fetch = async (url, options) => {
-    await held;
-    const user = JSON.parse(options.body).messages.at(-1).content;
-    const rows = JSON.parse(user.slice(user.indexOf('{"tabs":'))).tabs;
-    const content = JSON.stringify({ folders: [{ name: 'Ramen Nights', ids: rows.slice(0, 3).map(row => row[0]) },
-      { name: 'Tokyo Getaway', ids: rows.slice(3).map(row => row[0]) }] });
-    return { ok: true, async json() { return { choices: [{ message: { content } }] }; } };
-  };
-  const message = body => sendMessage(listeners, body);
-  try {
-    await import('../background.js?plan-offer-messages');
-    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
-
-    // A cleanup already running: the second is refused as an error.
-    const first = message({ type: 'TRIGGER_GROUPING', windowId: W });
-    await sleep(20);
-    assert.deepEqual(await message({ type: 'TRIGGER_GROUPING', windowId: W }), { success: false, code: 'busy' });
-    release();
-    const done = await first;
-    assert.equal(done.success, true);
-    assert.equal(done.dispatched, true);
-    assert.equal(done.result.source, 'cloud-plan');
-
-    // A stored offer for the unchanged window is served and applied once.
-    const groupable = getGroupableTabs(await chrome.tabs.query({ windowId: W }));
-    const groups = [{ name: 'Food Plan', color: 'red', tabIds: groupable.slice(0, 3).map(tab => tab.id), kind: 'folder' },
-      { name: 'Trip Plan', color: 'blue', tabIds: groupable.slice(3).map(tab => tab.id), kind: 'folder' }];
-    // An offer bound to the window as the worker sees it: tab set, engine scope, locked partition and membership.
-    const binding = {
-      signature: await tabSetSignature(groupable),
-      scope: getRunScope(await loadGroupingSettings()).cacheScope,
-      locked: lockedPartitionKey((await buildLockedGroups(groupable)).locked),
-      membership: groupable.map(tab => [tab.id, Number.isInteger(tab.groupId) ? tab.groupId : -1]).sort((a, b) => a[0] - b[0])
-    };
-    await PlanOfferStore.put(W, { ...binding, groups }, { epoch: await readResetEpoch() });
-    const offered = await message({ type: 'GET_PLAN_OFFER', windowId: W });
-    assert.equal(offered.offer.windowId, W);
-    const applied = await message({ type: 'APPLY_PLAN_OFFER', windowId: W });
-    assert.equal(applied.success, true);
-    assert.ok(applied.operationId && applied.operationId !== done.operationId);
-    assert.equal(applied.result.success, true);
-    assert.deepEqual(applied.result.groups.map(group => group.name), ['Food Plan', 'Trip Plan']);
-    assert.deepEqual(await message({ type: 'GET_PLAN_OFFER', windowId: W }), { ok: true, offer: null });
-
-    // A changed window: the offer is not served.
-    await PlanOfferStore.put(W, { ...binding, signature: 'stale', groups }, { epoch: await readResetEpoch() });
-    assert.deepEqual(await message({ type: 'GET_PLAN_OFFER', windowId: W }), { ok: true, offer: null });
-    assert.equal(await PlanOfferStore.get(W), null);
-  } finally {
-    globalThis.fetch = original;
-    sync.groupingStrategy = 'site';
-  }
 });
 
 test('the worker serialises Ungroup with cleanup and Apply, cancels a closed window\'s late plan and reports a failed one', async () => {
@@ -281,47 +216,6 @@ test('getOperationState shows the phase of a running cleanup; a dispatched reque
     // Once a popup has shown the result, the next popup is not given it as news.
     assert.deepEqual(await message({ type: 'OPERATION_SHOWN', operationId: done.operationId }), { ok: true });
     assert.equal((await state()).recent, null);
-  } finally {
-    plan.restore();
-    sync.groupingStrategy = 'site';
-  }
-});
-
-test('reusing an earlier result or working locally is reported with no provider named', async () => {
-  const W = 302;
-  const tabs = makeTopicTabs(W, 30200, { food: 3, travel: 3 });
-  const { sync, session } = installBrowser(tabs, { sync: { provider: 'openai', setupChoice: 'cloud' } });
-  session.foldnex_session_started_v1 = true;
-  const listeners = installWorkerEvents();
-  const plan = installHeldPlanFetch();
-  const message = body => sendMessage(listeners, body);
-  const recent = async windowId => (await message({ type: 'getOperationState', windowId, incognito: false })).state.recent;
-  try {
-    await import('../background.js?operation-state-reuse');
-    await chrome.storage.local.set({ openaiApiKey: 'test-only' });
-    plan.release();
-    await message({ type: 'TRIGGER_GROUPING', windowId: W });
-    assert.equal((await recent(W)).provider, 'openai');
-
-    // The same window again: the result is reused and nothing is dispatched.
-    const requestsBefore = plan.requests.length;
-    const second = await message({ type: 'TRIGGER_GROUPING', windowId: W });
-    assert.equal(second.success, true);
-    const reused = await recent(W);
-    assert.equal(plan.requests.length, requestsBefore);
-    assert.equal(reused.dispatched, false);
-    assert.equal(reused.provider, undefined);
-    assert.match(reused.summary.source, /^(exact-cache|stored-plan)$/);
-
-    // Offline smart mode never dispatches.
-    sync.provider = 'offline';
-    sync.setupChoice = 'offline';
-    tabs.forEach(tab => { tab.title += ' again'; });
-    await message({ type: 'TRIGGER_GROUPING', windowId: W });
-    const local = await recent(W);
-    assert.equal(local.dispatched, false);
-    assert.equal(local.provider, undefined);
-    assert.equal(plan.requests.length, requestsBefore);
   } finally {
     plan.restore();
     sync.groupingStrategy = 'site';

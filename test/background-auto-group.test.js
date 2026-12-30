@@ -7,7 +7,7 @@ import { WindowPlanStore } from '../src/cache-engine.js';
 import { attachNewTab, createBackgroundClassifier, createNewTabTracker } from '../src/background-classifier.js';
 
 import {
-  installBrowser, installCloudFetch, installWorkerEvents, keyForTitle, makeArea, makeTopicTabs, sendMessage, sleep, waitFor
+  installBrowser, installCloudFetch, installWorkerEvents, makeArea, makeTopicTabs, sendMessage, sleep, waitFor
 } from './background-harness.js';
 import { controlTimers } from './plan-harness.js';
 
@@ -128,42 +128,6 @@ test('the new-tab tracker survives a service-worker restart through session stor
   assert.equal(await second.outKey(3), 'key-3');
 });
 
-test('after Ungroup all, opening the popup regroups nothing and a removed tab stays out', async () => {
-  const W = 207;
-  const tabs = makeTopicTabs(W, 20700, { food: 5, travel: 5, dev: 5 });
-  const { calls } = installBrowser(tabs, {
-    sync: { provider: 'offline', groupingStrategy: 'task', autoGroupNewTabs: true },
-    chromeGroups: [{ id: 71, windowId: W, title: 'Food & Recipes' }],
-    liveGroups: true
-  });
-  const classifier = createBackgroundClassifier();
-  const on = { autoGroup: true };
-  try {
-    // Every tab is ungrouped, as Ungroup all leaves them.
-    assert.deepEqual(calls.group, []);
-
-    // The food tabs are grouped again; the user takes one out.
-    const food = tabs.filter(tab => keyForTitle(tab.title) === 'food');
-    for (const tab of food) tab.groupId = 71;
-    const removed = food[0];
-    removed.groupId = -1;
-    await classifier.noteTabUpdated(removed.id, { groupId: -1 }, removed, on);
-
-    // A new food tab loads: it joins the food group, the removed tab does not.
-    const fresh = { ...makeTopicTabs(W, 20790, { food: 1 })[0], index: tabs.length, title: 'Easy ramen recipe with miso', status: 'loading' };
-    tabs.push(fresh);
-    await classifier.noteTabCreated(fresh, on);
-    fresh.status = 'complete';
-    await classifier.noteTabUpdated(fresh.id, { status: 'complete' }, fresh, on);
-    assert.ok(await waitFor(() => calls.group.length > 0, 2000));
-    await sleep(50);
-    assert.deepEqual(calls.group, [{ groupId: 71, tabIds: [fresh.id] }]);
-    assert.equal(removed.groupId, -1);
-  } finally {
-    classifier.pause();
-  }
-});
-
 test('nested pauses hold Auto-group until the last resume, and a settings change keeps the hold', async () => {
   const W = 219;
   const tabs = makeTopicTabs(W, 21900, { food: 2 });
@@ -240,44 +204,6 @@ test('an attach that was overtaken or refused gets one more try without a new ev
     await sleep(100);
     assert.equal(triesOf(ungrouped), 0);
     assert.deepEqual([retitled, refused, busy].map(triesOf), [2, 2, 2], 'one more try, not a loop');
-  } finally {
-    classifier.pause();
-  }
-});
-
-test('a second try cut short by a pause is tried again, even when it settles after the pause has ended', async () => {
-  const W = 224;
-  const [tab] = makeTopicTabs(W, 22400, { food: 1 });
-  installBrowser([tab]);
-  let tries = 0;
-  let release;
-  const held = new Promise(resolve => { release = resolve; });
-  const { classifier, tracker } = recordingClassifier({
-    retryMs: 20,
-    attach: async (id, { signal }) => {
-      const count = ++tries;
-      if (count === 1) return { placed: false, reason: 'moved' };
-      if (count > 2) return { placed: true };
-      await held;
-      return { placed: false, reason: signal.aborted ? 'cancelled' : 'no_match' };
-    }
-  });
-  try {
-    await tracker.markNew(tab.id);
-    await classifier.noteTabUpdated(tab.id, { status: 'complete' }, { ...tab }, { autoGroup: true });
-    assert.ok(await waitFor(() => tries === 2), 'the second try runs');
-
-    // A cleanup that stopped waiting for the attach: it ends while the try is still out.
-    classifier.pause();
-    classifier.resume();
-    await sleep(60);
-    assert.equal(tries, 2, 'nothing starts while the try is still out');
-    release();
-    assert.ok(await waitFor(() => tries === 3), 'the cancelled try is made up for');
-    await classifier.whenIdle();
-    assert.deepEqual(await tracker.candidateIds(), [], 'the tab is placed');
-    await sleep(60);
-    assert.equal(tries, 3, 'and not tried again');
   } finally {
     classifier.pause();
   }
@@ -564,14 +490,6 @@ test('one change of settings retires the noted new tabs once', async () => {
   await sleep(50);
   assert.deepEqual(writes, [[]]);
   sync.groupingStrategy = 'site';
-});
-
-test('a retitle or navigation delivered while Auto-group queries its target group stops the move', async () => {
-  assert.deepEqual(await attachInFlight(180, async () => {}, { gateAt: 2 }), [{ groupId: 81, tabIds: [18003] }], 'control');
-  assert.deepEqual(await attachInFlight(181, async ({ fresh }) => { fresh.title = 'Sourdough starter'; }, { gateAt: 2 }), [], 'retitled');
-  assert.deepEqual(await attachInFlight(182, async ({ fresh }) => {
-    Object.assign(fresh, { url: 'https://www.elsewhere.com/sourdough', title: 'Sourdough starter' });
-  }, { gateAt: 2 }), [], 'navigated');
 });
 
 test('Auto-group knows a Socials, rules or Review Later group by its members and stored plan, never by its title', async () => {

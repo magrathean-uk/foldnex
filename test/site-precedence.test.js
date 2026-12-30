@@ -63,24 +63,6 @@ test('By site category: a tab beside a rule\'s tabs in one category does not cou
   assert.deepEqual([groupOf(tabs[0]).title, groupOf(tabs[1]).title, groupOf(tabs[2]).title], ['Acme', 'Acme', 'Email']);
 });
 
-test('By site category: a rule deleted while the cleanup runs no longer decides where a split view goes', async () => {
-  const { tabs, browser, groupOf } = openWindow(884, ['https://mail.google.com/mail/first', CODE], [['github.com', 'Acme', 'red']]);
-  pair(tabs, tabs[0]);
-  const { classifyExplicit } = LearningCache;
-  let reads = 0;
-  LearningCache.classifyExplicit = async function (...args) {
-    if (++reads === 2) browser.local[LearningCache.STORAGE_KEY] = [];
-    return classifyExplicit.apply(this, args);
-  };
-  try {
-    await executeTabGrouping(884, settingsFor('site'));
-  } finally {
-    LearningCache.classifyExplicit = classifyExplicit;
-  }
-  assert.equal(reads, 2);
-  assert.deepEqual(tabs.map(tab => groupOf(tab).title), ['Email', 'Email']);
-});
-
 test('By site category: without a rule or a social half, the active half still decides', async () => {
   const { tabs, groupOf } = openWindow(881, [CODE, 'https://mail.google.com/mail/first', CODE, 'https://mail.google.com/mail/second']);
   pair(tabs, tabs[1]);

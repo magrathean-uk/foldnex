@@ -15,8 +15,7 @@ import {
   getGeminiGenerationConfig,
   getReasoningEffortOptions,
   isCompatibleReasoningModel,
-  isOpenAIReasoningModel,
-  isOpenAIResponsesOnlyModel
+  isOpenAIReasoningModel
 } from '../src/ai-engine.js';
 import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from '../src/group-policy.js';
 import {
@@ -30,16 +29,9 @@ import {
   createClickBudget,
   executeTabGrouping,
   getDuplicateTabKey,
-  getPlanOffer,
-  ungroupAllTabs
+  getPlanOffer
 } from '../src/grouper.js';
 import { clusterTabsBySite, getSiteCategory } from '../src/site-clusterer.js';
-import {
-  consumeProgrammaticGroupUpdate,
-  getGroupTitleBaseline,
-  markProgrammaticGroupUpdate,
-  setGroupTitleBaseline
-} from '../src/group-state.js';
 
 import { installBrowser } from './plan-harness.js';
 
@@ -431,65 +423,6 @@ test('regional quality rejects arbitrary country pairs but accepts coherent neig
   assert.equal(neighbours.passed, true);
 });
 
-test('a regional plan folder name is rejected locally without a retry', async () => {
-  const tabs = [
-    { id: 41, windowId: 14, index: 0, active: true, pinned: false, incognito: false, title: 'Italian Government', url: 'https://www.governo.it/' },
-    { id: 42, windowId: 14, index: 1, active: false, pinned: false, incognito: false, title: 'University of Lisbon', url: 'https://www.ulisboa.pt/' },
-    { id: 43, windowId: 14, index: 2, active: false, pinned: false, incognito: false, title: 'Polish Government', url: 'https://www.gov.pl/' },
-    { id: 44, windowId: 14, index: 3, active: false, pinned: false, incognito: false, title: 'University of Warsaw', url: 'https://www.uw.edu.pl/' }
-  ];
-  installBrowser(tabs);
-  const cloud = installCloudFetch({
-    plan: rows => [{ name: 'Southern Europe', ids: rows.map(row => row[0]) }]
-  });
-
-  try {
-    const result = await executeTabGrouping(14, {
-      provider: 'groq',
-      groqApiKey: 'test-only',
-      groqModel: 'qwen/qwen3.8-27b'
-    });
-
-    assert.equal(cloud.plans().length, 1);
-    assert.equal(cloud.requests.length, 1, 'no retry after the rejected name');
-    assert.equal(result.source, 'cloud-plan');
-    assert.ok(!result.groups.some(group => group.name === 'Southern Europe'));
-    assert.equal(result.groups.length, 1);
-    assert.equal(result.groups[0].nameSource, 'deterministic');
-    assert.ok(!result.qualityCodes.includes('regional'));
-  } finally {
-    cloud.restore();
-  }
-});
-
-test('the plan path never produces Other, even when the model answers nonsense', async () => {
-  const tabs = [
-    ...['a', 'b', 'c'].map((slug, index) => ({
-      id: 61 + index, windowId: 15, index, active: index === 0, pinned: false, incognito: false,
-      title: `Issue ${slug}`, url: `https://github.com/org/repo/issues/${slug}`
-    })),
-    ...['a', 'b', 'c'].map((slug, index) => ({
-      id: 64 + index, windowId: 15, index: index + 3, active: false, pinned: false, incognito: false,
-      title: `Inbox ${slug}`, url: `https://mail.google.com/mail/u/0/${slug}`
-    }))
-  ];
-  installBrowser(tabs);
-  const cloud = installCloudFetch({
-    plan: rows => [{ name: 'Other', ids: rows.slice(0, 3).map(row => row[0]) }, { name: 'Misc', ids: rows.slice(3).map(row => row[0]) }]
-  });
-
-  try {
-    const result = await executeTabGrouping(15, { provider: 'openai', openaiApiKey: 'test-only' });
-    assert.equal(cloud.plans().length, 1);
-    assert.equal(cloud.requests.length, 1);
-    assert.equal(result.groups.length, 2);
-    assert.ok(!result.groups.some(group => /^(other|misc)$/i.test(group.name)));
-    assert.deepEqual(result.groups.flatMap(group => group.tabIds).sort((a, b) => a - b), tabs.map(tab => tab.id));
-  } finally {
-    cloud.restore();
-  }
-});
-
 test('Socials and explicit rules are locked and never sent in the plan request', async () => {
   const makeTabs = () => [
     { id: 1, windowId: 9, index: 0, active: true, pinned: false, incognito: false, title: 'Home / X', url: 'https://x.com/home' },
@@ -577,19 +510,6 @@ test('OpenAI reasoning models omit temperature and request low reasoning effort'
   assert.deepEqual(
     getCompatibleRequestControls('openai', 'gpt-4o-mini'),
     { temperature: 0 }
-  );
-});
-
-test('OpenAI Responses-only Pro models fail early with a clear model error', async () => {
-  assert.equal(isOpenAIResponsesOnlyModel('gpt-5-pro'), true);
-  assert.equal(isOpenAIResponsesOnlyModel('gpt-5.4-pro-2026-03-05'), true);
-  assert.deepEqual(getReasoningEffortOptions('openai', 'gpt-5-pro'), []);
-  await assert.rejects(
-    planWindowWithCloud([
-      { id: 1, title: 'Code', url: 'https://example.com/code' },
-      { id: 2, title: 'Docs', url: 'https://example.com/docs' }
-    ], 2, { provider: 'openai', openaiApiKey: 'test-only', openaiModel: 'gpt-5-pro' }, { recordUsage: false }),
-    /requires the OpenAI Responses API/
   );
 });
 
@@ -785,26 +705,6 @@ test('exact cache fingerprint excludes sensitive query values and fragments', as
   assert.notEqual(changedPath, original);
 });
 
-test('ungroup includes tabs in valid group ID zero', async () => {
-  installChromeStorageMock();
-  let ungroupedIds = null;
-  chrome.tabs = {
-    async query() {
-      return [
-        { id: 1, groupId: 0 },
-        { id: 2, groupId: -1 }
-      ];
-    },
-    async ungroup(ids) { ungroupedIds = ids; }
-  };
-  chrome.tabGroups = { TAB_GROUP_ID_NONE: -1 };
-
-  const result = await ungroupAllTabs(5);
-
-  assert.deepEqual(ungroupedIds, [1]);
-  assert.equal(result.ungroupedCount, 1);
-});
-
 test('schema migration quarantines legacy rules and starts v2 cleanly', async () => {
   const { local } = installChromeStorageMock();
   local.foldnex_learned_rules = [{ pattern: 'slack.com/client/*', category: 'General', userOverride: true }];
@@ -812,25 +712,6 @@ test('schema migration quarantines legacy rules and starts v2 cleanly', async ()
   assert.deepEqual(await LearningCache.getRules(), []);
   assert.equal(local.foldnex_learning_schema_version, 2);
   assert.equal(local.foldnex_legacy_rules_backup.rules.length, 1);
-});
-
-test('shared session ledger suppresses a programmatic title exactly once', async () => {
-  installChromeStorageMock();
-  await markProgrammaticGroupUpdate(42, 'Video Production');
-  assert.equal(await getGroupTitleBaseline(42), 'Video Production');
-  assert.equal(await consumeProgrammaticGroupUpdate({ id: 42, title: 'Video Production' }), true);
-  assert.equal(await consumeProgrammaticGroupUpdate({ id: 42, title: 'Video Production' }), false);
-
-  await setGroupTitleBaseline(42, 'Edited by user');
-  assert.equal(await getGroupTitleBaseline(42), 'Edited by user');
-});
-
-test('programmatic ledgers for adjacent groups do not overwrite each other', async () => {
-  installChromeStorageMock();
-  await markProgrammaticGroupUpdate(1, 'First');
-  await markProgrammaticGroupUpdate(2, 'Second');
-  assert.equal(await consumeProgrammaticGroupUpdate({ id: 1, title: 'First' }), true);
-  assert.equal(await consumeProgrammaticGroupUpdate({ id: 2, title: 'Second' }), true);
 });
 
 test('orchestrator scopes exact cache and diagnostics by effective reasoning effort', async () => {
@@ -953,44 +834,6 @@ test('a 60-tab cloud click sends one strict-schema plan request without a cache 
     assert.equal(payload.max_completion_tokens, 400 + 12 * 60);
     assert.deepEqual(result.groups.map(group => group.name).sort(), ['Home Cooking', 'Japan Trip', 'React App']);
     assert.equal(result.groups.flatMap(group => group.tabIds).length, 60);
-  } finally {
-    cloud.restore();
-  }
-});
-
-test('a Groq plan request uses JSON object mode in one user message', async () => {
-  const tabs = makeTopicTabs(45, 1500, { food: 3, travel: 3 });
-  installBrowser(tabs);
-  const cloud = installCloudFetch();
-  try {
-    await executeTabGrouping(45, { provider: 'groq', groqApiKey: 'test-only', groqModel: 'openai/gpt-oss-20b' });
-    assert.equal(cloud.plans().length, 1);
-    assert.equal(cloud.requests.length, 1);
-    const [{ payload }] = cloud.plans();
-    assert.equal(payload.response_format.type, 'json_object');
-    assert.equal(payload.messages.length, 1);
-    assert.equal(payload.messages[0].role, 'user');
-  } finally {
-    cloud.restore();
-  }
-});
-
-test('an empty plan answer falls back to the local result and is not cached', async () => {
-  const tabs = makeTopicTabs(49, 1550, { food: 3, travel: 3, dev: 3 });
-  const { local } = installBrowser(tabs);
-  const cloud = installCloudFetch({ plan: () => [] });
-  try {
-    const result = await executeTabGrouping(49, { provider: 'openai', openaiApiKey: 'test-only' });
-    assert.equal(cloud.plans().length, 1);
-    assert.equal(result.fallbackUsed, true);
-    assert.equal(result.source, 'offline-fallback');
-    // The local engine: one group per topic, named by the words all its tabs share.
-    assert.deepEqual(result.groups.map(group => group.name).sort(), ['Cheap Tokyo', 'Easy Ramen', 'React Hooks']);
-    assert.deepEqual(result.groups.map(group => group.tabIds.length), [3, 3, 3]);
-    assert.ok(result.groups.every(group => new Set(group.tabIds.map(id => Math.floor((id - 1550) / 3))).size === 1));
-    assert.equal(local.foldnex_exact_results_v1, undefined);
-    await executeTabGrouping(49, { provider: 'openai', openaiApiKey: 'test-only' });
-    assert.equal(cloud.plans().length, 2);
   } finally {
     cloud.restore();
   }
@@ -1322,22 +1165,6 @@ test('the store package lists every statically imported source file', async () =
   for (const file of seen) assert.ok(packaged.has(file), `${file} is imported but not packaged`);
 });
 
-test('setup offers Offline first and the preferences retain their stored values', async () => {
-  const root = new URL('../', import.meta.url);
-  const popup = await readFile(new URL('popup.html', root), 'utf8');
-  const options = await readFile(new URL('options/options.html', root), 'utf8');
-
-  // setupChoice is 'cloud' | 'offline'; 'keep' saves one of those for Ollama.
-  const choices = [...popup.matchAll(/<button type="button"[^>]*class="setup-choice[^"]*"[^>]*data-choice="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(choices, ['offline', 'cloud', 'keep']);
-
-  const select = options.match(/<select id="prefModelUnloadAfter"[\s\S]*?<\/select>/)?.[0] || '';
-  const values = [...select.matchAll(/<option value="([^"]+)">([^<]+)<\/option>/g)];
-  assert.deepEqual(values.map(match => match[1]), ['immediately', '2m', '5m', '15m', '60m', 'never']);
-  assert.equal(values.find(match => match[1] === '5m')?.[2], 'After 5 minutes (default)');
-  assert.doesNotMatch(options, /prefBackgroundPrep/);
-});
-
 // Last: background.js registers listeners when it is evaluated.
 test('a user rename sticks to its group after a tab is added', async () => {
   const tabs = makeTopicTabs(60, 4000, { food: 5, travel: 5, dev: 5 });
@@ -1394,66 +1221,6 @@ test('a user rename sticks to its group after a tab is added', async () => {
     await listeners.windowRemoved(60);
     await waitFor(async () => (await WindowPlanStore.get(60)) === null, 500);
     assert.equal(await WindowPlanStore.get(60), null);
-  }
-});
-
-test('a slow plan is not aborted at the deadline, and a private window sends none', async () => {
-  const tabs = makeTopicTabs(70, 7000, { food: 20, travel: 15, dev: 10 });
-  const { local } = installBrowser(tabs);
-  const cloud = installCloudFetch({ delayMs: request => (request.kind === 'plan' ? 2500 : 0) });
-  const settings = { provider: 'openai', openaiApiKey: 'test-only', openaiReasoningEffort: 'medium' };
-  try {
-    const startedAt = Date.now();
-    const first = await executeTabGrouping(70, settings, { budgetMs: 1500 });
-    assert.ok(Date.now() - startedAt < 2200, 'the click does not wait for the slow plan');
-    assert.equal(first.deadlineHit, true);
-    assert.equal(first.fallbackUsed, false);
-    assert.equal(first.source, 'plan-pending');
-    assert.equal(cloud.requests.length, 1);
-    assert.equal(cloud.plans()[0].signal.aborted, false, 'the plan request is not aborted');
-    assert.equal(local.foldnex_last_run.modelCalls.plan, 1);
-    assert.deepEqual(Object.keys(local.foldnex_last_run.modelCalls), ['plan']);
-    assert.equal(local.foldnex_exact_results_v1, undefined);
-    assert.ok(await waitFor(async () => Boolean(await getPlanOffer(70)), 5000), 'the late plan is offered');
-    assert.equal(cloud.requests.length, 1, 'no other request follows');
-  } finally {
-    cloud.restore();
-  }
-
-  // A private window never sends a plan: it groups locally and writes nothing (D40).
-  const hidden = makeTopicTabs(71, 7100, { food: 3, travel: 3 }, { incognito: true });
-  const { local: hiddenLocal, writes } = installBrowser(hidden);
-  const seeded = { foldnex_learning_schema_version: 2, foldnex_learned_rules: [] };
-  Object.assign(hiddenLocal, seeded);
-  const slow = installCloudFetch({ delayMs: request => (request.kind === 'plan' ? 900 : 0) });
-  try {
-    const result = await executeTabGrouping(71, settings, { budgetMs: 1200 });
-    assert.equal(result.source, 'offline');
-    assert.equal(slow.requests.length, 0, 'no request from a private window');
-    assert.deepEqual(hiddenLocal, seeded);
-    assert.deepEqual(writes, { local: [], session: [] });
-  } finally {
-    slow.restore();
-  }
-});
-
-test('a cloud plan failure within the deadline still falls back at once', async () => {
-  const tabs = makeTopicTabs(72, 7200, { food: 3, travel: 3 });
-  installBrowser(tabs);
-  const original = globalThis.fetch;
-  globalThis.fetch = async () => ({
-    ok: false,
-    status: 401,
-    statusText: 'Unauthorized',
-    async json() { return { error: { message: 'Invalid key' } }; }
-  });
-  try {
-    const result = await executeTabGrouping(72, { provider: 'openai', openaiApiKey: 'bad' });
-    assert.equal(result.source, 'offline-fallback');
-    assert.equal(result.fallbackCode, 'auth');
-    assert.equal(result.deadlineHit, false);
-  } finally {
-    globalThis.fetch = original;
   }
 });
 

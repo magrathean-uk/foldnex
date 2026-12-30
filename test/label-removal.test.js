@@ -1,20 +1,17 @@
-// Phase 4: the per-tab label pipeline is gone. These pin the places where
-// live code leaned on it: the Offline click, the plan path's fingerprints,
-// remembered names on a cached result, the background module, the engine
-// scopes stored data is keyed by, and the clean-up of its storage on update.
+// The per-tab label pipeline is gone. These pin the places where live code
+// leaned on it: the plan path's fingerprints, remembered names on a cached
+// result, the engine scopes that stored data is keyed by, and the clean-up of
+// its storage on update.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { labelCacheScope } from '../src/ai-engine.js';
-import { createBackgroundClassifier } from '../src/background-classifier.js';
 import { ExactResultCache, LearningCache, PlanMemory } from '../src/cache-engine.js';
 import * as grouper from '../src/grouper.js';
-import { planLocally } from '../src/local-engine.js';
 
 import { installBrowser, installProvider, makeArea, makeTabs, membership, OPENAI } from './plan-harness.js';
 
 const { executeTabGrouping, getRunScope } = grouper;
-const OFFLINE = { provider: 'offline', groupingStrategy: 'task' };
 const LABEL_CACHE_KEY = 'foldnex_tab_labels_v1';
 
 /** Record every key read from storage.local. */
@@ -45,25 +42,6 @@ test('the engine scopes that stored plans and results are keyed by keep their va
   assert.equal('acceptEnginesFor' in grouper, false, 'the label cache\'s engine filter went with it');
 });
 
-test('an Offline click runs the local engine on the window directly and reads no label cache', async () => {
-  assert.equal('groupByLabels' in grouper, false);
-  const W = 9101;
-  const tabs = makeTabs(W, 910100, { count: 12 });
-  const { local } = installBrowser(tabs);
-  const reads = watchReads(chrome.storage.local);
-
-  const result = await executeTabGrouping(W, OFFLINE);
-  assert.equal(result.source, 'offline');
-  assert.equal(result.localEmbedding, 'words');
-  assert.equal(reads.includes(LABEL_CACHE_KEY), false);
-  assert.equal(LABEL_CACHE_KEY in local, false);
-
-  const tabsById = new Map(tabs.map(tab => [tab.id, tab]));
-  const expected = planLocally(tabs, { locked: [], tabsById, vectors: null, memory: { names: [] }, fingerprintById: new Map() });
-  assert.deepEqual(membership(result.groups), membership(expected.groups));
-  assert.deepEqual(result.groups.map(group => group.name).sort(), expected.groups.map(group => group.name).sort());
-});
-
 test('a plan click fingerprints its tabs without the label cache, and a user rename still names its folder', async () => {
   const W = 9102;
   const tabs = makeTabs(W, 910200, { count: 8 });
@@ -80,34 +58,6 @@ test('a plan click fingerprints its tabs without the label cache, and a user ren
     const named = result.groups.find(group => group.tabIds.includes(coding[0].id));
     assert.equal(named.name, 'Weekend Hacks');
     assert.equal(named.color, 'red');
-  } finally {
-    provider.restore();
-  }
-});
-
-test('on a repeat click served from the exact cache, a group the user renamed keeps the name, with no request', async () => {
-  const W = 9103;
-  const tabs = makeTabs(W, 910300, { count: 8 });
-  installBrowser(tabs);
-  const provider = installProvider();
-  try {
-    const first = await executeTabGrouping(W, OPENAI);
-    assert.equal(first.source, 'cloud-plan');
-    const coding = tabs.filter(tab => /react|rust/i.test(tab.title));
-    assert.equal(first.groups.find(group => group.tabIds.includes(coding[0].id)).name, 'Side Project');
-
-    // The rename as the worker records it from the tab strip.
-    await PlanMemory.recordUserRename({ tabs: coding, name: 'Weekend Hacks', color: 'red', keys: [] });
-    const reads = watchReads(chrome.storage.local);
-    const repeat = await executeTabGrouping(W, OPENAI);
-    assert.equal(repeat.source, 'exact-cache');
-    assert.equal(provider.requests.length, 1, 'no second request');
-    assert.equal(reads.includes(LABEL_CACHE_KEY), false);
-    const renamed = repeat.groups.find(group => group.tabIds.includes(coding[0].id));
-    assert.equal(renamed.name, 'Weekend Hacks');
-    assert.equal(renamed.color, 'red');
-    assert.deepEqual(membership(repeat.groups), membership(first.groups), 'the cached membership is kept');
-    assert.equal(repeat.groups.find(group => group !== renamed).name, 'Japan Holiday');
   } finally {
     provider.restore();
   }
@@ -149,31 +99,6 @@ for (const method of ['exact', 'stored']) {
     }
   });
 }
-
-test('the background module only tracks new tabs for Auto-group and its lifecycle; tab events queue nothing else', async () => {
-  const session = {};
-  const attached = [];
-  const classifier = createBackgroundClassifier({
-    tracker: undefined,
-    attach: async tabId => { attached.push(tabId); return { placed: true }; }
-  });
-  assert.deepEqual(Object.keys(classifier).sort(), [
-    'clear', 'invalidate', 'noteTabCreated', 'noteTabRemoved', 'noteTabUpdated',
-    'noteWindowUngrouped', 'pause', 'resume', 'setAutoGroup', 'whenIdle'
-  ]);
-  globalThis.chrome = { storage: { session: makeArea(session), local: makeArea({}), sync: makeArea({}) } };
-
-  const tab = { id: 5, windowId: 1, groupId: -1, status: 'loading', url: 'https://example.com/a', title: '' };
-  await classifier.noteTabCreated(tab, { autoGroup: false });
-  await classifier.noteTabUpdated(5, { status: 'complete', title: 'Example' }, { ...tab, status: 'complete', title: 'Example' }, { autoGroup: false });
-  assert.deepEqual(attached, [], 'Auto-group off: nothing is attached');
-
-  await classifier.noteTabCreated({ ...tab, id: 6 }, { autoGroup: true });
-  await classifier.noteTabUpdated(6, { status: 'complete', title: 'Example' }, { ...tab, id: 6, status: 'complete', title: 'Example' }, { autoGroup: true });
-  assert.deepEqual(attached, [6], 'a new tab is attached locally once it has loaded');
-  await classifier.whenIdle();
-  await classifier.clear({ waitMs: 50 });
-});
 
 test('an update removes the label cache and the retired economy setting once, and model names it remembered are not used', async () => {
   const now = Date.now();

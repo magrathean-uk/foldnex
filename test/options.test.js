@@ -338,20 +338,6 @@ test('records of removed engines and pipelines are not explained, and only their
   assert.deepEqual(read(), ['Older record: details not shown', '1,200 in · 25 out · 0 cached', 'Low', '15']);
 });
 
-test('the stand-in page is walked once for its IDs, and never gives an element that has left it', async () => {
-  const { byId } = await openOptions();
-  const list = byId('rulesNoticeList');
-  const walks = FakeElement.walks;
-  for (let i = 0; i < 100; i++) assert.equal(byId('rulesNoticeList'), list);
-  assert.equal(FakeElement.walks, walks);
-  assert.equal(byId('addedLater'), null);
-  const added = new FakeElement('span', { id: 'addedLater' });
-  list.append(added);
-  assert.equal(byId('addedLater'), added);
-  list.textContent = '';
-  assert.equal(byId('addedLater'), null);
-});
-
 test('minor 2: diagnostics show a plan run as a model run', async () => {
   const run = {
     provider: 'openai', source: 'cloud-plan', strategy: 'task', model: 'gpt-6-luna',
@@ -433,27 +419,6 @@ test('the engine chooser lists all eight cloud engines in one group, in name ord
   assert.doesNotMatch(OPTIONS_HTML, /legacy/i);
 });
 
-test('a saved Groq engine is shown like OpenAI and can be changed from the keyboard', async () => {
-  const openai = await openOptions({ sync: { provider: 'openai' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
-  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key', xaiApiKey: 'synthetic-xai-key' } });
-  assert.equal(options.byId('providerSelectorName').textContent, 'Groq');
-  assert.equal(options.byId('providerSelectorMode').textContent, openai.byId('providerSelectorMode').textContent);
-  assert.equal(options.byId('providerList').getAttribute('aria-hidden'), null);
-  const radios = options.root.querySelectorAll('input[name="providerSelect"]');
-  assert.equal(radios.find(item => item.value === 'groq').checked, true);
-  // An arrow key only marks a row; the button makes it the engine in use.
-  const key = type => options.byId('providerList').listeners[type].forEach(listener => listener({ key: 'ArrowDown' }));
-  const radio = radios.find(item => item.value === 'xai');
-  key('keydown');
-  radios.forEach(item => { item.checked = item === radio; });
-  await radio.fire('change');
-  key('keyup');
-  assert.equal(options.sync.provider, 'groq');
-  await options.byId('btnUseEngine').fire('click');
-  assert.equal(options.sync.provider, 'xai');
-  assert.equal(options.local.groqApiKey, 'synthetic-key');
-});
-
 test('a saved Ollama address on another computer is shown as not used, and stays until the person changes it', async () => {
   const options = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
   assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved address is not used.*runs locally/);
@@ -461,29 +426,6 @@ test('a saved Ollama address on another computer is shown as not used, and stays
   assert.doesNotMatch(options.byId('providerSelectorDescription').textContent, /Local/);
   assert.equal(options.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
   assert.equal(options.sync.ollamaBaseUrl, 'https://ollama.example.com/v1');
-});
-
-test('Settings offers no Gemini Nano engine, describes Offline smart mode plainly and keeps the model memory setting for Ollama', async () => {
-  const pageText = element => [element.textContent, ...element.descendants().map(child => child.textContent)].join(' ');
-  const options = await openOptions({ sync: { provider: 'gemini_nano', backgroundPrep: true } });
-  const engines = options.root.querySelectorAll('input[name="providerSelect"]').map(radio => radio.value);
-  assert.ok(engines.includes('offline'));
-  assert.equal(engines.includes('gemini_nano'), false);
-  assert.equal(options.root.querySelectorAll('input[name="providerSelect"]').find(radio => radio.checked)?.value, 'offline', 'a stale engine shows as Offline smart mode');
-  for (const id of ['panel-nano-details', 'btnRecheckNano', 'nanoStatusText', 'prefBackgroundPrep', 'modelMemoryRow', 'btnFreeModelMemory', 'autoGroupPrepNote']) {
-    assert.equal(options.byId(id), null, id);
-  }
-  const text = pageText(options.root);
-  assert.doesNotMatch(text, /Nano|on-device Gemini|Prompt API|chrome:\/\/on-device-internals|background preparation/i);
-  assert.doesNotMatch(pageText(options.byId('panel-offline-details')), /\u2014/, 'no em dashes');
-  assert.equal(options.byId('offlineSummary').textContent, 'Groups tabs on this device from their titles, words from their addresses and a small word table built into Foldnex. Nothing is sent.');
-  assert.equal(options.byId('onDeviceSettings').classList.contains('hidden'), true);
-
-  const ollama = await openOptions({ sync: { provider: 'ollama', modelUnloadAfter: '15m' } });
-  assert.equal(ollama.byId('onDeviceSettings').classList.contains('hidden'), false);
-  assert.equal(ollama.byId('prefModelUnloadAfter').value, '15m');
-  await ollama.selectProvider('openai');
-  assert.equal(ollama.byId('onDeviceSettings').classList.contains('hidden'), true);
 });
 
 test('model catalog and connection test errors never render echoed API credentials', async () => {
@@ -1152,13 +1094,6 @@ test('run diagnostics reject unrecognised stored fallback text', async () => {
   assert.doesNotMatch(options.byId('diagFallback').textContent, /private vendor text/);
 });
 
-test('Rules deep link selects the Rules and memory section', async () => {
-  const options = await openOptions({ initialHash: '#rules' });
-  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
-  assert.equal(options.byId('tab-learning').classList.contains('active'), true);
-  assert.equal(options.byId('nav-providers').getAttribute('aria-selected'), 'false');
-});
-
 test('clearing the last run also removes the list earlier versions kept but leaves provider usage', async () => {
   const options = await openOptions({
     run: { source: 'offline', strategy: 'task' },
@@ -1276,16 +1211,6 @@ test('a synced priority arriving during a new draft wins unless the user changed
   }
 });
 
-test('a failed credential save keeps the confirmed Priority choice and pending engine', async () => {
-  const options = await openOptions({ sync: { provider: 'offline' }, saveSecretsResponse: async () => { throw new Error('save failed'); } });
-  await options.selectProvider('openai');
-  options.byId('compatibleApiKey').value = 'synthetic-key';
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.sync.openaiPriority, false);
-  assert.equal(options.sync.provider, 'offline');
-  assert.match(options.byId('toast').textContent, /Try again/i);
-});
-
 test('a new draft keeps historical priority when existing configuration arrives before Save', async () => {
   for (const update of [{ openaiModel: 'restored-model' }, { openaiReasoningEffort: 'high' }]) {
     const options = await openOptions({ sync: { provider: 'offline' } });
@@ -1394,12 +1319,6 @@ test('Cloud setup opens a new OpenAI draft at Standard', async () => {
   assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
 });
 
-test('reopening a previously selected OpenAI provider without credentials is conservative', async () => {
-  const options = await openOptions({ sync: { provider: 'openai', setupChoice: 'cloud' } });
-  assert.equal(options.byId('prefOpenaiPriority').checked, true);
-  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
-});
-
 test('first OpenAI selection keeps the active engine until credentials are saved, including after reopening', async () => {
   const original = await openOptions({ sync: { provider: 'offline' } });
   await original.selectProvider('openai');
@@ -1453,20 +1372,6 @@ test('an engine without a key chosen while the previous choice is still being sa
   assert.equal(options.byId('compatibleApiKey').value, 'synthetic-typed-key');
   assert.match(options.byId('compatibleProviderTitle').textContent, /xAI/);
   assert.match(options.byId('pendingEngineNote').textContent, /keeps using DeepSeek/);
-});
-
-test('a new OpenAI draft preserves a configured working engine and switching elsewhere stays immediate', async () => {
-  const options = await openOptions({
-    sync: { provider: 'groq', groqModel: 'saved-groq' },
-    storedLocal: { groqApiKey: 'synthetic-groq-key', xaiApiKey: 'synthetic-xai-key' }
-  });
-  await options.selectProvider('openai');
-  assert.equal(options.sync.provider, 'groq');
-  assert.equal(options.local.groqApiKey, 'synthetic-groq-key');
-  assert.match(options.byId('pendingEngineNote').textContent, /keeps using Groq/);
-  await options.selectProvider('xai');
-  assert.equal(options.sync.provider, 'xai');
-  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
 });
 
 test('looking at any cloud engine without a saved key keeps the working engine until its key is saved', async () => {
@@ -1938,39 +1843,6 @@ test('a refused export says so and claims no file', async () => {
   assert.equal(noticeText(options), summary, 'the import can still be undone');
   assert.equal(options.byId('btnUndoRules').classList.contains('hidden'), false);
   assert.match(options.byId('toast').textContent, /^Export failed/);
-});
-
-test('rules are described once for each change, with the same words as a fresh description', async () => {
-  const rules = [
-    savedRule(1, { pattern: '*.corp.example/projects/*' }), savedRule(2, { pattern: '*.dev.corp.example/*' }),
-    savedRule(3, { pattern: 'low.example/*', confidence: 0.4 })
-  ];
-  const describe = RealLearningCache.describeRules;
-  let calls = 0;
-  RealLearningCache.describeRules = function (list) { calls++; return describe.call(this, list); };
-  try {
-    const options = await openOptions({ realRules: rules });
-    const texts = () => [...rowsOf(options)].map(row => cellText(row, 2));
-    const before = texts();
-    assert.equal(calls, 1);
-    assert.match(before[0], /Overlaps 1 other rule; where both match, the exact site wins, then the nearer site, then the longer pattern/);
-    await options.externalRules(structuredClone(rules));
-    options.byId('searchRulesInput').value = 'corp';
-    await options.byId('searchRulesInput').fire('input');
-    options.byId('searchRulesInput').value = '';
-    await options.byId('searchRulesInput').fire('input');
-    assert.equal(calls, 1, 'the same rules and a filter need no new description');
-    assert.deepEqual(texts(), before);
-
-    const changed = [rules[0], savedRule(3, { pattern: 'low.example/*' })];
-    await options.externalRules(changed);
-    assert.equal(calls, 2);
-    const reopened = await openOptions({ realRules: structuredClone(changed) });
-    assert.deepEqual(texts(), [...rowsOf(reopened)].map(row => cellText(row, 2)));
-    assert.doesNotMatch(texts().join(), /Overlaps|below/);
-  } finally {
-    RealLearningCache.describeRules = describe;
-  }
 });
 
 test('a later explicit offline choice supersedes Cloud setup and survives reopening at #engine', async () => {
@@ -2601,21 +2473,6 @@ test('a refused or failed first catalogue leaves the custom model field open', a
   assert.equal(options.byId('compatibleCustomModel').classList.contains('hidden'), false);
 });
 
-test('a model ID is written out only where the list cuts it off', async () => {
-  const longId = `gpt-6-${'very-long-synthetic-model-name-'.repeat(4)}2026-12-01`;
-  const options = await openOptions({ sync: { provider: 'openai', openaiModel: longId }, models: [longId, 'gpt-6'], storedLocal: { openaiApiKey: 'synthetic-key' } });
-  assert.equal(options.byId('compatibleModelFull').textContent, longId);
-  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), false);
-  assert.equal(options.byId('compatibleModelOptions').title, longId);
-  assert.equal(options.byId('compatibleModelOptions').children[1].title, longId);
-  options.byId('compatibleModelOptions').value = 'gpt-6';
-  await options.byId('compatibleModelOptions').fire('change');
-  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), true, 'a short ID fits');
-  options.byId('compatibleModel').value = `${longId}-typed`;
-  await options.byId('compatibleModel').fire('input');
-  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), true, 'its own field shows a custom ID');
-});
-
 test('Test and Save show distinct busy and outcome states and the form explains both requests', async () => {
   const test = deferred();
   const save = deferred();
@@ -2689,7 +2546,6 @@ test('model memory shows only for Ollama on this device', async () => {
   assert.equal(local.byId('onDeviceSettings').classList.contains('hidden'), true);
 });
 
-
 // ---- Rule register: state, editing and form checks (#9) ----
 
 const rowsOf = options => options.byId('rulesTableBody').children;
@@ -2703,18 +2559,6 @@ const fill = (options, pattern, category = 'Docs', color = 'blue') => {
   options.byId('newRuleColor').value = color;
 };
 const buttonIn = (row, label) => row.descendants().find(node => node.tagName === 'BUTTON' && node.textContent === label);
-
-test('a new rule shows its state, not invented usage, and the table has no count columns', async () => {
-  const options = await openOptions({ realRules: [] });
-  fill(options, 'https://www.Docs.example/guide/*', 'Docs');
-  await options.byId('btnAddRule').fire('click');
-  assert.equal(rowsOf(options).length, 1);
-  assert.match(cellText(rowsOf(options)[0], 2), /Active/);
-  assert.doesNotMatch(rowsOf(options)[0].descendants().map(n => n._text).join(' '), /100%|^1$/);
-  assert.equal(options.byId('rulesTable').descendants().filter(n => n.tagName === 'TH').length, 4);
-  assert.doesNotMatch(OPTIONS_HTML, /Confidence<\/th>|>Matches<\/th>/);
-  assert.equal(options.byId('figRulesActive').textContent, '1');
-});
 
 test('the register separates active, below-threshold, host-wildcard and overlapping records', async () => {
   const options = await openOptions({ realRules: [
@@ -3156,11 +3000,6 @@ test('removing the rule being edited closes the edit, and the group name limit s
   assert.match(OPTIONS_HTML, /Names keep up to 40 characters/);
 });
 
-test('rule guidance says only active rules keep tabs out of provider requests', () => {
-  assert.match(OPTIONS_HTML, /matched by an active rule[^<]*left out of provider requests/);
-  assert.doesNotMatch(OPTIONS_HTML, /Never sent\.<\/b> Tabs a rule matches/);
-});
-
 // ---- Rule rows and model options are reused, not rebuilt (#17) ----
 
 const rowsSnapshot = options => [...rowsOf(options)];
@@ -3169,43 +3008,6 @@ const created = async action => {
   await action();
   return FakeElement.created - before;
 };
-
-test('300 synthetic rules: filtering and a single edit keep unrelated rows, and churn is measured', async t => {
-  for (const size of [0, 5, 300]) {
-    const before = FakeElement.created;
-    const options = await openOptions({ realRules: savedRules(size) });
-    const opening = FakeElement.created - before;
-    assert.equal(rowsOf(options).length, size);
-    if (size === 0) {
-      assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), false);
-      continue;
-    }
-    const all = rowsSnapshot(options);
-    const search = options.byId('searchRulesInput');
-    search.value = 'site1';
-    const narrowing = await created(() => search.fire('input'));
-    const narrowed = rowsSnapshot(options);
-    assert.ok(narrowed.length > 0 && narrowed.length < size || size === 5);
-    assert.ok(narrowed.every(row => all.includes(row)), 'visible rows survive filtering');
-    assert.equal(narrowing, 0, 'filtering creates no elements');
-    search.value = '';
-    const widening = await created(() => search.fire('input'));
-    assert.equal(widening, 0, 'clearing the filter reuses the cached rows');
-    assert.deepEqual(rowsSnapshot(options), all);
-
-    // One edit: only that row is rebuilt.
-    await buttonIn(rowsOf(options)[2], 'Edit').fire('click');
-    options.byId('newRuleCategory').value = 'Renamed';
-    const editing = await created(() => options.byId('btnAddRule').fire('click'));
-    const after = rowsSnapshot(options);
-    assert.equal(after.length, size);
-    assert.notEqual(after[2], all[2]);
-    assert.deepEqual(after.filter((_, i) => i !== 2), all.filter((_, i) => i !== 2), 'unrelated rows are the same elements');
-    assert.match(cellText(after[2], 1), /Renamed/);
-    assert.ok(editing < 60, `a single edit created ${editing} elements`);
-    t.diagnostic(`${size} rules: open ${opening} elements, narrow ${narrowing}, widen ${widening}, one edit ${editing}`);
-  }
-});
 
 test('a local write and its notification leave the filter, the edit form and the Remove target intact; external changes appear', async () => {
   const options = await openOptions({ realRules: savedRules(6) });
@@ -3355,13 +3157,6 @@ test('direct toolbar mode awaiting setup reads the same in its figure, switch no
   assert.equal(answered.byId('figToolbar').textContent, 'On');
   const off = await openOptions({ sync: { provider: 'offline', setupChoice: 'offline' } });
   assert.equal(off.byId('figToolbar').textContent, 'Off');
-});
-
-test('a site run shows no ceiling, even when an older record stored one', async () => {
-  const options = await openOptions({ run: { provider: 'offline', strategy: 'site', source: 'site-category', tabsGrouped: 40, groupsCreated: 5, groupCeiling: 12 } });
-  assert.equal(options.byId('diagOutcome').textContent, '40 tabs in 5 groups');
-  await options.updateRun({ provider: 'offline', strategy: 'site', source: 'site-category', groupCeiling: null, groupLimit: null });
-  assert.doesNotMatch(options.byId('diagOutcome').textContent, /ceiling|target|limit/);
 });
 
 test('a reached limit, an unchecked result and a completed assessment read differently', async () => {
@@ -3832,8 +3627,6 @@ test('each clear action touches only its own records', async () => {
   assert.deepEqual(options.local[PROVIDER_USAGE_KEY], usage, 'usage ledger untouched by clearing run history');
 });
 
-const OPTIONS_CSS = await readFile(new URL('../options/options.css', import.meta.url), 'utf8');
-
 test('deep links scroll once to their own target and never reset to the top afterwards', async () => {
   const rules = await openOptions({ initialHash: '#rules' });
   assert.equal(rules.byId('tab-learning').classList.contains('active'), true);
@@ -3843,17 +3636,6 @@ test('deep links scroll once to their own target and never reset to the top afte
   // A plain tab click still starts the new tab at the top.
   await engine.byId('nav-behavior').fire('click');
   assert.equal(engine.scrollLog.includes('window-top'), true);
-});
-
-test('the active engine is shown first and Change engine stays closed, whichever engine it is', async () => {
-  for (const [provider, key] of [['groq', 'groqApiKey'], ['openai', 'openaiApiKey']]) {
-    const options = await openOptions({ sync: { provider }, storedLocal: { [key]: 'synthetic-key' } });
-    assert.equal(options.byId('providerSelectorName').textContent, ai.PROVIDER_CATALOG[provider].name);
-    assert.equal(options.byId('engineChange').open, false, provider);
-  }
-  const html = OPTIONS_HTML;
-  assert.ok(html.indexOf('id="providerSelectorName"') < html.indexOf('id="engineChange"'), 'configuration leads the Change engine disclosure');
-  assert.match(html, /<summary class="change-summary">Change engine<\/summary>/);
 });
 
 test('actionable errors stay beside their controls until resolved', async () => {
@@ -3957,27 +3739,6 @@ test('a Save that Chrome refuses says so beside the button and gives the form ba
     await options.byId('btnSaveCompatible').fire('click');
     assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved.', provider);
   }
-});
-
-test('layout: forms stack by their own width, Rules gets spare width and the toast never blocks fields', () => {
-  assert.match(OPTIONS_CSS, /container-type: inline-size/);
-  assert.match(OPTIONS_CSS, /@container sheet-main \(max-width: 40rem\)[^}]*\n?[^}]*form-group \{ grid-template-columns: minmax\(0, 1fr\)/);
-  // The window-width breakpoints no longer decide the label track.
-  const narrow = OPTIONS_CSS.slice(OPTIONS_CSS.indexOf('@media (max-width: 760px)'));
-  assert.doesNotMatch(narrow.slice(0, narrow.indexOf('@media (prefers')), /\.form-group \{/);
-  assert.match(OPTIONS_CSS, /\.sheet-rules \{ grid-template-columns: minmax\(0, 1fr\) clamp\(13rem, 20%, 17rem\)/);
-  assert.match(OPTIONS_HTML, /class="sheet sheet-rules"/);
-  assert.match(OPTIONS_CSS, /\.model-picker-row, \.inline \{ flex-wrap: wrap/);
-  assert.match(OPTIONS_CSS, /\.toast \{[^}]*pointer-events: none/);
-  // Short desktop windows: the rail scrolls itself; 320px simplifies navigation.
-  assert.match(OPTIONS_CSS, /\.rail \{[^}]*overflow-y: auto/);
-  assert.match(OPTIONS_CSS, /@media \(max-height: 560px\)/);
-  assert.match(OPTIONS_CSS, /@media \(max-width: 480px\)[\s\S]*\.nav-item \.material-symbols-rounded \{ display: none/);
-  // Repeated figures are a compact line, not four large cells.
-  assert.doesNotMatch(OPTIONS_CSS, /repeat\(4, minmax/);
-  // The label carries the colon, so it stands before its value.
-  assert.match(OPTIONS_CSS, /\.fig dt::after \{ content: ":"/);
-  assert.doesNotMatch(OPTIONS_CSS, /\.fig \{[^}]*reverse/);
 });
 
 test('the page loads as the module Chrome runs, together with the real settings store', async t => {

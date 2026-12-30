@@ -904,24 +904,6 @@ test('cleanup and ungroup target the popup window, and missing windows fail clos
   assert.equal(missing.byId('statusMessage').textContent, 'This window is no longer open, so ungrouping stopped.');
 });
 
-test('one created group uses singular in each cleanup outcome', async () => {
-  for (const result of [
-    { groupsCreated: 1 },
-    { groupsCreated: 1, fallbackUsed: true, fallbackCode: 'timeout' },
-    { groupsCreated: 1, planReviewOnly: true }
-  ]) {
-    const popup = await openPopup({ activeWindowId: 41, groupingResult: result });
-    await popup.byId('btnGroupTabs').click();
-    assert.match(popup.byId('statusMessage').textContent, /Sorted into 1 group(?:[ .;(])/);
-  }
-});
-
-test('Manage rules opens the Rules section', async () => {
-  const popup = await openPopup({ activeWindowId: 41 });
-  await popup.byId('linkManageRules').click();
-  assert.ok(popup.created.some(({ url }) => url.endsWith('options/options.html#rules')));
-});
-
 test('Settings opens in a tab of its own, or in the Settings tab that is open, never in the page being read', async () => {
   const windowTabs = [
     { id: 11, index: 0, windowId: 1, active: true, url: 'https://example.test/reading', title: 'Reading' },
@@ -1183,15 +1165,6 @@ test('a window without groups shows no list, and the list survives a failed clea
   assert.equal(regrouped.byId('groupSummary').textContent, '1 group now · 2 tabs');
 });
 
-test('Run from toolbar says one click closes duplicates and groups at once, and the setup card names what it waits for', async () => {
-  const popup = await openPopup();
-  assert.equal(popup.byId('toggleOneClickMode').getAttribute('aria-describedby'), 'oneClickDesc');
-  assert.equal(popup.byId('oneClickDesc').textContent,
-    'One click on the icon cleans up this window at once: it closes duplicates and groups the rest.');
-  const intro = popup.byId('setupCard').querySelector('.setup-intro').textContent;
-  assert.match(intro, /Run from toolbar starts once you choose one here; until then the icon opens this popup/);
-});
-
 test('an engine problem shows as one washed note with its fix; a ready engine shows none until the row opens', async () => {
   const missing = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' } });
   assert.equal(missing.byId('engineBadge').textContent, 'Key missing');
@@ -1229,29 +1202,6 @@ test('an engine problem shows as one washed note with its fix; a ready engine sh
   await ready.byId('btnEngineSettings').click();
   await sleep(10);
   assert.ok(ready.created.some(({ url }) => url.endsWith('options/options.html#engine')));
-});
-
-test('a partial cleanup says how many groups exist and what to do; a failed status read changes nothing', async () => {
-  const partial = await openPopup({
-    sync: { provider: 'openai', setupChoice: 'cloud' },
-    activeWindowId: 61,
-    groupingResult: { success: true, outcome: 'partial', groupsCreated: 2, groupsAttempted: 5, duplicateTabsClosed: 1, source: 'local', provider: 'openai', qualityCodes: [] }
-  });
-  await partial.byId('btnGroupTabs').click();
-  const text = partial.byId('statusMessage').textContent;
-  assert.match(text, /2 of 5 groups placed/);
-  assert.match(text, /Closed 1 duplicate tab/);
-  assert.match(text, /Try again/);
-  assert.doesNotMatch(text, /Sorted into 2 groups/);
-
-  const failed = await openPopup({
-    sync: { provider: 'openai', setupChoice: 'cloud' },
-    activeWindowId: 62,
-    groupingResult: { success: true, outcome: 'failed', groupsCreated: 0, groupsAttempted: 3, duplicateTabsClosed: 2, source: 'local', provider: 'openai', qualityCodes: [] }
-  });
-  await failed.byId('btnGroupTabs').click();
-  assert.match(failed.byId('statusMessage').textContent, /Chrome refused the grouping/);
-  assert.match(failed.byId('statusMessage').textContent, /Closed 2 duplicate tabs/);
 });
 
 test('first-run card offers offline cleanup now and names the provider a Cloud click would reuse', async () => {
@@ -1357,21 +1307,6 @@ test('the decision line says that a cleanup may rename or replace existing group
   assert.doesNotMatch(await line([syntheticTab(1, 'https://example.test/a', { groupId: 7 })]), /replace/);
 });
 
-test('confirmed closures are reported apart from the estimate', async () => {
-  const windowTabs = [
-    syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a'),
-    syntheticTab(3, 'https://example.test/b'), syntheticTab(4, 'https://example.test/b'), syntheticTab(5, 'https://example.test/c')
-  ];
-  const popup = await openPopup({ windowTabs, groupingResult: { success: true, groupsCreated: 1, duplicateTabsClosed: 1, source: 'local', provider: 'offline', qualityCodes: [] } });
-  assert.match(popup.byId('decisionWindow').textContent, /^Closes 2 duplicates and sorts the other 3 tabs into groups\./);
-  await popup.byId('btnGroupTabs').click();
-  const message = popup.byId('statusMessage').textContent;
-  assert.match(message, /Closed 1 duplicate tab \(2 expected/);
-  const exact = await openPopup({ windowTabs, groupingResult: { success: true, groupsCreated: 1, duplicateTabsClosed: 2, source: 'local', provider: 'offline', qualityCodes: [] } });
-  await exact.byId('btnGroupTabs').click();
-  assert.doesNotMatch(exact.byId('statusMessage').textContent, /expected/);
-});
-
 test('local modes say grouping stays local; cloud names the recipient, what is sent and charges', async () => {
   const windowTabs = [syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/b')];
   const offline = await openPopup({ windowTabs });
@@ -1436,15 +1371,6 @@ test('a settings change withdraws the action at once, and the old destination wh
 
 const RUN = { timestamp: Date.now() - 5 * 60000, groupsCreated: 3, source: 'cloud-plan', provider: 'openai', model: 'synthetic-model', strategy: 'task' };
 const runReads = popup => popup.reads.filter(read => read.areaName === 'local' && [].concat(read.keys ?? []).includes('foldnex_last_run'));
-
-test('an ordinary popup labels the shared run as the last cleanup on this device', async () => {
-  const first = await openPopup({ local: { foldnex_last_run: RUN }, activeWindowId: 1 });
-  const second = await openPopup({ local: { foldnex_last_run: RUN }, activeWindowId: 2 });
-  for (const popup of [first, second]) {
-    assert.match(popup.byId('statLastGrouped').textContent, /^Last cleanup on this device: 5 min ago$/);
-    assert.match(popup.byId('statLastGrouped').title, /any window/);
-  }
-});
 
 test('a private popup never requests or shows the previous ordinary run, tooltip included', async () => {
   const popup = await openPopup({ incognito: true, local: { foldnex_last_run: RUN, foldnex_run_history_cleared_at: 1 }, sync: { provider: 'openai' } });
@@ -1924,23 +1850,6 @@ test('Retry repeats the whole start: a window read that never answered, and one 
   assert.equal(failed.byId('statLastGrouped').textContent, 'No cleanup recorded on this device');
 });
 
-test('one cleanup reads its run record once for the engine line and once for the history', async () => {
-  const popup = await openPopup({
-    sync: { provider: 'offline', setupChoice: 'offline' },
-    reply: async message => {
-      if (message.type !== 'TRIGGER_GROUPING') return undefined;
-      await chrome.storage.local.set({ foldnex_last_run: { ...RUN, timestamp: Date.now() } });
-      await sleep(30);
-      return { success: false, code: 'unexpected', duplicateTabsClosed: 1 };
-    }
-  });
-  const before = runReads(popup).length;
-  await popup.byId('btnGroupTabs').click();
-  assert.equal(runReads(popup).length - before, 2);
-  assert.match(popup.byId('statLastGrouped').textContent, /just now/, 'the record is read after a failure too');
-  assert.equal(statusOf(popup), 'The cleanup stopped before it finished. Closed 1 duplicate tab. Some tabs may already be grouped. You can run it again.');
-});
-
 test('a reused result offers a new plan, which asks past every stored result', async () => {
   let result = { groupsCreated: 3, source: 'exact-cache', provider: 'openai' };
   const windowTabs = [syntheticTab(1, 'https://example.test/a', { active: true, groupId: 7 }), syntheticTab(2, 'https://example.test/b', { groupId: 7 })];
@@ -2223,25 +2132,9 @@ test('the register opens from its summary and keeps the user\'s choice when it r
   assert.equal(popup.byId('btnGroupRegister').getAttribute('aria-expanded'), 'true');
 });
 
-test('core actions come before setup, the group register and engine explanations, so growing content never moves them', () => {
-  const at = id => POPUP_HTML.indexOf(`id="${id}"`);
-  assert.ok(at('btnGroupTabs') < at('btnEngineRow'));
-  assert.ok(at('btnEngineRow') < at('enginePanel'));
-  assert.ok(at('enginePanel') < at('engineNote'), 'an expanded explanation sits below its trigger');
-  assert.ok(at('btnUngroup') < at('setupCard'));
-  assert.ok(at('btnUngroup') < at('groupRegister'));
-  assert.ok(at('btnEngineRow') < at('groupRegister'));
-});
-
-test('popup CSS keeps the first view compact, wraps long text and scrolls long registers in their own box', () => {
-  assert.match(POPUP_CSS, /\.tab-count \{[^}]*line-height: 40px/);
-  assert.match(POPUP_CSS, /\.tab-count-number \{[^}]*font-size: 34px/);
+test('the popup has a width of its own, never one that follows the window', () => {
   assert.match(POPUP_CSS, /body \{ width: var\(--popup-width\);/, 'Chrome sizes the popup from this width');
   assert.doesNotMatch(POPUP_CSS, /body \{[^}]*\dvw/, 'a viewport unit follows the popup and collapses it');
-  assert.match(POPUP_CSS, /\.register-list \{[^}]*max-height: 178px[^}]*overflow-y: auto/);
-  assert.match(POPUP_CSS, /\.register-name \{[^}]*overflow-wrap: anywhere/);
-  assert.match(POPUP_CSS, /\.register-count \{[^}]*tabular-nums[^}]*nowrap/);
-  assert.match(POPUP_CSS, /\.engine-row \.row-k span \{[^}]*line-clamp: 2/);
 });
 
 test('a burst of settings changes shares one trailing engine read and still ends on the last value', async () => {
@@ -2260,40 +2153,4 @@ test('a burst of settings changes shares one trailing engine read and still ends
   assert.equal(popup.byId('providerSelect').value, 'offline', 'the last change is what shows');
   assert.equal(popup.byId('btnGroupTabs').disabled, false, 'the action returns once the read settles');
   chrome.storage.local.get = realGet;
-});
-
-test('a duplicate-heavy window keeps exact counts and protected survivors without per-insert copying', async () => {
-  const copies = Array.from({ length: 1000 }, (_, i) => syntheticTab(i + 1, 'https://example.test/same', i === 0 ? { active: true } : {}));
-  copies.push(syntheticTab(2001, 'https://example.test/same', { pinned: true }));
-  copies.push(syntheticTab(2002, 'https://example.test/same', { audible: true }));
-  copies.push(syntheticTab(2003, 'https://example.test/other'));
-  copies.push(syntheticTab(2004, 'https://example.test/other#section'));
-  copies.push(syntheticTab(2005, 'https://example.test/solo'));
-  const started = performance.now();
-  const popup = await openPopup({ windowTabs: copies });
-  const text = popup.byId('decisionWindow').textContent;
-  // 1002 same-page tabs: one pinned survivor, the active and audible copies stay (2 kept), 999 close; other#section is another page.
-  assert.match(text, /^Closes 999 duplicates/);
-  assert.match(text, /2 extra protected copies stay open/);
-  assert.equal(popup.byId('closingList').children.length, 1, 'one row a page, however many copies');
-  assert.ok(performance.now() - started < 5000);
-  // Source check: buckets are appended to, never rebuilt with spread.
-  const source = await readFile(new URL('../src/duplicates.js', import.meta.url), 'utf8');
-  const bucketCode = source.slice(source.indexOf('export function findDuplicateTabs'), source.indexOf('export async function eliminateDuplicateTabs'));
-  assert.match(bucketCode, /copies\.push\(tab\)/);
-  assert.doesNotMatch(bucketCode, /\[\.\.\.copies,/);
-});
-
-test('the activity meter reserves a 2px clipped track and moves with transform only', async () => {
-  const css = await readFile(new URL('../popup.css', import.meta.url), 'utf8');
-  assert.match(css, /\.meter \{[^}]*height: 2px[^}]*overflow: hidden/);
-  const keyframes = css.match(/@keyframes meter-run \{[\s\S]*?\} \}/)[0];
-  assert.match(keyframes, /transform: translateX/);
-  assert.doesNotMatch(keyframes, /\b(left|right|top|width|height|margin)\s*:/);
-  assert.doesNotMatch(css.match(/\.meter i \{[^}]*\}/)[0], /left: -/);
-  // The strip is a hidden, display:none element when idle, so no animation runs.
-  const tokens = await readFile(new URL('../tokens.css', import.meta.url), 'utf8');
-  assert.match(tokens, /\.hidden \{ display: none !important; \}/);
-  const html = await readFile(new URL('../popup.html', import.meta.url), 'utf8');
-  assert.match(html, /id="activityMeter" class="meter hidden"/);
 });

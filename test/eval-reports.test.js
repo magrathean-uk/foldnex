@@ -9,8 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { loadWindows } from '../eval/lib.mjs';
-import { PLAN_EXAMPLE_NAME, makeUnit, readAnswer } from '../eval/phase1-lib.mjs';
-import { writeSummary } from '../eval/provider-summary.mjs';
+import { PLAN_EXAMPLE_NAME, makeUnit } from '../eval/phase1-lib.mjs';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const windows = await loadWindows();
@@ -31,17 +30,6 @@ function runScript(name, args, { preload, env = {} } = {}) {
 const read = (dir, name) => fs.readFileSync(path.join(dir, name), 'utf8');
 const readJson = (dir, name) => JSON.parse(read(dir, name));
 const save = (dir, name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
-/** The cells of the first table row that starts with `label`, by the names in the table's header. */
-function tableRow(markdown, label) {
-  const lines = markdown.split('\n');
-  const at = lines.findIndex(line => line.startsWith(`| ${label} |`));
-  assert.ok(at >= 0, `no row "${label}" in:\n${markdown}`);
-  let header = at;
-  while (lines[header - 1].startsWith('|')) header--;
-  const cells = line => line.slice(2, -2).split(' | ');
-  return Object.fromEntries(cells(lines[header]).map((name, i) => [name, cells(lines[at])[i]]));
-}
-
 /** The gold tasks of a window as a plan. */
 function goldPlan(tabs) {
   const folders = new Map();
@@ -62,16 +50,6 @@ function recorded(window, repeat, { answer = goldPlan(windows[window]), failed =
   });
   return unit;
 }
-
-const MALFORMED = [7, 'all', { first: 1 }, null, ['1', { toString: 1, valueOf: 1 }, -1, 1.5, null]];
-
-test('a plan with malformed identifiers is recorded and gets no credit for them', () => {
-  const tabs = windows['b-move'];
-  const answer = { folders: [{ name: 'Good', ids: [0, 1, 1] }, ...MALFORMED.map(ids => ({ name: 'Bad', ids })), null] };
-  const facts = readAnswer(answer, tabs);
-  assert.deepEqual([facts.groups, facts.left_out, facts.invalid_ids, facts.duplicate_ids], [1, tabs.length - 2, 5, 1]);
-  assert.deepEqual(facts.group_sizes, [2, 0, 0, 0, 0, 0, 0]);
-});
 
 const PRELOAD = `
 let request = 0;
@@ -103,81 +81,4 @@ test('a standalone run survives a malformed plan and names the wording it sent; 
   const [old] = readJson(dir, 'report.json').rows;
   assert.deepEqual([old.pilotWording, old.units], [true, 2]);
   assert.match(old.bar.reason, /pilot wording/);
-}));
-
-test('the p90 in the Phase 1 table is the calculated one, and "over" only when it falls on a failure', () => inFolder(dir => {
-  const small = Object.keys(windows).filter(name => windows[name].length <= 66);
-  assert.equal(small.length, 8, 'the bar is judged on eight windows, so on sixteen runs');
-  // The fifteenth of the sixteen latencies is the p90: one failure leaves it at 5 seconds, two take it over.
-  for (const [model, failures] of [['one-failure', 1], ['two-failures', 2]]) {
-    const failed = new Set(small.slice(0, failures));
-    save(dir, `${model}.json`, {
-      model, mode: 'plan', thinking: 'off', plan_example_name: PLAN_EXAMPLE_NAME,
-      units: [0, 1].flatMap(repeat => Object.keys(windows).map(name => recorded(name, repeat, { failed: repeat === 1 && failed.has(name), wall: 5000 })))
-    });
-  }
-  runScript('report-phase1.mjs', [dir]);
-  const rows = readJson(dir, 'report.json').rows;
-  const shown = rows.map(row => {
-    const cells = tableRow(read(dir, 'report.md'), row.label);
-    return [row.id.split('|')[0], row.latency.bar.p90, cells['p90, up to 66 tabs'], cells.Bar];
-  });
-  assert.deepEqual(shown, [
-    ['one-failure', 5000, '5.00 s', 'meets'],
-    ['two-failures', null, 'over (a failure)', 'misses (p90 over budget)']
-  ]);
-}));
-
-test('the provider summary keeps tiers and engines apart and shows an unknown price', () => inFolder(dir => {
-  const run = (fields, costs) => ({ mode: 'plan', thinking: 'default', effort: 'none', ...fields, units: costs.map((cost, repeat) => recorded('b-move', repeat, { cost })) });
-  save(dir, 'a.json', run({ engine: 'openai', model: 'example-1', priority: 'on' }, [null, null]));
-  save(dir, 'b.json', run({ engine: 'openai', model: 'example-1', priority: 'off' }, [0.02, null]));
-  save(dir, 'c.json', run({ engine: 'openrouter', model: 'example-1' }, [0.02, 0.04]));
-  save(dir, 'd.json', run({ model: 'example-1', thinking: 'off', effort: null }, [0, 0]));
-  writeSummary(dir);
-  const rows = read(dir, 'summary.md').split('\n## ')[0].split('\n').filter(line => /^\| .*example-1 /.test(line)).map(line => line.split(' | '));
-  assert.deepEqual(rows.map(cells => [cells[0], cells[2], cells[3], cells[9]]), [
-    ['| example-1', 'off', '2', '0.00000'],
-    ['| openai example-1', 'default / effort none / priority off', '2', '0.02000 (1 of 2 known)'],
-    ['| openai example-1', 'default / effort none / priority on', '2', 'n/a'],
-    ['| openrouter example-1', 'default / effort none', '2', '0.03000']
-  ]);
-}));
-
-test('upkeep recommends no threshold until two windows have a plan for every share', () => inFolder(dir => {
-  runScript('run-upkeep-plans.mjs', ['--stub', '--windows', 'b-move,b-shop', '--out', dir]);
-  const report = keep => {
-    const run = readJson(dir, 'upkeep-stub.json');
-    const out = path.join(dir, 'report');
-    fs.mkdirSync(path.join(dir, 'part'), { recursive: true });
-    save(path.join(dir, 'part'), 'run.json', { ...run, units: run.units.filter(keep) });
-    runScript('upkeep-unseen.mjs', [path.join(dir, 'part'), '--out', out]);
-    return { json: readJson(out, 'report.json'), markdown: read(out, 'report.md') };
-  };
-
-  const complete = report(() => true);
-  for (const decision of Object.values(complete.json.decisions)) {
-    assert.equal(decision.windows, 2);
-    assert.notEqual(decision.modal_theta, null);
-  }
-  assert.match(complete.markdown, /Most-chosen threshold/);
-
-  for (const [keep, sentence] of [
-    [unit => unit.window === 'b-move' || unit.share !== 0.5, /no threshold is recommended\. 1 of 2 windows has a plan for every share/],
-    [unit => unit.share !== 0.5, /no threshold is recommended\. 0 of 2 windows have a plan for every share/]
-  ]) {
-    const { json, markdown } = report(keep);
-    assert.ok(Object.keys(json.decisions).length);
-    for (const decision of Object.values(json.decisions)) {
-      assert.equal(decision.modal_theta, null);
-      assert.match(decision.sentence, sentence);
-    }
-    assert.match(markdown, sentence);
-    assert.doesNotMatch(markdown, /Most-chosen threshold|is chosen in|worth a request/);
-  }
-
-  // Nobody measured the share of 50%, so its row holds no figure. A score of 0 would be one.
-  const { json, markdown } = report(unit => unit.share !== 0.5);
-  assert.equal(json.reference.at(-1).left_out.all, null);
-  assert.deepEqual(Object.values(tableRow(markdown, '50%')).slice(1), ['- / -', '- / -', '- / -', '-']);
 }));

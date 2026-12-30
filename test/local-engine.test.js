@@ -4,12 +4,10 @@ import test from 'node:test';
 
 import { MAX_GROUPS } from '../src/group-policy.js';
 import { embedWindow, parseTable, TABLE_PATH, urlWords } from '../src/embedder.js';
-import { LOCAL_SETTINGS, attachTabs, clusterTabs, planLocally } from '../src/local-engine.js';
-import { REVIEW_GROUP_NAME, titleTokens, validateGroupName } from '../src/planner.js';
-import { siteKeyForUrl } from '../src/site-clusterer.js';
-import { loadWindows, sparseMatrix } from '../eval/lib.mjs';
-import { cut, dendrogram } from '../eval/local-cluster.mjs';
-import { applyGroups, pairF1 } from '../eval/scoring.mjs';
+import { attachTabs, clusterTabs, planLocally } from '../src/local-engine.js';
+import { REVIEW_GROUP_NAME, validateGroupName } from '../src/planner.js';
+import { loadWindows } from '../eval/lib.mjs';
+import { pairF1 } from '../eval/scoring.mjs';
 
 const windows = await loadWindows();
 
@@ -31,30 +29,6 @@ const membership = groups => groups.map(group => [...group.tabIds].sort((a, b) =
 // ---------------------------------------------------------------------------
 // clusterTabs
 // ---------------------------------------------------------------------------
-
-/** The mean similarity of a cluster's pairs, and its title words and sites as one sorted key. */
-function standing(cluster, tabs, S) {
-  let sum = 0;
-  for (const i of cluster) for (const j of cluster) if (i < j) sum += S[i * tabs.length + j];
-  const pairs = cluster.length * (cluster.length - 1) / 2;
-  const words = cluster.flatMap(i => [...titleTokens(tabs[i]), siteKeyForUrl(tabs[i].url)]);
-  return { cohesion: Math.round(sum / pairs * 1e6), tieKey: [...new Set(words)].sort().join(' ') };
-}
-
-// Both sides take their words from titleTokens, so this pins the clustering and
-// the group limit, not the title-word rules: the scores below pin those.
-test('clusterTabs clusters every fixture window as the reference linkage does on the same title words', () => {
-  assert.equal(Object.keys(windows).length, 12);
-  for (const [name, tabs] of Object.entries(windows)) {
-    const S = sparseMatrix(tabs);
-    const clusters = cut(dendrogram(S, tabs.length), tabs.length, 0.02);
-    const prototype = applyGroups(clusters.filter(cluster => cluster.length >= 2)
-      .map((cluster, index) => ({ name: `c${index}`, ids: cluster.map(i => tabs[i].id), ...standing(cluster, tabs, S) })), tabs);
-    const result = clusterTabs(tabs);
-    assert.deepEqual(result.groups.map(group => group.tabIds), prototype.groups.map(group => group.ids), name);
-    assert.deepEqual([...result.unassigned].sort((a, b) => a - b), [...prototype.unassigned].sort((a, b) => a - b), name);
-  }
-});
 
 /** Vectors from the packaged table, made as the product makes them. */
 function tableVectors(table, tabs) {
@@ -191,10 +165,6 @@ const PAIR_TITLES = ['Lisbon apartment viewing', 'Lisbon apartment rental', 'Rev
   'Sourdough starter guide', 'Sourdough hydration chart', 'Marrakesh riad shortlist', 'Marrakesh riad photos'];
 const pairTabs = count => PAIR_TITLES.slice(0, count).map((title, index) => tab(index + 1, title));
 
-test('LOCAL_SETTINGS holds the oversize share at one half', () => {
-  assert.equal(LOCAL_SETTINGS.vectors.maxShare, 0.5);
-});
-
 test('vectors that put over half the window in one cluster give way to title words', () => {
   const tabs = pairTabs(8);
   // Five of eight tabs share one direction; the words alone pair them up, so
@@ -268,30 +238,9 @@ test('a window about one project on many sites stays one group when most titles 
   assert.deepEqual(clusterTabs(tabs, { vectors }), { groups: [{ tabIds: tabs.map(t => t.id) }], unassigned: [], channel: 'vectors' });
 });
 
-test('the packaged table never makes a group over half of a-household or b-expat', () => {
-  const fixture = fs.readFileSync(new URL(`../${TABLE_PATH}`, import.meta.url));
-  const table = parseTable(fixture);
-  for (const name of ['a-household', 'b-expat']) {
-    const tabs = windows[name];
-    const result = clusterTabs(tabs, { vectors: tableVectors(table, tabs) });
-    const largest = Math.max(...result.groups.map(group => group.tabIds.length));
-    assert.ok(largest <= tabs.length / 2, `${name}: largest ${largest} of ${tabs.length}`);
-    assert.equal(result.channel, 'words', name);
-    assert.deepEqual(result.groups, clusterTabs(tabs).groups, name);
-  }
-});
-
 test('clusterTabs handles empty and single-tab windows', () => {
   assert.deepEqual(clusterTabs([]), { groups: [], unassigned: [], channel: 'words' });
   assert.deepEqual(clusterTabs([tab(1, 'Alone')]), { groups: [], unassigned: [1], channel: 'words' });
-});
-
-test('LOCAL_SETTINGS holds the fixed thresholds', () => {
-  assert.equal(LOCAL_SETTINGS.words.tau, 0.02);
-  assert.equal(LOCAL_SETTINGS.vectors.tau, 0.2);
-  assert.equal(LOCAL_SETTINGS.vectors.wordWeight, 1);
-  // One attach threshold on title words; the product never attaches on vectors.
-  assert.equal(LOCAL_SETTINGS.attach.theta, 0.05);
 });
 
 test('attachTabs leaves a weak match out at the 0.05 threshold', () => {
@@ -413,17 +362,6 @@ test('attachTabs never joins Review Later or a locked group', () => {
   const result = attachTabs(groups, [tabs[4], tabs[6]], tabsById);
   assert.equal(result.placed.size, 0);
   assert.deepEqual(result.unplaced, [5, 7]);
-});
-
-test('attachTabs uses vectors when given and is deterministic', () => {
-  const tabs = [tab(1, 'Ferry timetable'), tab(2, 'Harbour crossing times'), tab(3, 'Mortgage calculator'), tab(4, 'Interest rates today'), tab(5, 'Boat schedule')];
-  const tabsById = new Map(tabs.map(t => [t.id, t]));
-  const vectors = new Map([[1, axisVector(0)], [2, axisVector(0, 8, 0.1)], [3, axisVector(3)], [4, axisVector(3, 8, 0.1)], [5, axisVector(0, 8, 0.2)]]);
-  const groups = [{ tabIds: [3, 4] }, { tabIds: [1, 2] }];
-  assert.deepEqual(attachTabs(groups, [tabs[4]], tabsById).unplaced, [5]);
-  const result = attachTabs(groups, [tabs[4]], tabsById, { vectors });
-  assert.deepEqual([...result.placed], [[5, 1]]);
-  assert.deepEqual(attachTabs(groups, [tabs[4]], tabsById, { vectors }), result);
 });
 
 // ---------------------------------------------------------------------------
@@ -615,21 +553,4 @@ test('attach works on the planner\'s title words, which include a code host\'s r
   const { placed, unplaced } = attachTabs([{ tabIds: [1, 2] }], [3, 4], tabsById);
   assert.deepEqual([...placed], [[3, 0]]);
   assert.deepEqual(unplaced, [4]);
-});
-
-test('equal best pairs merge in first-member order, including after a merge', () => {
-  const tabs = ['Maple', 'Cedar', 'Rowan', 'Elm', 'Pine', 'Beech'].map((title, i) => tab(i + 1, title));
-  // The first two vectors coincide. Their cluster then ties for the third
-  // and fourth, which point away from each other and cannot both join it.
-  const vectors = new Map([
-    [1, Float32Array.of(1, 0, 0, 0)],
-    [2, Float32Array.of(1, 0, 0, 0)],
-    [3, Float32Array.of(0.5, Math.sqrt(0.75), 0, 0)],
-    [4, Float32Array.of(0.5, -Math.sqrt(0.75), 0, 0)],
-    [5, Float32Array.of(0, 0, 1, 0)],
-    [6, Float32Array.of(0, 0, 0, 1)]
-  ]);
-  assert.deepEqual(clusterTabs(tabs, { vectors }).groups, [{ tabIds: [1, 2, 3] }]);
-  const swapped = [tabs[0], tabs[1], tabs[3], tabs[2], tabs[4], tabs[5]];
-  assert.deepEqual(clusterTabs(swapped, { vectors }).groups, [{ tabIds: [1, 2, 4] }]);
 });

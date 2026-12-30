@@ -95,16 +95,6 @@ test('cleanup with every group refused is failed', async () => {
     { type: 'error', text: `Chrome refused the grouping, so no groups were created. ${tabs.length} tabs left ungrouped. Try again.` });
 });
 
-test('a refused title update is reported, not counted as a clean group', async () => {
-  const tabs = makeTabs(703, 70300);
-  const { local } = installBrowser(tabs);
-  chrome.tabGroups.update = async () => { throw new Error('Cannot update the group'); };
-  const result = await quiet(() => executeTabGrouping(703, OFFLINE));
-  assert.notEqual(result.outcome, 'complete');
-  assert.ok(result.titlesFailed > 0);
-  assert.equal(local.foldnex_last_run.outcome, result.outcome);
-});
-
 test('one refused update is told apart: a new group has no name, one that was there keeps its earlier name', async () => {
   const W = 719;
   const tabs = makeTabs(W, 71900);

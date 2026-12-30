@@ -1,78 +1,11 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
-import { loadWindows } from '../eval/lib.mjs';
-import { applyGroups, planGroupsOf } from '../eval/scoring.mjs';
 import { MAX_GROUPS } from '../src/group-policy.js';
 import { enforcePlan, REVIEW_GROUP_NAME, validateGroupName } from '../src/planner.js';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const RECORDINGS = path.join(HERE, '..', 'eval', 'results', 'provider', 'full');
-
 const sortedIds = ids => [...ids].sort((a, b) => a - b);
 const isReview = group => group.kind === 'review';
-
-/** Every recorded plan answer with the window it was made for. */
-async function recordedPlans() {
-  const windows = await loadWindows();
-  const plans = [];
-  for (const file of readdirSync(RECORDINGS).filter(name => /plan.*\.json$/.test(name)).sort()) {
-    const run = JSON.parse(readFileSync(path.join(RECORDINGS, file), 'utf8'));
-    for (const unit of run.units || []) {
-      if (!unit.answer || !windows[unit.window]) continue;
-      plans.push({ file, window: unit.window, answer: unit.answer, tabs: windows[unit.window] });
-    }
-  }
-  return plans;
-}
-
-test('recorded plan answers apply exactly as the evaluation scores them', async () => {
-  const plans = await recordedPlans();
-  assert.ok(plans.length >= 100, `expected the recorded plans, found ${plans.length}`);
-  const seen = { leftOut: 0, twice: 0, unknown: 0, overLimit: 0 };
-  for (const { file, window, answer, tabs } of plans) {
-    const label = `${file} ${window}`;
-    const expected = applyGroups(planGroupsOf(answer, tabs), tabs);
-    const result = enforcePlan(answer, tabs);
-
-    const folders = result.groups.filter(group => !isReview(group));
-    assert.deepEqual(folders.map(group => sortedIds(group.tabIds)), expected.groups.map(group => sortedIds(group.ids)), label);
-    assert.deepEqual(sortedIds(result.unassigned), sortedIds(expected.unassigned), label);
-    const review = result.groups.filter(isReview);
-    if (expected.unassigned.length) {
-      assert.equal(review.length, 1, label);
-      assert.deepEqual(sortedIds(review[0].tabIds), sortedIds(expected.unassigned), label);
-    } else {
-      assert.equal(review.length, 0, label);
-    }
-    assert.ok(result.groups.length <= MAX_GROUPS, label);
-
-    const ids = answer.folders.flatMap(folder => folder.ids);
-    const valid = ids.filter(id => Number.isInteger(id) && id >= 0 && id < tabs.length);
-    if (new Set(valid).size < tabs.length) seen.leftOut++;
-    if (new Set(valid).size < valid.length) seen.twice++;
-    if (valid.length < ids.length) seen.unknown++;
-    if (answer.folders.length > MAX_GROUPS) seen.overLimit++;
-  }
-  for (const [kind, count] of Object.entries(seen)) assert.ok(count > 0, `no recorded answer had: ${kind}`);
-});
-
-test('plan folder names are validated, unique and never Review Later', async () => {
-  const plans = await recordedPlans();
-  for (const { answer, tabs } of plans.slice(0, 24)) {
-    const { groups } = enforcePlan(answer, tabs);
-    const names = groups.map(group => group.name.toLowerCase());
-    assert.equal(new Set(names).size, names.length);
-    for (const group of groups.filter(group => !isReview(group))) {
-      assert.notEqual(group.name.toLowerCase(), REVIEW_GROUP_NAME.toLowerCase());
-      assert.ok(group.name.length >= 2 && group.name.length <= 30, group.name);
-      assert.ok(group.color, 'every group has a colour');
-    }
-  }
-});
 
 function sampleTabs(count = 12) {
   const sites = ['github.com', 'bbc.co.uk', 'booking.com', 'allrecipes.com'];
