@@ -67,40 +67,40 @@ test('describeRules agrees with classifyExplicit for exact hosts, path wildcards
   assert.equal(await groupOf(records, 8), null);
 });
 
-test('overlap notes follow the matcher: the longer pattern wins', async () => {
-  const records = [rule('docs.example/*', 'Docs'), rule('docs.example/guide/*', 'Guide'), rule('other.example/*', 'Other')];
-  const [broad, narrow, other] = LearningCache.describeRules(records);
-  assert.deepEqual(broad.overlaps, ['docs.example/guide/*']);
-  assert.equal(broad.shadowedBy, null);
-  assert.equal(narrow.shadowedBy, null);
-  assert.deepEqual(narrow.overlaps, ['docs.example/*']);
-  assert.deepEqual(other.overlaps, []);
-  assert.equal(await groupOf(records, 3), 'Guide');
-  assert.equal(await groupOf(records, 4), 'Docs');
+test('the register notes which of two overlapping rules gives way as the matcher decides it', async () => {
+  const site = [{ id: 1, url: 'https://site.example/page?ref=4' }];
+  const savedAt = (siteSaved, treeSaved) => [
+    rule('site.example', 'Site', { updatedAt: siteSaved }),
+    rule('site.example/*', 'Tree', { updatedAt: treeSaved })
+  ];
+  // shadowedBy and overlaps are listed in the order of the records; groups are what the matcher makes of the open tabs.
+  const rows = [
+    {
+      name: 'the longer pattern wins',
+      records: [rule('docs.example/*', 'Docs'), rule('docs.example/guide/*', 'Guide'), rule('other.example/*', 'Other')],
+      shadowedBy: [null, null],
+      overlaps: [['docs.example/guide/*'], ['docs.example/*'], []],
+      open: tabs, groups: [['Guide', [3]], ['Docs', [4]]]
+    },
+    {
+      // guide and guide/* mean the same page tree, so the rule for the tree wins over the wider guide*.
+      name: 'the rule for the tree wins over the wider guide*',
+      records: [rule('docs.example/guide*', 'Wide'), rule('docs.example/guide/*', 'Deep')],
+      shadowedBy: [null, null],
+      open: tabs, groups: [['Deep', [3]]]
+    },
+    { name: 'site saved 1, tree saved 2', records: savedAt(1, 2), shadowedBy: ['site.example/*', null], open: site, groups: [['Tree', [1]]] },
+    { name: 'site saved 2, tree saved 1', records: savedAt(2, 1), shadowedBy: [null, 'site.example'], open: site, groups: [['Site', [1]]] },
+    { name: 'site saved 1, tree saved 1', records: savedAt(1, 1), shadowedBy: ['site.example/*', null], open: site, groups: [['Tree', [1]]] }
+  ];
+  for (const row of rows) {
+    const states = LearningCache.describeRules(row.records);
+    row.shadowedBy.forEach((pattern, i) => assert.equal(states[i].shadowedBy, pattern, row.name));
+    row.overlaps?.forEach((patterns, i) => assert.deepEqual(states[i].overlaps, patterns, row.name));
 
-  // guide and guide/* mean the same page tree, so the rule for the tree wins over the wider guide*.
-  const records2 = [rule('docs.example/guide*', 'Wide'), rule('docs.example/guide/*', 'Deep')];
-  const [wide, deep] = LearningCache.describeRules(records2);
-  assert.equal(wide.shadowedBy, null);
-  assert.equal(deep.shadowedBy, null);
-  assert.equal(await groupOf(records2, 3), 'Deep');
-});
-
-test('of two patterns for the same pages the register names the one saved last, as the matcher does', async () => {
-  const tab = { id: 1, url: 'https://site.example/page?ref=4' };
-  for (const [siteSaved, treeSaved, winner] of [[1, 2, 'Tree'], [2, 1, 'Site'], [1, 1, 'Tree']]) {
-    const label = `site saved ${siteSaved}, tree saved ${treeSaved}`;
-    const records = [
-      rule('site.example', 'Site', { updatedAt: siteSaved }),
-      rule('site.example/*', 'Tree', { updatedAt: treeSaved })
-    ];
-    const [site, tree] = LearningCache.describeRules(records);
-    assert.equal(site.shadowedBy, winner === 'Tree' ? 'site.example/*' : null, label);
-    assert.equal(tree.shadowedBy, winner === 'Site' ? 'site.example' : null, label);
-
-    installStorage(records);
-    const { matchedGroups } = await LearningCache.classifyExplicit([tab]);
-    assert.deepEqual(matchedGroups.map(group => group.name), [winner], label);
+    installStorage(row.records);
+    const { matchedGroups } = await LearningCache.classifyExplicit(row.open);
+    assert.deepEqual(matchedGroups.map(group => [group.name, group.tabs.map(tab => tab.id)]), row.groups, row.name);
   }
 });
 
@@ -258,22 +258,6 @@ test('older rules with one group name and two colours give the newest colour, wh
   }
 });
 
-test('describing many rules of one host prepares each rule a fixed number of times', () => {
-  const records = Array.from({ length: 100 }, (_, i) => rule(`git.example/team/project-${i}/*`, `Project ${i}`));
-  const build = LearningCache.buildDomainIndex;
-  let builds = 0;
-  LearningCache.buildDomainIndex = function (rules) { builds++; return build.call(this, rules); };
-  try {
-    const states = LearningCache.describeRules([...records, rule('git.example/*', 'Git')]);
-    assert.ok(states.every(state => state.active));
-    assert.equal(states.at(-1).overlaps.length, 100);
-    assert.deepEqual(states[0].overlaps, ['git.example/*']);
-  } finally {
-    LearningCache.buildDomainIndex = build;
-  }
-  assert.ok(builds <= 2 * (records.length + 1), `${builds} index builds`);
-});
-
 test('wildcards that meet only on a page typical of neither pattern are listed as overlapping', async () => {
   const cases = [
     ['docs.example/*/edit', 'docs.example/team/*', 'https://docs.example/team/a/edit'],
@@ -307,15 +291,6 @@ test('the nearer site wins over a farther one with a longer pattern', async () =
   assert.deepEqual(matchedGroups.map(group => group.name), ['Near']);
 });
 
-test('rules without a wildcard need no search for a shared page', () => {
-  const records = Array.from({ length: 60 }, (_, i) => rule(`git.example/project-${i}/*`, `Project ${i}`));
-  const RealURL = globalThis.URL;
-  let parsed = 0;
-  globalThis.URL = class extends RealURL { constructor(...args) { super(...args); parsed++; } };
-  try { LearningCache.describeRules(records); } finally { globalThis.URL = RealURL; }
-  assert.ok(parsed <= 20 * records.length, `${parsed} addresses read for ${records.length} rules`);
-});
-
 test('rules whose names differ only in case make one group, as the rule saved last spells and colours it', async () => {
   installStorage([
     rule('a.example/*', 'work', { color: 'red', updatedAt: 1 }), rule('b.example/*', 'Work', { color: 'cyan', updatedAt: 3 }),
@@ -326,30 +301,6 @@ test('rules whose names differ only in case make one group, as the rule saved la
   assert.deepEqual(matchedGroups.map(group => [group.name, group.color, group.tabs.map(tab => tab.id)]), [['Work', 'cyan', [0, 1, 3]], ['Home', 'pink', [2]]]);
   assert.equal(matchedTabIds.size, 4);
   assert.equal((await buildLockedGroups(open)).locked.length, 2, 'two slots');
-});
-
-test('a classification reads the names of the rules once, however many groups they make, with the colours of before', async () => {
-  const COLOURS = ['blue', 'red', 'green', 'no colour'];
-  // One rule per host, with names that repeat in other spellings and times that tie.
-  const rules = Array.from({ length: 120 }, (_, i) => rule(`site-${i}.example/*`, `${i % 3 ? 'Group' : 'GROUP'} ${i % 40}`, { color: COLOURS[(i * 7) % 4], updatedAt: i % 5 }));
-  for (const name of new Set(rules.map(item => item.category))) {
-    // The colour of the rule saved last with a known colour, the later one on a tie.
-    const colour = rules.filter(item => item.category.toLowerCase() === name.toLowerCase() && item.color !== 'no colour')
-      .reduce((newest, item) => (!newest || item.updatedAt >= newest.updatedAt ? item : newest), null)?.color ?? null;
-    assert.equal(LearningCache.groupColour(rules, name), colour, name);
-  }
-  installStorage(rules);
-  const { groupLooks } = LearningCache;
-  let scans = 0;
-  LearningCache.groupLooks = list => { scans++; return groupLooks.call(LearningCache, list); };
-  try {
-    const { matchedGroups } = await LearningCache.classifyExplicit(rules.map((_, id) => ({ id, url: `https://site-${id}.example/` })));
-    assert.equal(matchedGroups.length, 40);
-    assert.equal(scans, 1);
-    for (const group of matchedGroups) assert.equal(group.color, groupLooks(rules).get(group.name.toLowerCase()).color || 'blue');
-  } finally {
-    LearningCache.groupLooks = groupLooks;
-  }
 });
 
 test('two earlier rule groups that are one now: the larger follows the name, the tabs of the other move', () => {

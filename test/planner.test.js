@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { sanitizeTitle } from '../src/cache-engine.js';
 import { assessGroupingQuality, groupCeiling, MAX_GROUPS } from '../src/group-policy.js';
 import { planLocally } from '../src/local-engine.js';
 import {
@@ -123,54 +124,64 @@ test('quality checks judge automatic names, never a name the person chose', () =
   assert.deepEqual(assessGroupingQuality(eleven, 40).codes, ['too_many'], 'the group count covers every group');
 });
 
-test('planner, validateGroupName: vague and decorative model names keep the category name', () => {
-  for (const vague of ['Technology', 'Tech', 'Online Stores', 'Online Services', 'Web Tools', 'Sites & Links', 'Culinary Delights', 'Travel Adventures']) {
-    assert.equal(validateGroupName(vague), null, vague);
-  }
-  for (const plain of ['Productivity Tools', 'AI Tools', 'World News', 'Sports Highlights', 'Space Exploration', 'Food & Recipes']) {
-    assert.equal(validateGroupName(plain), plain, plain);
-  }
-});
+test('planner, validateGroupName: a proposed name is kept, cleaned or refused', () => {
+  const planned = (name, title) => enforcePlan({ folders: [{ name, ids: [0, 1] }] },
+    [1, 2].map(id => ({ id, title: `${title} ${id}`, url: `https://site-${id}.example/` }))).groups[0];
+  const kept = (what, name) => ({ what: `${what}: ${name}`, input: name, expected: name });
+  const refused = (what, name) => ({ what: `${what}: ${name}`, input: name, expected: null });
+  const mixed = { name: 'Code & AI', kind: 'folder', keys: ['cat:dev', 'cat:ai'], dominant: 'dev', tabIds: [1, 2] };
 
-test('planner, validateGroupName: punctuation that names need is kept, the rest is removed', () => {
-  for (const name of ['C++ Project', 'C# Notes', 'Python 3.13', 'React/Vue', '.NET Migration', 'Node.js', '2026/27 Budget',
-    'Booking.com Stays', 'Mum’s Birthday', 're:Invent']) {
-    assert.equal(validateGroupName(name), name, name);
-  }
-  for (const address of ['example.com', '(example.com)', '<example.com>', 'www.example.co.uk', 'example.de', 'example.com/trips', 'https://example']) {
-    assert.equal(validateGroupName(address), null, address);
-  }
-  for (const refused of ['Other!', '(Misc)', 'Review Later.', 'Online Stores!']) {
-    assert.equal(validateGroupName(refused), null, refused);
-  }
-  assert.equal(validateGroupName('Shopping:'), 'Shopping');
-  // Control, direction and zero-width characters and markup never reach the tab strip.
-  assert.equal(validateGroupName('Bad\u0000\u0007\u001bName'), 'BadName');
-  assert.equal(validateGroupName('Trip\u202e \u2066Plans\u2069\u200b'), 'Trip Plans');
-  for (const hidden of ['\u0000', '\u001b', '\u0085', '\u00ad', '\u200b', '\u200f', '\u202e', '\u2066', '\u2069', '\ufeff']) {
-    const label = `U+${hidden.codePointAt(0).toString(16)}`;
-    assert.equal(validateGroupName(`${hidden}Trip${hidden} Plans${hidden}`), 'Trip Plans', label);
-    const [group] = enforcePlan({ folders: [{ name: `Trip${hidden} Plans`, ids: [0, 1] }] },
-      [1, 2].map(id => ({ id, title: `Tab ${id}`, url: `https://site-${id}.example/` }))).groups;
-    assert.equal(group.nameSource, 'model', label);
-    assert.doesNotMatch(group.name, /[\p{Cc}\p{Cf}]/u, label);
-  }
-  assert.equal(validateGroupName('<b>Trip</b>'), 'bTrip/b');
-});
+  const rows = [
+    ...['Technology', 'Tech', 'Online Stores', 'Online Services', 'Web Tools', 'Sites & Links', 'Culinary Delights', 'Travel Adventures']
+      .map(name => refused('a vague or decorative name', name)),
+    ...['Productivity Tools', 'AI Tools', 'World News', 'Sports Highlights', 'Space Exploration', 'Food & Recipes']
+      .map(name => kept('a plain name', name)),
 
-test('planner, validateGroupName: a source-file ending that is no country is not an address', () => {
-  for (const name of ['Deno.ts', 'Main.go', 'App.kt', 'Program.cs', 'Tasks.rb']) {
-    assert.equal(validateGroupName(name), name, name);
-  }
-  // Real endings still make an address, also when such a word appears elsewhere in it.
-  for (const address of ['example.rs', 'ts.example.de', 'example.ts.com', 'example.de/main.ts']) {
-    assert.equal(validateGroupName(address), null, address);
-  }
+    ...['C++ Project', 'C# Notes', 'Python 3.13', 'React/Vue', '.NET Migration', 'Node.js', '2026/27 Budget',
+      'Booking.com Stays', 'Mum’s Birthday', 're:Invent'].map(name => kept('punctuation that a name needs', name)),
+    ...['example.com', '(example.com)', '<example.com>', 'www.example.co.uk', 'example.de', 'example.com/trips', 'https://example']
+      .map(name => refused('an address', name)),
+    ...['Other!', '(Misc)', 'Review Later.', 'Online Stores!'].map(name => refused('punctuation does not save a refused name', name)),
+    { what: 'a trailing colon is removed', input: 'Shopping:', expected: 'Shopping' },
+    // Control, direction and zero-width characters and markup never reach the tab strip.
+    { what: 'control characters are removed', input: 'Bad\u0000\u0007\u001bName', expected: 'BadName' },
+    { what: 'direction and zero-width characters are removed', input: 'Trip\u202e \u2066Plans\u2069\u200b', expected: 'Trip Plans' },
+    ...['\u0000', '\u001b', '\u0085', '\u00ad', '\u200b', '\u200f', '\u202e', '\u2066', '\u2069', '\ufeff'].map(hidden => {
+      const what = `a hidden character is removed: U+${hidden.codePointAt(0).toString(16)}`;
+      return {
+        what,
+        input: `${hidden}Trip${hidden} Plans${hidden}`,
+        expected: 'Trip Plans',
+        also: () => {
+          const group = planned(`Trip${hidden} Plans`, 'Tab');
+          assert.equal(group.nameSource, 'model', what);
+          assert.doesNotMatch(group.name, /[\p{Cc}\p{Cf}]/u, what);
+        }
+      };
+    }),
+    { what: 'markup brackets are removed', input: '<b>Trip</b>', expected: 'bTrip/b' },
 
-  const tabs = [1, 2].map(id => ({ id, title: `Zephyrbook ${id}`, url: `https://site-${id}.example/` }));
-  const [group] = enforcePlan({ folders: [{ name: 'Deno.ts', ids: [0, 1] }] }, tabs).groups;
-  assert.equal(group.name, 'Deno.ts');
-  assert.equal(group.nameSource, 'model');
+    {
+      ...kept('a source-file ending that is no country', 'Deno.ts'),
+      also: () => {
+        const group = planned('Deno.ts', 'Zephyrbook');
+        assert.equal(group.name, 'Deno.ts', 'a source-file name survives a plan');
+        assert.equal(group.nameSource, 'model', 'a source-file name survives a plan');
+      }
+    },
+    ...['Main.go', 'App.kt', 'Program.cs', 'Tasks.rb'].map(name => kept('a source-file ending that is no country', name)),
+    // Real endings still make an address, also when such a word appears elsewhere in it.
+    ...['example.rs', 'ts.example.de', 'example.ts.com', 'example.de/main.ts'].map(name => refused('a real ending', name)),
+
+    { what: 'a fixed category cannot hide mixed subjects: Coding', input: 'Coding', group: mixed, expected: null },
+    { what: 'a fixed category cannot hide mixed subjects: AI Tools', input: 'AI Tools', group: mixed, expected: null },
+    { what: 'a name of its own fits mixed subjects', input: 'Project Atlas', group: mixed, expected: 'Project Atlas' },
+    { what: 'shared-task evidence permits its task name', input: 'Coding', group: { ...mixed, kind: 'task' }, expected: 'Coding' }
+  ];
+  for (const { what, input, group, expected, also } of rows) {
+    assert.equal(validateGroupName(input, group), expected, what);
+    also?.();
+  }
 });
 
 test('planner, enforcePlan: one tab in a folder neither names it nor overrules the model', () => {
@@ -291,119 +302,113 @@ test('planner: a model plan and a local plan keep the same groups at the limit',
   }
 });
 
-test('planner, names: a model\'s fixed-category name cannot hide mixed subjects', () => {
-  const mixed = { name: 'Code & AI', kind: 'folder', keys: ['cat:dev', 'cat:ai'], dominant: 'dev', tabIds: [1, 2] };
-  assert.equal(validateGroupName('Coding', mixed), null);
-  assert.equal(validateGroupName('AI Tools', mixed), null);
-  assert.equal(validateGroupName('Project Atlas', mixed), 'Project Atlas');
-  assert.equal(validateGroupName('Coding', { ...mixed, kind: 'task' }), 'Coding', 'shared-task evidence permits its task name');
-});
-
-// ---------------------------------------------------------------------------
-// Category and tokens
-// ---------------------------------------------------------------------------
-
-test('planner, category from site and title, and title tokens', () => {
-  const expected = [
-    ['https://en.wikipedia.org/wiki/Photosynthesis', 'learn'],
-    ['https://github.com/org/repo', 'dev'],
-    ['https://mail.google.com/mail/u/0/', 'mail'],
-    ['https://www.booking.com/', 'travel'],
-    ['https://www.bbc.co.uk/news', 'news'],
-    ['https://medium.com/@someone/post', 'read'],
-    ['https://www.google.com/search?q=x', null],
-    ['https://www.google.com/maps/place/x', 'travel'],
-    ['https://www.gov.pl/', 'admin'],
-    ['https://www.tesla.com/', 'cars'],
-    ['https://unknown-site.example/', null],
-    ['not a url', null]
-  ];
-  for (const [url, key] of expected) assert.equal(categoryFromSite(url), key, url);
-
-  assert.equal(categoryFromTitle('Beste Rezept für Kuchen'), 'food');
-  assert.equal(categoryFromTitle('Cheap flights to Rome'), 'travel');
-  assert.equal(categoryFromTitle('簡単レシピ'), 'food', 'CJK words are segmented without spaces');
-  assert.equal(categoryFromTitle('Quarterly planning notes'), 'office');
-  assert.equal(categoryFromTitle(''), null);
-
-  const tokens = tab => [...titleTokens(tab)].sort();
-  assert.deepEqual(tokens({ url: 'https://en.wikipedia.org/wiki/P', title: 'Photosynthesis in plants - Wikipedia' }), ['photosynthesi', 'plant']);
-  assert.deepEqual(tokens({ url: 'https://de.wikipedia.org/wiki/Q', title: 'Quantenmechanik und Relativität – Wikipedia' }), ['quantenmechanik', 'relativität']);
-  assert.deepEqual(tokens({ url: 'https://blog.example/', title: 'The best guide to Japanese temples for 2026' }), ['japan', 'temple']);
-  assert.deepEqual(tokens({ url: 'https://github.com/rust-lang/rust', title: 'GitHub Actions for Rust' }), ['action', 'rust']);
-  assert.deepEqual(tokens({ url: 'https://cookpad.com/jp', title: '寿司の作り方' }), ['作り方', '寿司']);
-  assert.deepEqual(tokens({ url: 'https://ko.wikipedia.org/', title: '한글 - 위키백과' }), ['위키백과', '한글']);
-});
-
-test('planner, tokens: a site below a registry or hosting ending leaves its own name out', () => {
-  const hasName = host => titleTokens({ url: `https://${host}/item`, title: 'Zephyrbook laptop 1' }).has('zephyrbook');
-  for (const host of ['zephyrbook.com.ar', 'www.zephyrbook.co.il', 'zephyrbook.github.io', 'zephyrbook.pages.dev']) {
-    assert.equal(hasName(host), false, host);
-  }
-  for (const host of ['shop-1.com.ar', 'shop-1.github.io']) assert.equal(hasName(host), true, host);
-});
-
-test('planner, tokens: numbers and version strings are never title tokens', () => {
-  const tokens = title => [...titleTokens({ url: 'https://blog.example/', title })].sort();
-  assert.deepEqual(tokens('iOS 18.1 hands-on'), ['hand', 'ios']);
-  assert.deepEqual(tokens('Python 3.13 changelog'), ['changelog', 'python']);
-  assert.deepEqual(tokens('Laptop £1,299 or 19.99 monthly'), ['laptop', 'monthly']);
-  assert.deepEqual(tokens('Release v2.0.1 and v10 changelog'), ['changelog', 'release']);
-  assert.deepEqual(tokens('ES2015 x86 mp3 player'), ['es2015', 'mp3', 'player', 'x86']);
-
-});
-
-test('planner, transferNames set match: a rename tied between two cached groups names neither', () => {
-  const groups = [
-    { name: 'Alpha', key: 'a', tabIds: [1, 2], nameSource: 'model' },
-    { name: 'Beta', key: 'b', tabIds: [3, 4], nameSource: 'model' }
-  ];
-  const fingerprintById = new Map([1, 2, 3, 4].map(id => [id, `f${id}`]));
-  const memory = { names: [{ k: [], w: [], f: ['f1', 'f2', 'f3', 'f4'], n: 'Both Halves', c: 'red', s: 'user', t: 1 }] };
-  const out = transferNames(groups, memory, { fingerprintById, userMatch: 'set' });
-  assert.deepEqual(out.map(group => group.name), ['Alpha', 'Beta']);
-});
-
-test('planner, transferNames set match: a record that loses its best group does not fall through to a weaker one', () => {
-  const groups = [
-    { name: 'Coding', key: 'c', tabIds: [1, 2, 3, 4], nameSource: 'model' },
-    { name: 'Travel', key: 't', tabIds: [5, 6, 7], nameSource: 'model' }
-  ];
-  const fingerprintById = new Map([1, 2, 3, 4, 5, 6, 7].map(id => [id, `f${id}`]));
-  const memory = { names: [
-    // Exact coding cohort: takes Coding.
-    { k: [], w: [], f: ['f1', 'f2', 'f3', 'f4'], n: 'Side Project', c: 'blue', s: 'user', t: 2 },
-    // Best on Coding too (3 of 4); it also covers Travel by 2 of 3, which must not be used.
-    { k: [], w: [], f: ['f1', 'f2', 'f3', 'f5', 'f6'], n: 'Tokyo Itinerary', c: 'pink', s: 'user', t: 1 }
-  ] };
-  const out = transferNames(groups, memory, { fingerprintById, userMatch: 'set' });
-  assert.deepEqual(out.map(group => group.name), ['Side Project', 'Travel']);
-});
-
-test('planner, transferNames: the name of a small group does not move to a much larger one that took its tabs in', () => {
+test('planner, transferNames: a remembered name goes only to a group whose tabs match it closely enough', () => {
   const ids = count => Array.from({ length: count }, (_, index) => index + 1);
-  const fingerprintById = new Map(ids(20).map(id => [id, `f${id}`]));
-  const nameOf = (named, planned, userMatch) => {
-    const groups = [{ name: 'Shopping', key: 's', tabIds: ids(planned), nameSource: 'deterministic' }];
-    const memory = { names: [{ k: [], w: [], f: ids(named).map(id => `f${id}`), n: 'Taxes', c: 'red', s: 'user', t: 1 }] };
-    return transferNames(groups, memory, { fingerprintById, userMatch })[0].name;
-  };
-  for (const userMatch of ['order', 'set']) {
-    assert.equal(nameOf(1, 15, userMatch), 'Shopping', `one tab of 15 (${userMatch})`);
-    assert.equal(nameOf(2, 15, userMatch), 'Shopping', `two tabs of 15 (${userMatch})`);
-    assert.equal(nameOf(2, 2, userMatch), 'Taxes', `the same tabs (${userMatch})`);
-    assert.equal(nameOf(6, 12, userMatch), 'Taxes', `a group that doubled (${userMatch})`);
-    assert.equal(nameOf(5, 15, userMatch), 'Taxes', `a group three times its size (${userMatch})`);
-    assert.equal(nameOf(5, 16, userMatch), 'Shopping', `more than three times (${userMatch})`);
+  const group = (name, key, tabIds, nameSource = 'model') => ({ name, key, tabIds, nameSource });
+  const record = (tabIds, n, c, t = 1) => ({ k: [], w: [], f: tabIds.map(id => `f${id}`), n, c, s: 'user', t });
+  // A small group's name must not move to a much larger one that took its tabs in.
+  const grown = (what, named, planned, expected) => ['order', 'set'].map(userMatch => ({
+    what: `${what} (${userMatch})`,
+    tabCount: 20,
+    groups: [group('Shopping', 's', ids(planned), 'deterministic')],
+    names: [record(ids(named), 'Taxes', 'red')],
+    userMatch,
+    expected: [expected]
+  }));
+
+  const rows = [
+    {
+      what: 'a rename tied between two cached groups names neither',
+      tabCount: 4,
+      groups: [group('Alpha', 'a', [1, 2]), group('Beta', 'b', [3, 4])],
+      names: [record([1, 2, 3, 4], 'Both Halves', 'red')],
+      userMatch: 'set',
+      expected: ['Alpha', 'Beta']
+    },
+    {
+      what: 'a record that loses its best group does not fall through to a weaker one',
+      tabCount: 7,
+      groups: [group('Coding', 'c', [1, 2, 3, 4]), group('Travel', 't', [5, 6, 7])],
+      names: [
+        // Exact coding cohort: takes Coding.
+        record([1, 2, 3, 4], 'Side Project', 'blue', 2),
+        // Best on Coding too (3 of 4); it also covers Travel by 2 of 3, which must not be used.
+        record([1, 2, 3, 5, 6], 'Tokyo Itinerary', 'pink')
+      ],
+      userMatch: 'set',
+      expected: ['Side Project', 'Travel']
+    },
+    ...grown('one tab of 15', 1, 15, 'Shopping'),
+    ...grown('two tabs of 15', 2, 15, 'Shopping'),
+    ...grown('the same tabs', 2, 2, 'Taxes'),
+    ...grown('a group that doubled', 6, 12, 'Taxes'),
+    ...grown('a group three times its size', 5, 15, 'Taxes'),
+    ...grown('more than three times', 5, 16, 'Shopping'),
+    {
+      what: 'exactly half of the smaller side is not enough',
+      tabCount: 6,
+      groups: [group('Coding', 'c', [1, 2, 3, 4, 5, 6])],
+      names: [record([1, 2, 3, 9, 10, 11, 12, 13], 'Tokyo Itinerary', 'pink')],
+      userMatch: 'set',
+      expected: ['Coding']
+    }
+  ];
+  for (const { what, tabCount, groups, names, userMatch, expected } of rows) {
+    const fingerprintById = new Map(ids(tabCount).map(id => [id, `f${id}`]));
+    const out = transferNames(groups, { names }, { fingerprintById, userMatch });
+    assert.deepEqual(out.map(item => item.name), expected, what);
   }
 });
 
-test('planner, transferNames set match: exactly half of the smaller side is not enough', () => {
-  const groups = [{ name: 'Coding', key: 'c', tabIds: [1, 2, 3, 4, 5, 6], nameSource: 'model' }];
-  const fingerprintById = new Map([1, 2, 3, 4, 5, 6].map(id => [id, `f${id}`]));
-  const memory = { names: [{ k: [], w: [], f: ['f1', 'f2', 'f3', 'f9', 'f10', 'f11', 'f12', 'f13'], n: 'Tokyo Itinerary', c: 'pink', s: 'user', t: 1 }] };
-  const out = transferNames(groups, memory, { fingerprintById, userMatch: 'set' });
-  assert.deepEqual(out.map(group => group.name), ['Coding']);
+test('planner: titles and addresses give the expected clean title, category and title tokens', () => {
+  const tokens = tab => [...titleTokens(tab)].sort();
+  const blogTokens = title => tokens({ url: 'https://blog.example/', title });
+  const hasOwnName = host => titleTokens({ url: `https://${host}/item`, title: 'Zephyrbook laptop 1' }).has('zephyrbook');
+  const rows = [
+    // [function, input, expected, what the row shows]
+    [sanitizeTitle, 'Bundesrepublik Deutschland – Wikipedia', 'Bundesrepublik Deutschland', 'the en-dash suffix of German Wikipedia is stripped'],
+    [sanitizeTitle, 'Rust programming language - Wikipedia', 'Rust programming language', 'the hyphen suffix is stripped'],
+
+    [categoryFromSite, 'https://en.wikipedia.org/wiki/Photosynthesis', 'learn', 'site category'],
+    [categoryFromSite, 'https://github.com/org/repo', 'dev', 'site category'],
+    [categoryFromSite, 'https://mail.google.com/mail/u/0/', 'mail', 'site category'],
+    [categoryFromSite, 'https://www.booking.com/', 'travel', 'site category'],
+    [categoryFromSite, 'https://www.bbc.co.uk/news', 'news', 'site category'],
+    [categoryFromSite, 'https://medium.com/@someone/post', 'read', 'site category'],
+    [categoryFromSite, 'https://www.google.com/search?q=x', null, 'a search has no category'],
+    [categoryFromSite, 'https://www.google.com/maps/place/x', 'travel', 'site category'],
+    [categoryFromSite, 'https://www.gov.pl/', 'admin', 'site category'],
+    [categoryFromSite, 'https://www.tesla.com/', 'cars', 'site category'],
+    [categoryFromSite, 'https://unknown-site.example/', null, 'an unknown site has no category'],
+    [categoryFromSite, 'not a url', null, 'no address, no category'],
+
+    [categoryFromTitle, 'Beste Rezept für Kuchen', 'food', 'category from a German title'],
+    [categoryFromTitle, 'Cheap flights to Rome', 'travel', 'category from an English title'],
+    [categoryFromTitle, '簡単レシピ', 'food', 'CJK words are segmented without spaces'],
+    [categoryFromTitle, 'Quarterly planning notes', 'office', 'category from office words'],
+    [categoryFromTitle, '', null, 'an empty title has no category'],
+
+    [tokens, { url: 'https://en.wikipedia.org/wiki/P', title: 'Photosynthesis in plants - Wikipedia' }, ['photosynthesi', 'plant'], 'tokens without the site suffix'],
+    [tokens, { url: 'https://de.wikipedia.org/wiki/Q', title: 'Quantenmechanik und Relativität – Wikipedia' }, ['quantenmechanik', 'relativität'], 'German tokens'],
+    [tokens, { url: 'https://blog.example/', title: 'The best guide to Japanese temples for 2026' }, ['japan', 'temple'], 'filler words and years are left out'],
+    [tokens, { url: 'https://github.com/rust-lang/rust', title: 'GitHub Actions for Rust' }, ['action', 'rust'], 'the name of the site is left out'],
+    [tokens, { url: 'https://cookpad.com/jp', title: '寿司の作り方' }, ['作り方', '寿司'], 'Japanese tokens'],
+    [tokens, { url: 'https://ko.wikipedia.org/', title: '한글 - 위키백과' }, ['위키백과', '한글'], 'Korean tokens'],
+
+    ...['zephyrbook.com.ar', 'www.zephyrbook.co.il', 'zephyrbook.github.io', 'zephyrbook.pages.dev']
+      .map(host => [hasOwnName, host, false, 'a site below a registry or hosting ending leaves its own name out']),
+    ...['shop-1.com.ar', 'shop-1.github.io']
+      .map(host => [hasOwnName, host, true, 'another site below such an ending keeps the title word']),
+
+    [blogTokens, 'iOS 18.1 hands-on', ['hand', 'ios'], 'a version number is no token'],
+    [blogTokens, 'Python 3.13 changelog', ['changelog', 'python'], 'a dotted version is no token'],
+    [blogTokens, 'Laptop £1,299 or 19.99 monthly', ['laptop', 'monthly'], 'a price is no token'],
+    [blogTokens, 'Release v2.0.1 and v10 changelog', ['changelog', 'release'], 'a version string with v is no token'],
+    [blogTokens, 'ES2015 x86 mp3 player', ['es2015', 'mp3', 'player', 'x86'], 'a word with digits is a token']
+  ];
+  for (const [read, input, expected, what] of rows) {
+    assert.deepEqual(read(input), expected, `${what}: ${input.url ?? input}`);
+  }
 });
 
 test('a tie uses the pending sites and vocabulary order but only a majority overrules a model', () => {

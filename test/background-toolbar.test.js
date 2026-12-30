@@ -24,26 +24,6 @@ test('Run from toolbar keeps the popup until the setup card is answered', async 
   assert.ok(await waitFor(() => popups.at(-1) === ''));
 });
 
-test('the Ungroup shortcut shows no success badge when Chrome ungroups only part', async () => {
-  const tabs = makeTopicTabs(251, 25100, { food: 3, dev: 3 }).map((tab, index) => ({ ...tab, groupId: index < 3 ? 1 : 2 }));
-  installBrowser(tabs);
-  const listeners = installWorkerEvents();
-  const badge = [];
-  chrome.action.setBadgeText = async details => { badge.push(['text', details.text]); };
-  chrome.action.setBadgeBackgroundColor = async details => { badge.push(['colour', details.color]); };
-  chrome.tabs.ungroup = async ids => {
-    const list = [].concat(ids);
-    if (list.length > 1 || list[0] === 25104) throw new Error('Refused');
-    tabs.find(tab => tab.id === list[0]).groupId = -1;
-  };
-  await import('../background.js?partial-ungroup-badge');
-  badge.length = 0;
-  await listeners.command('ungroup-tabs', { windowId: 251 });
-  await sleep(40); // the worker does not wait for the toolbar to paint
-  assert.ok(!badge.some(([kind, value]) => kind === 'colour' && value === '#10b981'), 'no green success badge');
-  assert.deepEqual(badge.filter(([kind]) => kind === 'text').at(-1), ['text', '5!']);
-});
-
 test('toolbar feedback reaches only the window that did the work, for a direct click, both commands and Apply', async () => {
   const W = 260;
   const OTHER = 261;

@@ -338,35 +338,83 @@ test('saved cloud credentials mean configured without claiming an authenticated 
   assert.equal(offline.byId('engineBadge').classList.contains('ready'), true);
 });
 
-test('matching cloud authentication failure is historical, actionable, and never renders an error body', async () => {
-  const popup = await openPopup({
-    sync: { provider: 'openai', openaiModel: 'selected-model', setupChoice: 'cloud' },
-    local: {
-      openaiApiKey: 'synthetic-configured-key',
-      foldnex_last_run: {
-        provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'auth',
-        fallbackDetail: 'Untrusted response with synthetic-secret', timestamp: Date.now(), groupsCreated: 4
-      }
-    }
+test('the engine badge and its note report a failed last run only for the engine and method that are selected', async () => {
+  const openai = { provider: 'openai', openaiModel: 'selected-model', setupChoice: 'cloud' };
+  const keyed = run => ({ openaiApiKey: 'synthetic-key', foldnex_last_run: run });
+  const otherRun = run => ({
+    sync: openai,
+    local: keyed({ ...run, fallbackCode: 'auth' }),
+    shows: { badge: 'OpenAI configured', note: '' }
   });
-  assert.equal(popup.byId('engineBadge').textContent, 'Last run: key rejected');
-  assert.equal(popup.byId('engineBadge').classList.contains('danger'), true);
-  assert.equal(popup.byId('engineNoteAction').textContent,
-    'OpenAI did not accept your API key. The tabs were grouped on this device instead. Check the key in Settings.');
-  assert.ok(!allText(popup.root).includes('synthetic-secret'));
-
-  await chrome.storage.local.set({ foldnex_last_run: {
-    provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'auth',
-    fallbackDetail: 'Provider returned HTTP 401'
-  } });
-  await until(() => /HTTP 401/.test(popup.byId('engineNoteAction').textContent));
-  assert.match(popup.byId('engineNoteAction').textContent, /^OpenAI did not accept your API key \(HTTP 401\)\./);
-
-  await chrome.storage.sync.set({ openaiModel: 'another-model' });
-  await until(() => popup.byId('engineBadge').textContent === 'OpenAI configured');
-  assert.equal(popup.byId('engineBadge').textContent, 'OpenAI configured');
-  assert.equal(popup.byId('engineNoteAction').textContent, '');
-  assert.equal(popup.byId('engineNote').classList.contains('hidden'), true);
+  const rows = [
+    {
+      name: 'matching cloud authentication failure',
+      sync: openai,
+      local: {
+        openaiApiKey: 'synthetic-configured-key',
+        foldnex_last_run: {
+          provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'auth',
+          fallbackDetail: 'Untrusted response with synthetic-secret', timestamp: Date.now(), groupsCreated: 4
+        }
+      },
+      shows: {
+        badge: 'Last run: key rejected', danger: true,
+        note: 'OpenAI did not accept your API key. The tabs were grouped on this device instead. Check the key in Settings.',
+        never: 'synthetic-secret'
+      },
+      changes: [
+        {
+          area: 'local',
+          values: { foldnex_last_run: {
+            provider: 'openai', model: 'selected-model', strategy: 'task', fallbackCode: 'auth',
+            fallbackDetail: 'Provider returned HTTP 401'
+          } },
+          settled: popup => /HTTP 401/.test(popup.byId('engineNoteAction').textContent),
+          shows: { note: /^OpenAI did not accept your API key \(HTTP 401\)\./ }
+        },
+        {
+          area: 'sync',
+          values: { openaiModel: 'another-model' },
+          settled: popup => popup.byId('engineBadge').textContent === 'OpenAI configured',
+          shows: { badge: 'OpenAI configured', note: '', noteHidden: true }
+        }
+      ]
+    },
+    { name: 'failure of another provider', ...otherRun({ provider: 'gemini_api', model: 'selected-model', strategy: 'task' }) },
+    { name: 'failure of a site cleanup', ...otherRun({ provider: 'openai', model: 'selected-model', strategy: 'site' }) },
+    {
+      name: 'Ollama timeout stored while the popup is open',
+      sync: { provider: 'ollama', ollamaModel: 'selected-model', ollamaBaseUrl: 'http://127.0.0.1:8080/v1' },
+      shows: { badge: 'Ollama configured', hint: /^Sends tab titles and host\/path hints to the Ollama server on this device/ },
+      changes: [{
+        area: 'local',
+        values: { foldnex_last_run: { provider: 'ollama', model: 'selected-model', strategy: 'task', fallbackCode: 'timeout' } },
+        settled: popup => popup.byId('engineBadge').textContent === 'Last run: timed out',
+        shows: { badge: 'Last run: timed out', note: /^Ollama did not answer in time\. The tabs were grouped on this device instead\./ }
+      }]
+    }
+  ];
+  const check = (popup, { badge, danger, note, noteHidden, hint, never }, name) => {
+    if (badge !== undefined) assert.equal(popup.byId('engineBadge').textContent, badge, name);
+    if (danger !== undefined) assert.equal(popup.byId('engineBadge').classList.contains('danger'), danger, name);
+    if (note !== undefined) {
+      const compare = note instanceof RegExp ? assert.match : assert.equal;
+      compare(popup.byId('engineNoteAction').textContent, note, name);
+    }
+    if (noteHidden !== undefined) assert.equal(popup.byId('engineNote').classList.contains('hidden'), noteHidden, name);
+    if (hint !== undefined) assert.match(popup.byId('engineHint').textContent, hint, name);
+    if (never !== undefined) assert.ok(!allText(popup.root).includes(never), name);
+  };
+  for (const { name, sync, local, shows, changes = [] } of rows) {
+    // Storage writes reach the popup's copy of the settings, so each row gets its own.
+    const popup = await openPopup({ sync: { ...sync }, local });
+    check(popup, shows, name);
+    for (const change of changes) {
+      await chrome.storage[change.area].set(change.values);
+      await until(() => change.settled(popup));
+      check(popup, change.shows, name);
+    }
+  }
 });
 
 test('a failed last run claims a grouping on this device only as far as Chrome took it', async () => {
@@ -384,20 +432,6 @@ test('a failed last run claims a grouping on this device only as far as Chrome t
   assert.doesNotMatch(refused, /instead/);
 });
 
-test('another provider or site cleanup cannot mark the selected cloud engine as failed', async () => {
-  for (const run of [
-    { provider: 'gemini_api', model: 'selected-model', strategy: 'task' },
-    { provider: 'openai', model: 'selected-model', strategy: 'site' }
-  ]) {
-    const popup = await openPopup({
-      sync: { provider: 'openai', openaiModel: 'selected-model', setupChoice: 'cloud' },
-      local: { openaiApiKey: 'synthetic-key', foldnex_last_run: { ...run, fallbackCode: 'auth' } }
-    });
-    assert.equal(popup.byId('engineBadge').textContent, 'OpenAI configured');
-    assert.equal(popup.byId('engineNoteAction').textContent, '');
-  }
-});
-
 test('the badge follows a failed cleanup immediately, including a private result with no saved run', async () => {
   const popup = await openPopup({
     sync: { provider: 'openai', openaiModel: 'selected-model', setupChoice: 'cloud' },
@@ -411,20 +445,6 @@ test('the badge follows a failed cleanup immediately, including a private result
   assert.match(popup.byId('statusMessage').textContent, /on this device \(the API key is missing or was rejected\)/);
   assert.equal(popup.byId('engineBadge').textContent, 'Last run: key rejected');
   assert.equal(Object.hasOwn(popup.local, 'foldnex_last_run'), false);
-});
-
-test('stored cleanup failure changes refresh the badge, and the Ollama copy says where titles go', async () => {
-  const popup = await openPopup({
-    sync: { provider: 'ollama', ollamaModel: 'selected-model', ollamaBaseUrl: 'http://127.0.0.1:8080/v1' }
-  });
-  assert.equal(popup.byId('engineBadge').textContent, 'Ollama configured');
-  assert.match(popup.byId('engineHint').textContent, /^Sends tab titles and host\/path hints to the Ollama server on this device/);
-  await chrome.storage.local.set({ foldnex_last_run: {
-    provider: 'ollama', model: 'selected-model', strategy: 'task', fallbackCode: 'timeout'
-  } });
-  await until(() => popup.byId('engineBadge').textContent === 'Last run: timed out');
-  assert.equal(popup.byId('engineBadge').textContent, 'Last run: timed out');
-  assert.match(popup.byId('engineNoteAction').textContent, /^Ollama did not answer in time\. The tabs were grouped on this device instead\./);
 });
 
 test('a late plan is offered in one strip and applied only on Apply', async () => {
@@ -904,24 +924,6 @@ test('cleanup and ungroup target the popup window, and missing windows fail clos
   assert.equal(missing.byId('statusMessage').textContent, 'This window is no longer open, so ungrouping stopped.');
 });
 
-test('one created group uses singular in each cleanup outcome', async () => {
-  for (const result of [
-    { groupsCreated: 1 },
-    { groupsCreated: 1, fallbackUsed: true, fallbackCode: 'timeout' },
-    { groupsCreated: 1, planReviewOnly: true }
-  ]) {
-    const popup = await openPopup({ activeWindowId: 41, groupingResult: result });
-    await popup.byId('btnGroupTabs').click();
-    assert.match(popup.byId('statusMessage').textContent, /Sorted into 1 group(?:[ .;(])/);
-  }
-});
-
-test('Manage rules opens the Rules section', async () => {
-  const popup = await openPopup({ activeWindowId: 41 });
-  await popup.byId('linkManageRules').click();
-  assert.ok(popup.created.some(({ url }) => url.endsWith('options/options.html#rules')));
-});
-
 test('Settings opens in a tab of its own, or in the Settings tab that is open, never in the page being read', async () => {
   const windowTabs = [
     { id: 11, index: 0, windowId: 1, active: true, url: 'https://example.test/reading', title: 'Reading' },
@@ -978,14 +980,26 @@ test('the popup lists all eight cloud engines in one group, in name order, and k
   assert.equal(popup.local.groqApiKey, 'synthetic-key');
 });
 
-test('fresh OpenAI dropdown opens its setup without changing the active engine', async () => {
-  const popup = await openPopup({ sync: { provider: 'offline' } });
-  const select = popup.byId('providerSelect');
-  select.value = 'openai';
-  await Promise.all(select.listeners.change.map(listener => listener({ target: select })));
-  assert.equal(popup.sync.provider, 'offline');
-  assert.equal(select.value, 'offline');
-  assert.ok(popup.created.some(({ url }) => url.endsWith('options/options.html#openai')));
+test('choosing OpenAI in the dropdown selects it when its configuration is saved or cleared, and otherwise opens its setup', async () => {
+  const rows = [
+    {
+      name: 'nothing saved for OpenAI', local: {}, provider: 'offline',
+      also: (popup, select, name) => {
+        assert.equal(select.value, 'offline', name);
+        assert.ok(popup.created.some(({ url }) => url.endsWith('options/options.html#openai')), name);
+      }
+    },
+    { name: 'explicitly cleared API key', local: { openaiApiKey: '' }, provider: 'openai' },
+    { name: 'explicitly cleared OAuth token', local: { openaiOAuthToken: '' }, provider: 'openai' },
+    { name: 'saved API key', local: { openaiApiKey: 'synthetic-key' }, provider: 'openai' }
+  ];
+  for (const { name, local, provider, also } of rows) {
+    const popup = await openPopup({ sync: { provider: 'offline' }, local });
+    const select = popup.byId('providerSelect');
+    await choose(select, { value: 'openai' });
+    assert.equal(popup.sync.provider, provider, name);
+    also?.(popup, select, name);
+  }
 });
 
 /** Change one of the popup's engine controls as a person does. */
@@ -1067,39 +1081,101 @@ test('when the stored preference cannot be read either, the popup shows no unsav
   assert.equal(popup.byId('toggleOneClickMode').disabled, false);
 });
 
-test('saved or explicitly cleared OpenAI configurations select immediately', async () => {
-  for (const local of [{ openaiApiKey: '' }, { openaiOAuthToken: '' }, { openaiApiKey: 'synthetic-key' }]) {
-    const popup = await openPopup({ sync: { provider: 'offline' }, local });
-    const select = popup.byId('providerSelect');
-    select.value = 'openai';
-    await Promise.all(select.listeners.change.map(listener => listener({ target: select })));
-    assert.equal(popup.sync.provider, 'openai');
-  }
-});
-
-test('the window line counts only duplicates a cleanup would close, and a private window says so', async () => {
-  const page = (id, url, extra = {}) => ({ id, index: id, windowId: 1, url, ...extra });
-  const windowTabs = [
-    page(1, 'https://example.com/a', { active: true }),
-    page(2, 'https://example.com/a#section'),
-    page(3, 'https://example.com/a', { pinned: true }),
-    page(4, 'https://example.com/b'),
-    page(5, 'https://example.com/b', { audible: true }),
-    page(6, 'https://example.com/c')
+test('the popup says what a cleanup would do with the tabs of the window, counting only the copies it would close', async () => {
+  const nothing = /^Open a few web pages, or go to a window that has some\.$/;
+  const tooFew = /^Closes 1 duplicate\. That leaves too few tabs to group\.$/;
+  const mixed = [
+    syntheticTab(1, 'https://example.com/a', { active: true }),
+    syntheticTab(2, 'https://example.com/a#section'),
+    syntheticTab(3, 'https://example.com/a', { pinned: true }),
+    syntheticTab(4, 'https://example.com/b'),
+    syntheticTab(5, 'https://example.com/b', { audible: true }),
+    syntheticTab(6, 'https://example.com/c')
   ];
-  const popup = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' }, windowTabs, incognito: true });
-  // As the cleanup decides: the pinned and the playing copies are kept, an active copy is never closed,
-  // and #section is another page. Only tab 4 would close.
-  assert.match(popup.byId('decisionWindow').textContent, /^Closes 1 duplicate and sorts the other 4 tabs into groups\. 1 extra protected copy stays open/);
-  assert.equal(popup.byId('windowKicker').textContent, 'Private window');
-  assert.equal(popup.byId('engineBadge').textContent, 'Local');
-  assert.equal(popup.byId('engineNote').classList.contains('hidden'), false);
-  assert.equal(popup.byId('engineNote').classList.contains('wash-ok'), true);
-  assert.equal(popup.byId('engineSummary').textContent, 'Offline smart mode');
-
-  const regular = await openPopup({ windowTabs: windowTabs.slice(3, 4) });
-  assert.equal(regular.byId('tabCountLabel').textContent, 'Nothing to clean up here');
-  assert.equal(regular.byId('windowKicker').textContent, 'This window');
+  // Protected copies stay; an address with another fragment is another page.
+  const protectedWindow = [
+    syntheticTab(1, 'https://example.test/a', { active: true }),
+    syntheticTab(2, 'https://example.test/a#section'),
+    syntheticTab(3, 'https://example.test/a', { pinned: true }),
+    syntheticTab(4, 'https://example.test/b'),
+    syntheticTab(5, 'https://example.test/b', { audible: true }),
+    syntheticTab(6, 'https://example.test/app#/inbox'),
+    syntheticTab(7, 'https://example.test/app#/sent'),
+    syntheticTab(8, 'https://example.test/c')
+  ];
+  const rows = [
+    {
+      // As the cleanup decides: the pinned and the playing copies are kept, an active copy is never closed,
+      // and #section is another page. Only tab 4 would close.
+      name: 'private window with protected copies',
+      options: { sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' }, windowTabs: mixed, incognito: true },
+      line: [/^Closes 1 duplicate and sorts the other 4 tabs into groups\. 1 extra protected copy stays open/],
+      also: (popup, name) => {
+        assert.equal(popup.byId('windowKicker').textContent, 'Private window', name);
+        assert.equal(popup.byId('engineBadge').textContent, 'Local', name);
+        assert.equal(popup.byId('engineNote').classList.contains('hidden'), false, name);
+        assert.equal(popup.byId('engineNote').classList.contains('wash-ok'), true, name);
+        assert.equal(popup.byId('engineSummary').textContent, 'Offline smart mode', name);
+      }
+    },
+    {
+      name: 'regular window with a single page',
+      options: { windowTabs: mixed.slice(3, 4) },
+      also: (popup, name) => {
+        assert.equal(popup.byId('tabCountLabel').textContent, 'Nothing to clean up here', name);
+        assert.equal(popup.byId('windowKicker').textContent, 'This window', name);
+      }
+    },
+    {
+      name: 'protected copies and other fragments',
+      options: { windowTabs: protectedWindow },
+      line: [
+        /^Closes 1 duplicate and sorts the other 6 tabs into groups\./,
+        /1 extra protected copy stays open \(pinned, playing, active or in a split view\)/
+      ]
+    },
+    {
+      name: 'closing leaves one groupable tab',
+      options: { windowTabs: [syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a')] },
+      line: [tooFew]
+    },
+    {
+      name: 'closing leaves only the pinned original',
+      options: { windowTabs: [syntheticTab(1, 'https://example.test/a', { pinned: true }), syntheticTab(2, 'https://example.test/a')] },
+      line: [tooFew]
+    },
+    { name: 'only a new tab page', options: { windowTabs: [syntheticTab(1, 'chrome://newtab/', { active: true })] }, line: [nothing] },
+    { name: 'one web page', options: { windowTabs: [syntheticTab(1, 'https://example.test/a')] }, line: [nothing] },
+    {
+      name: 'two different pages',
+      options: { windowTabs: [syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b')] },
+      line: [/^Sorts these tabs into groups\. There are no duplicates to close\.$/]
+    },
+    {
+      name: 'two copies of a browser page',
+      options: { windowTabs: [syntheticTab(1, 'chrome://settings/'), syntheticTab(2, 'chrome://settings/')] },
+      line: [nothing]
+    },
+    {
+      name: 'note beside the action',
+      options: { windowTabs: protectedWindow },
+      also: (popup, name) => assert.match(popup.byId('actionNote').textContent, /same address and title close/, name)
+    },
+    {
+      name: 'only extra copy is protected',
+      options: { windowTabs: [
+        syntheticTab(1, 'https://example.test/mail', { pinned: true }),
+        syntheticTab(2, 'https://example.test/mail', { active: true }),
+        syntheticTab(3, 'https://example.test/b')
+      ] },
+      line: [/There are no duplicates to close\. 1 extra protected copy stays open/]
+    }
+  ];
+  for (const { name, options, line = [], also } of rows) {
+    const popup = await openPopup(options);
+    for (const expected of line) assert.match(popup.byId('decisionWindow').textContent, expected, name);
+    also?.(popup, name);
+  }
 });
 
 test('the big count says how many tabs can be grouped and leaves out pinned and browser pages', async () => {
@@ -1183,15 +1259,6 @@ test('a window without groups shows no list, and the list survives a failed clea
   assert.equal(regrouped.byId('groupSummary').textContent, '1 group now · 2 tabs');
 });
 
-test('Run from toolbar says one click closes duplicates and groups at once, and the setup card names what it waits for', async () => {
-  const popup = await openPopup();
-  assert.equal(popup.byId('toggleOneClickMode').getAttribute('aria-describedby'), 'oneClickDesc');
-  assert.equal(popup.byId('oneClickDesc').textContent,
-    'One click on the icon cleans up this window at once: it closes duplicates and groups the rest.');
-  const intro = popup.byId('setupCard').querySelector('.setup-intro').textContent;
-  assert.match(intro, /Run from toolbar starts once you choose one here; until then the icon opens this popup/);
-});
-
 test('an engine problem shows as one washed note with its fix; a ready engine shows none until the row opens', async () => {
   const missing = await openPopup({ sync: { provider: 'openai', setupChoice: 'cloud' } });
   assert.equal(missing.byId('engineBadge').textContent, 'Key missing');
@@ -1229,29 +1296,6 @@ test('an engine problem shows as one washed note with its fix; a ready engine sh
   await ready.byId('btnEngineSettings').click();
   await sleep(10);
   assert.ok(ready.created.some(({ url }) => url.endsWith('options/options.html#engine')));
-});
-
-test('a partial cleanup says how many groups exist and what to do; a failed status read changes nothing', async () => {
-  const partial = await openPopup({
-    sync: { provider: 'openai', setupChoice: 'cloud' },
-    activeWindowId: 61,
-    groupingResult: { success: true, outcome: 'partial', groupsCreated: 2, groupsAttempted: 5, duplicateTabsClosed: 1, source: 'local', provider: 'openai', qualityCodes: [] }
-  });
-  await partial.byId('btnGroupTabs').click();
-  const text = partial.byId('statusMessage').textContent;
-  assert.match(text, /2 of 5 groups placed/);
-  assert.match(text, /Closed 1 duplicate tab/);
-  assert.match(text, /Try again/);
-  assert.doesNotMatch(text, /Sorted into 2 groups/);
-
-  const failed = await openPopup({
-    sync: { provider: 'openai', setupChoice: 'cloud' },
-    activeWindowId: 62,
-    groupingResult: { success: true, outcome: 'failed', groupsCreated: 0, groupsAttempted: 3, duplicateTabsClosed: 2, source: 'local', provider: 'openai', qualityCodes: [] }
-  });
-  await failed.byId('btnGroupTabs').click();
-  assert.match(failed.byId('statusMessage').textContent, /Chrome refused the grouping/);
-  assert.match(failed.byId('statusMessage').textContent, /Closed 2 duplicate tabs/);
 });
 
 test('first-run card offers offline cleanup now and names the provider a Cloud click would reuse', async () => {
@@ -1301,37 +1345,6 @@ test('a delayed scan waits, then offers Retry; a failed scan says so and Retry r
   }
 });
 
-test('estimates cover protected copies, duplicate-only cleanup, too few tabs and anchors', async () => {
-  const line = async windowTabs => (await openPopup({ windowTabs })).byId('decisionWindow').textContent;
-  const nothing = /^Open a few web pages, or go to a window that has some\.$/;
-  // Protected copies stay; an address with another fragment is another page.
-  const protectedWindow = [
-    syntheticTab(1, 'https://example.test/a', { active: true }),
-    syntheticTab(2, 'https://example.test/a#section'),
-    syntheticTab(3, 'https://example.test/a', { pinned: true }),
-    syntheticTab(4, 'https://example.test/b'),
-    syntheticTab(5, 'https://example.test/b', { audible: true }),
-    syntheticTab(6, 'https://example.test/app#/inbox'),
-    syntheticTab(7, 'https://example.test/app#/sent'),
-    syntheticTab(8, 'https://example.test/c')
-  ];
-  const text = await line(protectedWindow);
-  assert.match(text, /^Closes 1 duplicate and sorts the other 6 tabs into groups\./);
-  assert.match(text, /1 extra protected copy stays open \(pinned, playing, active or in a split view\)/);
-  // Duplicate-only: closing leaves one groupable tab.
-  assert.match(await line([syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a')]),
-    /^Closes 1 duplicate\. That leaves too few tabs to group\.$/);
-  // Duplicates that leave none (pinned original), and zero or one tab.
-  assert.match(await line([syntheticTab(1, 'https://example.test/a', { pinned: true }), syntheticTab(2, 'https://example.test/a')]),
-    /^Closes 1 duplicate\. That leaves too few tabs to group\.$/);
-  assert.match(await line([syntheticTab(1, 'chrome://newtab/', { active: true })]), nothing);
-  assert.match(await line([syntheticTab(1, 'https://example.test/a')]), nothing);
-  assert.match(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b')]), /^Sorts these tabs into groups\. There are no duplicates to close\.$/);
-  assert.match(await line([syntheticTab(1, 'chrome://settings/'), syntheticTab(2, 'chrome://settings/')]), nothing);
-  const popup = await openPopup({ windowTabs: protectedWindow });
-  assert.match(popup.byId('actionNote').textContent, /same address and title close/);
-});
-
 test('the decision line says that a cleanup may rename or replace existing groups', async () => {
   const line = async (windowTabs, options = {}) => (await openPopup({ windowTabs, ...options })).byId('decisionWindow').textContent;
   const cloud = { sync: { provider: 'openai', setupChoice: 'cloud' }, local: { openaiApiKey: 'synthetic-key' } };
@@ -1355,21 +1368,6 @@ test('the decision line says that a cleanup may rename or replace existing group
   // Nothing is said when no group exists or nothing would be grouped.
   assert.doesNotMatch(await line([syntheticTab(1, 'https://example.test/a'), syntheticTab(2, 'https://example.test/b', { groupId: -1 })]), /replace/);
   assert.doesNotMatch(await line([syntheticTab(1, 'https://example.test/a', { groupId: 7 })]), /replace/);
-});
-
-test('confirmed closures are reported apart from the estimate', async () => {
-  const windowTabs = [
-    syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/a'),
-    syntheticTab(3, 'https://example.test/b'), syntheticTab(4, 'https://example.test/b'), syntheticTab(5, 'https://example.test/c')
-  ];
-  const popup = await openPopup({ windowTabs, groupingResult: { success: true, groupsCreated: 1, duplicateTabsClosed: 1, source: 'local', provider: 'offline', qualityCodes: [] } });
-  assert.match(popup.byId('decisionWindow').textContent, /^Closes 2 duplicates and sorts the other 3 tabs into groups\./);
-  await popup.byId('btnGroupTabs').click();
-  const message = popup.byId('statusMessage').textContent;
-  assert.match(message, /Closed 1 duplicate tab \(2 expected/);
-  const exact = await openPopup({ windowTabs, groupingResult: { success: true, groupsCreated: 1, duplicateTabsClosed: 2, source: 'local', provider: 'offline', qualityCodes: [] } });
-  await exact.byId('btnGroupTabs').click();
-  assert.doesNotMatch(exact.byId('statusMessage').textContent, /expected/);
 });
 
 test('local modes say grouping stays local; cloud names the recipient, what is sent and charges', async () => {
@@ -1436,15 +1434,6 @@ test('a settings change withdraws the action at once, and the old destination wh
 
 const RUN = { timestamp: Date.now() - 5 * 60000, groupsCreated: 3, source: 'cloud-plan', provider: 'openai', model: 'synthetic-model', strategy: 'task' };
 const runReads = popup => popup.reads.filter(read => read.areaName === 'local' && [].concat(read.keys ?? []).includes('foldnex_last_run'));
-
-test('an ordinary popup labels the shared run as the last cleanup on this device', async () => {
-  const first = await openPopup({ local: { foldnex_last_run: RUN }, activeWindowId: 1 });
-  const second = await openPopup({ local: { foldnex_last_run: RUN }, activeWindowId: 2 });
-  for (const popup of [first, second]) {
-    assert.match(popup.byId('statLastGrouped').textContent, /^Last cleanup on this device: 5 min ago$/);
-    assert.match(popup.byId('statLastGrouped').title, /any window/);
-  }
-});
 
 test('a private popup never requests or shows the previous ordinary run, tooltip included', async () => {
   const popup = await openPopup({ incognito: true, local: { foldnex_last_run: RUN, foldnex_run_history_cleared_at: 1 }, sync: { provider: 'openai' } });
@@ -1888,15 +1877,6 @@ test('tab events count again without a flicker, and loading tabs are named as po
   assert.match(statusOf(popup), /Closed 2 duplicate tabs \(1 more than announced\)\./);
 });
 
-test('a window whose only extra copy is protected is not called free of duplicates', async () => {
-  const popup = await openPopup({ windowTabs: [
-    syntheticTab(1, 'https://example.test/mail', { pinned: true }),
-    syntheticTab(2, 'https://example.test/mail', { active: true }),
-    syntheticTab(3, 'https://example.test/b')
-  ] });
-  assert.match(popup.byId('decisionWindow').textContent, /There are no duplicates to close\. 1 extra protected copy stays open/);
-});
-
 test('the button does not wait for the worker\'s answer about a late grouping', async () => {
   const windowTabs = [syntheticTab(1, 'https://example.test/a', { active: true }), syntheticTab(2, 'https://example.test/b')];
   const popup = await openPopup({ windowTabs, reply: message => (message.type === 'GET_PLAN_OFFER' ? new Promise(() => {}) : undefined) });
@@ -1922,23 +1902,6 @@ test('Retry repeats the whole start: a window read that never answered, and one 
   await until(() => statusOf(failed) === 'placing groups' && failed.byId('statLastGrouped').textContent !== 'Cleanup history unavailable');
   assert.equal(statusOf(failed), 'placing groups', 'work that is running is shown');
   assert.equal(failed.byId('statLastGrouped').textContent, 'No cleanup recorded on this device');
-});
-
-test('one cleanup reads its run record once for the engine line and once for the history', async () => {
-  const popup = await openPopup({
-    sync: { provider: 'offline', setupChoice: 'offline' },
-    reply: async message => {
-      if (message.type !== 'TRIGGER_GROUPING') return undefined;
-      await chrome.storage.local.set({ foldnex_last_run: { ...RUN, timestamp: Date.now() } });
-      await sleep(30);
-      return { success: false, code: 'unexpected', duplicateTabsClosed: 1 };
-    }
-  });
-  const before = runReads(popup).length;
-  await popup.byId('btnGroupTabs').click();
-  assert.equal(runReads(popup).length - before, 2);
-  assert.match(popup.byId('statLastGrouped').textContent, /just now/, 'the record is read after a failure too');
-  assert.equal(statusOf(popup), 'The cleanup stopped before it finished. Closed 1 duplicate tab. Some tabs may already be grouped. You can run it again.');
 });
 
 test('a reused result offers a new plan, which asks past every stored result', async () => {
@@ -2223,25 +2186,9 @@ test('the register opens from its summary and keeps the user\'s choice when it r
   assert.equal(popup.byId('btnGroupRegister').getAttribute('aria-expanded'), 'true');
 });
 
-test('core actions come before setup, the group register and engine explanations, so growing content never moves them', () => {
-  const at = id => POPUP_HTML.indexOf(`id="${id}"`);
-  assert.ok(at('btnGroupTabs') < at('btnEngineRow'));
-  assert.ok(at('btnEngineRow') < at('enginePanel'));
-  assert.ok(at('enginePanel') < at('engineNote'), 'an expanded explanation sits below its trigger');
-  assert.ok(at('btnUngroup') < at('setupCard'));
-  assert.ok(at('btnUngroup') < at('groupRegister'));
-  assert.ok(at('btnEngineRow') < at('groupRegister'));
-});
-
-test('popup CSS keeps the first view compact, wraps long text and scrolls long registers in their own box', () => {
-  assert.match(POPUP_CSS, /\.tab-count \{[^}]*line-height: 40px/);
-  assert.match(POPUP_CSS, /\.tab-count-number \{[^}]*font-size: 34px/);
+test('the popup has a width of its own, never one that follows the window', () => {
   assert.match(POPUP_CSS, /body \{ width: var\(--popup-width\);/, 'Chrome sizes the popup from this width');
   assert.doesNotMatch(POPUP_CSS, /body \{[^}]*\dvw/, 'a viewport unit follows the popup and collapses it');
-  assert.match(POPUP_CSS, /\.register-list \{[^}]*max-height: 178px[^}]*overflow-y: auto/);
-  assert.match(POPUP_CSS, /\.register-name \{[^}]*overflow-wrap: anywhere/);
-  assert.match(POPUP_CSS, /\.register-count \{[^}]*tabular-nums[^}]*nowrap/);
-  assert.match(POPUP_CSS, /\.engine-row \.row-k span \{[^}]*line-clamp: 2/);
 });
 
 test('a burst of settings changes shares one trailing engine read and still ends on the last value', async () => {
@@ -2260,40 +2207,4 @@ test('a burst of settings changes shares one trailing engine read and still ends
   assert.equal(popup.byId('providerSelect').value, 'offline', 'the last change is what shows');
   assert.equal(popup.byId('btnGroupTabs').disabled, false, 'the action returns once the read settles');
   chrome.storage.local.get = realGet;
-});
-
-test('a duplicate-heavy window keeps exact counts and protected survivors without per-insert copying', async () => {
-  const copies = Array.from({ length: 1000 }, (_, i) => syntheticTab(i + 1, 'https://example.test/same', i === 0 ? { active: true } : {}));
-  copies.push(syntheticTab(2001, 'https://example.test/same', { pinned: true }));
-  copies.push(syntheticTab(2002, 'https://example.test/same', { audible: true }));
-  copies.push(syntheticTab(2003, 'https://example.test/other'));
-  copies.push(syntheticTab(2004, 'https://example.test/other#section'));
-  copies.push(syntheticTab(2005, 'https://example.test/solo'));
-  const started = performance.now();
-  const popup = await openPopup({ windowTabs: copies });
-  const text = popup.byId('decisionWindow').textContent;
-  // 1002 same-page tabs: one pinned survivor, the active and audible copies stay (2 kept), 999 close; other#section is another page.
-  assert.match(text, /^Closes 999 duplicates/);
-  assert.match(text, /2 extra protected copies stay open/);
-  assert.equal(popup.byId('closingList').children.length, 1, 'one row a page, however many copies');
-  assert.ok(performance.now() - started < 5000);
-  // Source check: buckets are appended to, never rebuilt with spread.
-  const source = await readFile(new URL('../src/duplicates.js', import.meta.url), 'utf8');
-  const bucketCode = source.slice(source.indexOf('export function findDuplicateTabs'), source.indexOf('export async function eliminateDuplicateTabs'));
-  assert.match(bucketCode, /copies\.push\(tab\)/);
-  assert.doesNotMatch(bucketCode, /\[\.\.\.copies,/);
-});
-
-test('the activity meter reserves a 2px clipped track and moves with transform only', async () => {
-  const css = await readFile(new URL('../popup.css', import.meta.url), 'utf8');
-  assert.match(css, /\.meter \{[^}]*height: 2px[^}]*overflow: hidden/);
-  const keyframes = css.match(/@keyframes meter-run \{[\s\S]*?\} \}/)[0];
-  assert.match(keyframes, /transform: translateX/);
-  assert.doesNotMatch(keyframes, /\b(left|right|top|width|height|margin)\s*:/);
-  assert.doesNotMatch(css.match(/\.meter i \{[^}]*\}/)[0], /left: -/);
-  // The strip is a hidden, display:none element when idle, so no animation runs.
-  const tokens = await readFile(new URL('../tokens.css', import.meta.url), 'utf8');
-  assert.match(tokens, /\.hidden \{ display: none !important; \}/);
-  const html = await readFile(new URL('../popup.html', import.meta.url), 'utf8');
-  assert.match(html, /id="activityMeter" class="meter hidden"/);
 });

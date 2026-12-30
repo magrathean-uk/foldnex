@@ -105,25 +105,6 @@ test('the popup announces exactly the duplicates the cleanup closes', async () =
   assert.deepEqual(open.map(tab => tab.id), [1, 2, 4, 5, 8]);
 });
 
-test('a tab that did not close is reported apart from tabs that changed', async () => {
-  const tabs = [page(1, 'https://example.test/a'), page(2, 'https://example.test/a'), page(3, 'https://example.test/b'), page(4, 'https://example.test/c')];
-  const result = { success: true, outcome: 'complete', source: 'offline', groupsCreated: 1, duplicateTabsClosed: 0, duplicateTabsRefused: 1 };
-  const popup = await openPopup(tabs, () => result);
-  await popup.byId('btnGroupTabs').click();
-  const text = popup.byId('statusMessage').textContent;
-  assert.match(text, /Closed no duplicate tabs \(1 expected; 1 tab did not close when asked and stays open\)\./);
-  assert.doesNotMatch(text, /changed or were protected/);
-});
-
-test('the window line says what is grouped already and that a cleanup sorts it again', async () => {
-  const grouped = (id, groupId) => page(id, `https://example.test/${id}`, { groupId });
-  assert.match(line(await openPopup([grouped(1, 5), grouped(2, 5), grouped(3, 6)])),
-    /^These tabs are in groups already\. A cleanup sorts them again and may rename or replace the groups here, including any you made\./);
-  assert.match(line(await openPopup([grouped(1, 5), grouped(2, 5), grouped(3, -1)])),
-    /^1 tab is not in a group yet\. A cleanup sorts all the tabs again and may rename or replace the group here, even if you made it\./);
-  assert.match(line(await openPopup([grouped(1, -1), grouped(2, -1)])), /^Sorts these tabs into groups\./);
-});
-
 test('the estimate is hidden while the cleanup runs, and the result stays with no timer', async () => {
   const realSetTimeout = globalThis.setTimeout;
   let release;

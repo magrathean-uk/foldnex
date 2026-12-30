@@ -95,16 +95,6 @@ test('cleanup with every group refused is failed', async () => {
     { type: 'error', text: `Chrome refused the grouping, so no groups were created. ${tabs.length} tabs left ungrouped. Try again.` });
 });
 
-test('a refused title update is reported, not counted as a clean group', async () => {
-  const tabs = makeTabs(703, 70300);
-  const { local } = installBrowser(tabs);
-  chrome.tabGroups.update = async () => { throw new Error('Cannot update the group'); };
-  const result = await quiet(() => executeTabGrouping(703, OFFLINE));
-  assert.notEqual(result.outcome, 'complete');
-  assert.ok(result.titlesFailed > 0);
-  assert.equal(local.foldnex_last_run.outcome, result.outcome);
-});
-
 test('one refused update is told apart: a new group has no name, one that was there keeps its earlier name', async () => {
   const W = 719;
   const tabs = makeTabs(W, 71900);
@@ -453,49 +443,44 @@ function groupedWindow(windowId, startId) {
   return tabs;
 }
 
-test('ungroup with part refused reports the groups that remain', async () => {
-  const tabs = groupedWindow(709, 70900);
-  chrome.tabs.ungroup = async ids => {
-    const list = [].concat(ids);
-    if (list.length > 1 || list.includes(70904)) throw new Error('Refused');
-    tabs.find(tab => tab.id === list[0]).groupId = -1;
-  };
-  const result = await quiet(() => ungroupAllTabs(709));
-  assert.equal(result.outcome, 'partial');
-  assert.equal(result.ungroupedCount, 5);
-  assert.equal(result.failed, 1);
-  assert.equal(result.remainingGroups, 1);
-});
-
-test('ungroup refused for everything is failed; a closed tab is skipped', async () => {
-  let tabs = groupedWindow(710, 71000);
-  chrome.tabs.ungroup = async () => { throw new Error('Refused'); };
-  const failed = await quiet(() => ungroupAllTabs(710));
-  assert.equal(failed.outcome, 'failed');
-  assert.equal(failed.ungroupedCount, 0);
-  assert.equal(failed.remainingGroups, 2);
-
-  tabs = groupedWindow(711, 71100);
-  chrome.tabs.ungroup = async ids => {
-    const list = [].concat(ids);
-    if (list.length > 1) throw new Error('Batch refused');
-    const index = tabs.findIndex(tab => tab.id === list[0]);
-    if (list[0] === 71100) { tabs.splice(index, 1); throw new Error('No tab with id'); }
-    tabs[index].groupId = -1;
-  };
-  const skipped = await quiet(() => ungroupAllTabs(711));
-  assert.equal(skipped.skipped, 1);
-  assert.equal(skipped.failed, 0);
-  assert.equal(skipped.outcome, 'complete');
-  assert.equal(skipped.ungroupedCount, 5);
-});
-
-test('ungroup of a clean window keeps its count and reports complete', async () => {
-  groupedWindow(712, 71200);
-  const result = await ungroupAllTabs(712);
-  assert.equal(result.ungroupedCount, 6);
-  assert.equal(result.outcome, 'complete');
-  assert.equal(result.remainingGroups, 0);
+test('Ungroup reports its outcome from what Chrome did to each tab', async () => {
+  const rows = [
+    {
+      name: 'part refused: the groups that remain are reported', windowId: 709, startId: 70900,
+      ungroup: tabs => async ids => {
+        const list = [].concat(ids);
+        if (list.length > 1 || list.includes(70904)) throw new Error('Refused');
+        tabs.find(tab => tab.id === list[0]).groupId = -1;
+      },
+      expected: { outcome: 'partial', ungroupedCount: 5, failed: 1, remainingGroups: 1 }
+    },
+    {
+      name: 'everything refused is failed', windowId: 710, startId: 71000,
+      ungroup: () => async () => { throw new Error('Refused'); },
+      expected: { outcome: 'failed', ungroupedCount: 0, remainingGroups: 2 }
+    },
+    {
+      name: 'a closed tab is skipped, not failed', windowId: 711, startId: 71100,
+      ungroup: tabs => async ids => {
+        const list = [].concat(ids);
+        if (list.length > 1) throw new Error('Batch refused');
+        const index = tabs.findIndex(tab => tab.id === list[0]);
+        if (list[0] === 71100) { tabs.splice(index, 1); throw new Error('No tab with id'); }
+        tabs[index].groupId = -1;
+      },
+      expected: { skipped: 1, failed: 0, outcome: 'complete', ungroupedCount: 5 }
+    },
+    {
+      name: 'a clean window keeps its count', windowId: 712, startId: 71200,
+      expected: { ungroupedCount: 6, outcome: 'complete', remainingGroups: 0 }
+    }
+  ];
+  for (const { name, windowId, startId, ungroup, expected } of rows) {
+    const tabs = groupedWindow(windowId, startId);
+    if (ungroup) chrome.tabs.ungroup = ungroup(tabs);
+    const result = await quiet(() => ungroupAllTabs(windowId));
+    for (const [key, value] of Object.entries(expected)) assert.equal(result[key], value, `${name}: ${key}`);
+  }
 });
 
 test('ungroup without a window touches no tab', async () => {

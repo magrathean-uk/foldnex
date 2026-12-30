@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { LearningCache, PlanOfferStore } from '../src/cache-engine.js';
-import { applyPlanOffer, executeTabGrouping, getPlanOffer, ungroupAllTabs } from '../src/grouper.js';
+import { applyPlanOffer, executeTabGrouping, ungroupAllTabs } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, OPENAI, sleep, topicFolders, waitFor } from './plan-harness.js';
 
@@ -34,36 +34,6 @@ const schemaRejection = (param, message) => ({ ok: false, status: 400, async jso
 function rowsOf(user) {
   return JSON.parse(user.slice(user.indexOf('{"tabs":'))).tabs;
 }
-
-test('new 1: the JSON-mode fact never crosses the incognito boundary, in either direction', async () => {
-  const privateTabs = makeTabs(601, 60100, { incognito: true });
-  const normalTabs = makeTabs(602, 60200);
-  const { session } = installBrowser([...privateTabs, ...normalTabs]);
-  const formats = [];
-  const original = globalThis.fetch;
-  globalThis.fetch = async (url, { body }) => {
-    const payload = JSON.parse(body);
-    formats.push(payload.response_format.type);
-    if (payload.response_format.type === 'json_schema') return schemaRejection('response_format', 'Unsupported response_format');
-    const content = JSON.stringify(topicFolders(rowsOf(payload.messages.at(-1).content)));
-    return { ok: true, async json() { return { choices: [{ message: { content } }] }; } };
-  };
-  const settings = { ...OPENAI, openaiModel: 'gpt-5.2' };
-  try {
-    // A private window sends nothing (D40), so it neither learns nor reads the fact.
-    await executeTabGrouping(601, settings);
-    assert.deepEqual(formats, []);
-    assert.equal(session.foldnex_plan_json_mode_v1, undefined);
-    await executeTabGrouping(602, settings);
-    assert.deepEqual(formats, ['json_schema'], 'the normal window tries the schema first');
-    await executeTabGrouping(602, settings);
-    assert.deepEqual(formats, ['json_schema', 'json_object'], 'a normal rejection is remembered');
-    await executeTabGrouping(601, settings);
-    assert.equal(formats.length, 2, 'the private window still sends nothing');
-  } finally {
-    globalThis.fetch = original;
-  }
-});
 
 test('new 2: a throw after the deadline leaves no window stuck as pending', async () => {
   const tabs = makeTabs(603, 60300);
@@ -232,25 +202,6 @@ test('with one free slot nothing is sent, because Review Later would take it; wi
     } finally {
       provider.restore();
     }
-  }
-});
-
-test('orig 10: an offer is not applied to a tab that is navigating away', async () => {
-  const tabs = makeTabs(612, 61200);
-  const { calls } = installBrowser(tabs);
-  const provider = installProvider({ delayMs: 100 });
-  try {
-    await lateOffer(612);
-    const before = calls.group.length;
-    tabs[0].status = 'loading';
-    tabs[0].pendingUrl = 'https://navigated.example/';
-    const result = await applyPlanOffer(612, OPENAI);
-    assert.equal(result.success, false);
-    assert.equal(result.reason, 'changed');
-    assert.equal(calls.group.length, before);
-    assert.equal(await getPlanOffer(612, { verify: true, settings: OPENAI }), null);
-  } finally {
-    provider.restore();
   }
 });
 

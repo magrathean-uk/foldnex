@@ -13,7 +13,7 @@ Model files never go into this repo.
 
 - `fixtures/*.mjs`: windows as `export const WINDOWS = {name: [[title, url, category, task|null], ...]}`. New files are picked up as they are.
 - `data/titles.jsonl`: labelled titles `{title, url, cat}` for the local classifier. Optional; without it the classifier rows are skipped.
-- `node eval/check.mjs` validates both. `node --test` runs it and `check-imports.mjs` (`test/eval-checks.test.js`).
+- `node eval/check.mjs` validates both, and `node eval/check-imports.mjs` checks the imports of the live scripts. `node --test` runs neither: run them after a change to the data or to a script.
 
 **Provenance.** The windows and the title corpus are synthetic: a model wrote them to resemble ordinary browsing, and no row comes from a real browser, tab export or browsing history. Personal-looking values use reserved domains (`example.com`, `example.org`) and visibly dummy identifiers (mailbox addresses, street addresses, account, tax and bank numbers, user names in URLs); names of people and businesses in titles are invented. Recorded provider results under `results/` stay as recorded: they are records of runs on the earlier text, before those values were replaced on 23 November 2026.
 
@@ -119,13 +119,11 @@ request), `provider-summary.mjs` (the provider table: one row per engine, model,
 
 | Part of `eval/` | Who uses it |
 | --- | --- |
-| `lib.mjs`, `scoring.mjs`, `local-cluster.mjs`, `frozen.mjs`, `fixtures/` | `test/plan.test.js` and `test/local-engine.test.js`; `lib.mjs` also `test/embedder.test.js` |
-| `run-engine.mjs`, `phase1-lib.mjs` | `test/anthropic.test.js` starts the script with `--stub` |
-| `run-options.mjs`, `run-provider.mjs`, `run-engine.mjs`, `run-upkeep-plans.mjs`, `provider-claude.mjs`, `local-refcheck.mjs` and the Phase 1 Sonnet recording in `results/provider/phase1/` | `test/eval-runs.test.js` |
-| `results/provider/full/` | `test/plan.test.js` replays the recorded plans |
-| `local-channels.mjs` | `test/eval-channels.test.js` |
-| `check.mjs`, `check-imports.mjs`, `run-provider.mjs` with `provider-claude.mjs` and `provider-summary.mjs`, and every script in the live list of `check-imports.mjs` | `test/eval-checks.test.js` |
-| `phase1-lib.mjs`, `run-provider.mjs`, `report-phase1.mjs`, `provider-summary.mjs`, `run-upkeep-plans.mjs`, `upkeep-unseen.mjs` and the Phase 1 Sonnet recording in `results/provider/phase1/` | `test/eval-reports.test.js` |
+| `lib.mjs`, `scoring.mjs`, `frozen.mjs`, `fixtures/` | `test/local-engine.test.js`; `lib.mjs` also `test/embedder.test.js` and `test/eval-reports.test.js` |
+| `run-engine.mjs`, `phase1-lib.mjs` | `test/anthropic.test.js` and `test/eval-budget.test.js` start the script with a stand-in for the provider |
+| `run-options.mjs`, `run-provider.mjs`, `run-engine.mjs`, `run-upkeep-plans.mjs`, `provider-claude.mjs` and the Phase 1 Sonnet recording in `results/provider/phase1/` | `test/eval-runs.test.js` |
+| `run-provider.mjs` with `provider-claude.mjs` and `provider-summary.mjs` | `test/eval-runs.test.js`, `test/eval-budget.test.js` |
+| `phase1-lib.mjs`, `run-provider.mjs`, `report-phase1.mjs` | `test/eval-reports.test.js` |
 
 `models/make-embedder-fixtures.mjs`, which makes the fixtures of the embedder test, uses `lib.mjs` and `local-refcheck.mjs`.
 

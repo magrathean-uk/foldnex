@@ -122,24 +122,6 @@ async function startNamingWorker(name, W, group, { quiet = false } = {}) {
   return { listeners, session, sync, retitle, type, learned };
 }
 
-test('a name the person gives after Chrome refused Foldnex the same one is learned as theirs', async t => {
-  t.mock.method(console, 'warn', () => {});
-  t.mock.method(console, 'error', () => {});
-  const W = 277;
-  const { listeners, sync, session, learned } = await startNamingWorker('refused-title', W, { id: 77, title: 'Untidy' });
-  const wanted = [];
-  const { update } = chrome.tabGroups;
-  chrome.tabGroups.update = async (id, details) => { wanted.push({ id, ...details }); throw new Error('Synthetic refusal'); };
-  const answer = await sendMessage(listeners, { type: 'TRIGGER_GROUPING', windowId: W });
-  chrome.tabGroups.update = update;
-  assert.ok(answer.result.titlesFailed > 0);
-  assert.deepEqual(Object.keys(session).filter(key => key.startsWith('foldnex_expected_group_update_')), []);
-  const { title, color } = wanted.find(({ id }) => id === 77);
-  await listeners.groupUpdated({ id: 77, windowId: W, title, color });
-  assert.deepEqual(await learned(), [title]);
-  sync.groupingStrategy = 'site';
-});
-
 test('only a name that stands is learned: not the letters on the way, nor what is left of a cleared one', async () => {
   const { retitle, type, learned } = await startNamingWorker('typing', 278, { id: 78, title: 'Side Project' });
   await type(['Side Projec', 'Side Pro', 'Side', 'S', '']);

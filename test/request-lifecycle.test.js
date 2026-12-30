@@ -48,43 +48,36 @@ function installProvider({ returnedTier }) {
   return { payloads, restore() { globalThis.fetch = original; } };
 }
 
-test('a dispatched HTTP 401 counts its plan request while recording no known usage', async () => {
-  installStorage();
+test('a plan request is counted in the usage ledger only when it was dispatched', async () => {
+  const unauthorised = async () => ({ ok: false, status: 401, async json() { return { error: { message: 'Synthetic authentication failure' } }; } });
+  const preflight = 'Preflight failures must not send HTTP requests';
+  const rows = [
+    { name: 'a dispatched HTTP 401, with no known usage', settings, respond: unauthorised, error: /HTTP 401/, sent: 1, calls: 1, unknownUsageCalls: 1 },
+    { name: 'OpenAI without a key', settings: { provider: 'openai' }, unsent: preflight, sent: 0, calls: 0 },
+    { name: 'Gemini without a key', settings: { provider: 'gemini_api' }, unsent: preflight, sent: 0, calls: 0 },
+    { name: 'an unsupported model setting', settings: { ...settings, openaiModel: 'gpt-5.5-pro' }, unsent: preflight, sent: 0, calls: 0 },
+    // Restored with the label pipeline's removal (D34): the same request seam now serves the plan.
+    { name: 'a signal aborted before dispatch', settings, signal: AbortSignal.abort(new Error('Synthetic cancellation')),
+      unsent: 'An aborted request must not be sent', error: /Synthetic cancellation/, sent: 0, calls: 0 }
+  ];
   const original = globalThis.fetch;
-  let requests = 0;
-  let dispatched = 0;
-  globalThis.fetch = async () => {
-    requests++;
-    return { ok: false, status: 401, async json() { return { error: { message: 'Synthetic authentication failure' } }; } };
-  };
-  try {
-    await assert.rejects(planWindowWithCloud(tabs(), 2, settings, { onDispatch: () => { dispatched++; } }), /HTTP 401/);
-    assert.equal(requests, 1);
-    assert.equal(dispatched, 1);
-    const cumulative = await readProviderUsageSummary();
-    assert.equal(cumulative.calls, 1);
-    assert.equal(cumulative.unknownUsageCalls, 1);
-  } finally { globalThis.fetch = original; }
-});
-
-test('missing credentials and unsupported model settings fail before dispatch and count zero calls', async () => {
-  const original = globalThis.fetch;
-  let requests = 0;
-  globalThis.fetch = async () => { requests++; assert.fail('Preflight failures must not send HTTP requests'); };
-  try {
-    for (const invalid of [
-      { provider: 'openai' },
-      { provider: 'gemini_api' },
-      { ...settings, openaiModel: 'gpt-5.5-pro' }
-    ]) {
-      installStorage();
-      let dispatched = 0;
-      await assert.rejects(planWindowWithCloud(tabs(), 2, invalid, { onDispatch: () => { dispatched++; } }));
-      assert.equal(dispatched, 0);
-      assert.equal((await readProviderUsageSummary()).calls, 0);
-    }
-    assert.equal(requests, 0);
-  } finally { globalThis.fetch = original; }
+  for (const row of rows) {
+    installStorage();
+    let requests = 0;
+    let dispatched = 0;
+    globalThis.fetch = async () => {
+      requests++;
+      return row.respond ? row.respond() : assert.fail(`${row.name}: ${row.unsent}`);
+    };
+    try {
+      await assert.rejects(planWindowWithCloud(tabs(), 2, row.settings, { signal: row.signal, onDispatch: () => { dispatched++; } }), row.error, row.name);
+      assert.equal(requests, row.sent, row.name);
+      assert.equal(dispatched, row.sent, row.name);
+      const cumulative = await readProviderUsageSummary();
+      assert.equal(cumulative.calls, row.calls, row.name);
+      if ('unknownUsageCalls' in row) assert.equal(cumulative.unknownUsageCalls, row.unknownUsageCalls, row.name);
+    } finally { globalThis.fetch = original; }
+  }
 });
 
 test('Priority off sends an explicit default tier and records the returned service tier', async () => {
@@ -97,23 +90,6 @@ test('Priority off sends an explicit default tier and records the returned servi
     assert.deepEqual(provider.payloads.map(payload => payload.service_tier), ['default', 'priority']);
     assert.deepEqual((await readProviderUsageSummary()).serviceTiers, { flex: 2 });
   } finally { provider.restore(); }
-});
-
-// Restored with the label pipeline's removal (D34): the same request seam now serves the plan.
-test('a signal aborted before dispatch sends no request and notifies no dispatch', async () => {
-  installStorage();
-  const original = globalThis.fetch;
-  let requests = 0;
-  let dispatches = 0;
-  globalThis.fetch = async () => { requests++; assert.fail('An aborted request must not be sent'); };
-  try {
-    const controller = new AbortController();
-    controller.abort(new Error('Synthetic cancellation'));
-    await assert.rejects(planWindowWithCloud(tabs(), 2, settings, { signal: controller.signal, onDispatch: () => { dispatches++; } }), /Synthetic cancellation/);
-    assert.equal(requests, 0);
-    assert.equal(dispatches, 0);
-    assert.equal((await readProviderUsageSummary()).calls, 0);
-  } finally { globalThis.fetch = original; }
 });
 
 test('a successful plan response arriving after the click cutoff still reaches the usage ledger', async () => {

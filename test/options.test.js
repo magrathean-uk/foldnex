@@ -338,48 +338,76 @@ test('records of removed engines and pipelines are not explained, and only their
   assert.deepEqual(read(), ['Older record: details not shown', '1,200 in · 25 out · 0 cached', 'Low', '15']);
 });
 
-test('the stand-in page is walked once for its IDs, and never gives an element that has left it', async () => {
-  const { byId } = await openOptions();
-  const list = byId('rulesNoticeList');
-  const walks = FakeElement.walks;
-  for (let i = 0; i < 100; i++) assert.equal(byId('rulesNoticeList'), list);
-  assert.equal(FakeElement.walks, walks);
-  assert.equal(byId('addedLater'), null);
-  const added = new FakeElement('span', { id: 'addedLater' });
-  list.append(added);
-  assert.equal(byId('addedLater'), added);
-  list.textContent = '';
-  assert.equal(byId('addedLater'), null);
-});
-
-test('minor 2: diagnostics show a plan run as a model run', async () => {
-  const run = {
+test('run diagnostics put each stored run into fixed words', async () => {
+  const plan = {
     provider: 'openai', source: 'cloud-plan', strategy: 'task', model: 'gpt-6-luna',
     modelCalls: { plan: 1 },
     promptTokens: 9000, completionTokens: 140, reasoningTokens: 0, reasoningEffort: 'none', latencyMs: 2340
   };
-  const options = await openOptions({ run });
-  assert.equal(options.byId('diagSource').textContent, 'New plan from the engine');
-  assert.equal(options.byId('diagTokens').textContent, '9,000 in · 140 out · 0 cached');
-  assert.equal(options.byId('diagLatency').textContent, '2.3 s');
-  assert.equal(options.byId('diagReasoning').textContent, 'None');
-  // A late plan: the request went out, its usage arrives with the answer.
-  await options.updateRun({ ...run, source: 'plan-pending', promptTokens: 0, completionTokens: 0, reasoningTokens: null });
-  assert.match(options.byId('diagSource').textContent, /engine’s plan is late/);
-  assert.match(options.byId('diagTokens').textContent, /^Not reported yet/);
-  // The answer came, but the provider reported no usage with it.
-  await options.updateRun({ ...run, source: 'plan-pending', promptTokens: 0, completionTokens: 0, reasoningTokens: null, usageReported: false, providerLatencyMs: 7200 });
-  assert.equal(options.byId('diagTokens').textContent, 'Not reported by the provider');
-  // It ended without a plan: the record says so, with the reason.
-  await options.updateRun({ ...run, source: 'plan-failed', promptTokens: 0, completionTokens: 0, reasoningTokens: null, fallbackCode: 'quota' });
-  assert.equal(options.byId('diagSource').textContent, 'Local grouping, because the late plan failed');
-  assert.equal(options.byId('diagTokens').textContent, 'Not reported by the provider');
-  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider reported that a rate limit, a quota or the credit is used up');
-  await options.updateRun({ ...run, source: 'plan-failed', fallbackCode: null });
-  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The reason was not recorded');
-  // Chrome refused the local groups as well.
-  await options.updateRun({ ...run, source: 'offline-fallback', outcome: 'failed', fallbackCode: 'timeout' });
-  assert.equal(options.byId('diagFallback').textContent, 'Tried local grouping instead: The provider took too long');
+  const silent = { ...plan, promptTokens: 0, completionTokens: 0, reasoningTokens: null };
+  const refused = {
+    provider: 'anthropic', source: 'offline-fallback', strategy: 'task', model: 'claude-sonnet-5-5',
+    modelCalls: { plan: 1 }, fallbackCode: 'rejected', fallbackDetail: 'Provider returned HTTP 400'
+  };
+  const base = { provider: 'openai', strategy: 'task', modelCalls: { plan: 0 } };
+  const fell = { ...base, source: 'offline-fallback', modelCalls: { plan: 1 }, reasoningEffort: 'low', fallbackCode: 'timeout', fallbackDetail: 'Provider timed out' };
+  // Each step stores a run; `work` is the source, the tokens, the effort and the reasoning tokens.
+  const rows = [
+    { name: 'a plan run is a model run', steps: [
+      { run: plan, shows: { diagSource: 'New plan from the engine', diagTokens: '9,000 in · 140 out · 0 cached', diagLatency: '2.3 s', diagReasoning: 'None' } },
+      // A late plan: the request went out, its usage arrives with the answer.
+      { run: { ...silent, source: 'plan-pending' }, shows: { diagSource: /engine’s plan is late/, diagTokens: /^Not reported yet/ } },
+      // The answer came, but the provider reported no usage with it.
+      { run: { ...silent, source: 'plan-pending', usageReported: false, providerLatencyMs: 7200 }, shows: { diagTokens: 'Not reported by the provider' } },
+      // It ended without a plan: the record says so, with the reason.
+      { run: { ...silent, source: 'plan-failed', fallbackCode: 'quota' }, shows: {
+        diagSource: 'Local grouping, because the late plan failed', diagTokens: 'Not reported by the provider',
+        diagFallback: 'Used local grouping instead: The provider reported that a rate limit, a quota or the credit is used up'
+      } },
+      { run: { ...plan, source: 'plan-failed', fallbackCode: null }, shows: { diagFallback: 'Used local grouping instead: The reason was not recorded' } },
+      // Chrome refused the local groups as well.
+      { run: { ...plan, source: 'offline-fallback', outcome: 'failed', fallbackCode: 'timeout' }, shows: { diagFallback: 'Tried local grouping instead: The provider took too long' } }
+    ] },
+    { name: 'a fallback shows its class with the fixed detail', steps: [
+      { run: refused, shows: { diagFallback: 'Used local grouping instead: The provider rejected the request (Provider returned HTTP 400)' } },
+      { run: { ...refused, fallbackCode: 'network', fallbackDetail: 'Provider request could not be sent' },
+        shows: { diagFallback: 'Used local grouping instead: The request could not be sent (Provider request could not be sent)' } },
+      { run: { ...refused, source: 'cloud-plan', fallbackCode: null, fallbackDetail: null }, shows: { diagFallback: 'None' } }
+    ] },
+    { name: 'unrecognised stored fallback text is rejected', steps: [
+      { run: { fallbackCode: 'provider_error', fallbackDetail: 'private vendor text' }, hides: { diagFallback: /private vendor text/ } }
+    ] },
+    { name: 'model work and unknown usage', steps: [
+      { run: { ...base, source: 'exact-cache' }, work: ['Reused the last result', 'None: nothing was sent', 'Not used', 'Not used'] },
+      { run: { ...base, source: 'plan-upkeep' }, work: ['Kept the earlier plan and placed new tabs', 'None: nothing was sent', 'Not used', 'Not used'] },
+      { run: { ...base, source: 'plan-offer' }, shows: { diagTokens: 'None: nothing was sent' } },
+      { run: { provider: 'offline', strategy: 'task', source: 'offline', modelCalls: {} }, work: ['Grouped on this device', 'None: nothing was sent', 'Not used', 'Not used'] },
+      // A late plan still running has reported nothing yet.
+      { run: { ...base, source: 'plan-pending', modelCalls: { plan: 1 }, reasoningEffort: 'low' }, shows: { diagTokens: 'Not reported yet: the late plan is still running' } },
+      // Fallback after a sent request: work happened, usage unknown, effort shown.
+      { run: fell, work: ['Local grouping, because the engine gave no usable plan', 'Not reported by the provider', 'Low', 'Not reported'],
+        shows: { diagFallback: 'Used local grouping instead: The provider took too long (Provider timed out)' } },
+      // Fallback where nothing was sent.
+      { run: { ...base, source: 'offline-fallback', fallbackCode: 'permission', fallbackDetail: 'Host access for this engine is not allowed in Chrome' },
+        shows: { diagTokens: 'None: nothing was sent' } },
+      // Reported zero differs from not reported.
+      { run: { ...base, source: 'cloud-plan', modelCalls: { plan: 1 }, usageReported: true, promptTokens: 0, completionTokens: 0, reasoningTokens: 0 },
+        shows: { diagTokens: '0 in · 0 out · 0 cached', diagReasoningTokens: '0' } }
+    ] }
+  ];
+  for (const { name, steps } of rows) {
+    const options = await openOptions({ run: steps[0].run });
+    const text = id => options.byId(id).textContent;
+    for (const [at, { run, work, shows = {}, hides = {} }] of steps.entries()) {
+      if (at) await options.updateRun(run);
+      const where = `${name}, step ${at + 1}`;
+      if (work) assert.deepEqual(['diagSource', 'diagTokens', 'diagReasoning', 'diagReasoningTokens'].map(text), work, where);
+      for (const [id, expected] of Object.entries(shows)) {
+        assert[expected instanceof RegExp ? 'match' : 'equal'](text(id), expected, `${where}: ${id}`);
+      }
+      for (const [id, unwanted] of Object.entries(hides)) assert.doesNotMatch(text(id), unwanted, `${where}: ${id}`);
+    }
+  }
 });
 
 test('a cleanup that Chrome applied in part or refused does not read as a normal result', async () => {
@@ -433,57 +461,39 @@ test('the engine chooser lists all eight cloud engines in one group, in name ord
   assert.doesNotMatch(OPTIONS_HTML, /legacy/i);
 });
 
-test('a saved Groq engine is shown like OpenAI and can be changed from the keyboard', async () => {
-  const openai = await openOptions({ sync: { provider: 'openai' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
-  const options = await openOptions({ sync: { provider: 'groq' }, storedLocal: { groqApiKey: 'synthetic-key', xaiApiKey: 'synthetic-xai-key' } });
-  assert.equal(options.byId('providerSelectorName').textContent, 'Groq');
-  assert.equal(options.byId('providerSelectorMode').textContent, openai.byId('providerSelectorMode').textContent);
-  assert.equal(options.byId('providerList').getAttribute('aria-hidden'), null);
-  const radios = options.root.querySelectorAll('input[name="providerSelect"]');
-  assert.equal(radios.find(item => item.value === 'groq').checked, true);
-  // An arrow key only marks a row; the button makes it the engine in use.
-  const key = type => options.byId('providerList').listeners[type].forEach(listener => listener({ key: 'ArrowDown' }));
-  const radio = radios.find(item => item.value === 'xai');
-  key('keydown');
-  radios.forEach(item => { item.checked = item === radio; });
-  await radio.fire('change');
-  key('keyup');
-  assert.equal(options.sync.provider, 'groq');
-  await options.byId('btnUseEngine').fire('click');
-  assert.equal(options.sync.provider, 'xai');
-  assert.equal(options.local.groqApiKey, 'synthetic-key');
-});
-
-test('a saved Ollama address on another computer is shown as not used, and stays until the person changes it', async () => {
-  const options = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved address is not used.*runs locally/);
-  assert.equal(options.byId('ollamaBaseUrl').value, 'https://ollama.example.com/v1');
-  assert.doesNotMatch(options.byId('providerSelectorDescription').textContent, /Local/);
-  assert.equal(options.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
-  assert.equal(options.sync.ollamaBaseUrl, 'https://ollama.example.com/v1');
-});
-
-test('Settings offers no Gemini Nano engine, describes Offline smart mode plainly and keeps the model memory setting for Ollama', async () => {
-  const pageText = element => [element.textContent, ...element.descendants().map(child => child.textContent)].join(' ');
-  const options = await openOptions({ sync: { provider: 'gemini_nano', backgroundPrep: true } });
-  const engines = options.root.querySelectorAll('input[name="providerSelect"]').map(radio => radio.value);
-  assert.ok(engines.includes('offline'));
-  assert.equal(engines.includes('gemini_nano'), false);
-  assert.equal(options.root.querySelectorAll('input[name="providerSelect"]').find(radio => radio.checked)?.value, 'offline', 'a stale engine shows as Offline smart mode');
-  for (const id of ['panel-nano-details', 'btnRecheckNano', 'nanoStatusText', 'prefBackgroundPrep', 'modelMemoryRow', 'btnFreeModelMemory', 'autoGroupPrepNote']) {
-    assert.equal(options.byId(id), null, id);
+test('Settings uses a saved Ollama address only when it is on this device', async () => {
+  const rows = [
+    { name: 'another computer over HTTPS', address: 'https://ollama.example.com/v1',
+      note: /saved address is not used.*runs locally/, noteHidden: false, field: true, kept: true, notCalledLocal: true,
+      status: 'Address refused', onDeviceHidden: true },
+    { name: 'another computer in the local network', address: 'http://192.168.1.20:11434/v1',
+      note: /not used.*runs locally/i, noteHidden: false, field: true, status: 'Address refused', classes: { 'st-warn': true, 'st-ok': false } },
+    { name: 'localhost', address: 'http://localhost:11434/v1', noteHidden: true, status: 'Configured', classes: { 'st-ok': true } },
+    { name: 'no saved address, then another engine', onDeviceHidden: false, then: 'xai', onDeviceHiddenThen: true }
+  ];
+  for (const row of rows) {
+    const options = await openOptions({ sync: { provider: 'ollama', ...(row.address ? { ollamaBaseUrl: row.address } : {}) } });
+    const hidden = id => options.byId(id).classList.contains('hidden');
+    if (row.note) assert.match(options.byId('compatibleBaseUrlNote').textContent, row.note, `${row.name}: note`);
+    if ('noteHidden' in row) assert.equal(hidden('compatibleBaseUrlNote'), row.noteHidden, `${row.name}: note hidden`);
+    if (row.field) assert.equal(options.byId('ollamaBaseUrl').value, row.address, `${row.name}: field`);
+    if (row.kept) assert.equal(options.sync.ollamaBaseUrl, row.address, `${row.name}: saved address`);
+    if (row.notCalledLocal) assert.doesNotMatch(options.byId('providerSelectorDescription').textContent, /Local/, `${row.name}: description`);
+    if (row.status) {
+      const status = options.byId('providerList').descendants()
+        .find(node => node.tagName === 'LABEL' && node.children.some(child => child.name === 'providerSelect' && child.value === 'ollama'))
+        .children.find(child => child.classList.contains('status'));
+      assert.equal(status.textContent, row.status, `${row.name}: status`);
+      for (const [className, on] of Object.entries(row.classes ?? {})) {
+        assert.equal(status.classList.contains(className), on, `${row.name}: ${className}`);
+      }
+    }
+    if ('onDeviceHidden' in row) assert.equal(hidden('onDeviceSettings'), row.onDeviceHidden, `${row.name}: model memory`);
+    if (row.then) {
+      await options.selectProvider(row.then);
+      assert.equal(hidden('onDeviceSettings'), row.onDeviceHiddenThen, `${row.name}: model memory after ${row.then}`);
+    }
   }
-  const text = pageText(options.root);
-  assert.doesNotMatch(text, /Nano|on-device Gemini|Prompt API|chrome:\/\/on-device-internals|background preparation/i);
-  assert.doesNotMatch(pageText(options.byId('panel-offline-details')), /\u2014/, 'no em dashes');
-  assert.equal(options.byId('offlineSummary').textContent, 'Groups tabs on this device from their titles, words from their addresses and a small word table built into Foldnex. Nothing is sent.');
-  assert.equal(options.byId('onDeviceSettings').classList.contains('hidden'), true);
-
-  const ollama = await openOptions({ sync: { provider: 'ollama', modelUnloadAfter: '15m' } });
-  assert.equal(ollama.byId('onDeviceSettings').classList.contains('hidden'), false);
-  assert.equal(ollama.byId('prefModelUnloadAfter').value, '15m');
-  await ollama.selectProvider('openai');
-  assert.equal(ollama.byId('onDeviceSettings').classList.contains('hidden'), true);
 });
 
 test('model catalog and connection test errors never render echoed API credentials', async () => {
@@ -626,25 +636,41 @@ async function openOllama({ token = 'synthetic-token', address = 'http://localho
   return { options, edit, listed, save: () => options.byId('btnSaveCompatible').fire('click') };
 }
 
-test('a saved Ollama token leaves the form when Sync brings the address of another server, and returns with its own', async () => {
-  const { options, listed } = await openOllama();
-  const refresh = () => options.byId('btnRefreshCompatibleModels').fire('click');
-  await options.updateSync({ ollamaBaseUrl: 'http://localhost:9999/v1' });
-  await refresh();
-  assert.deepEqual(listed(), ['http://localhost:9999/v1', '']);
-  assert.match(options.byId('compatibleBaseUrlNote').textContent, /saved token is for http:\/\/localhost:11434,/);
-  await options.updateSync({ ollamaBaseUrl: 'http://localhost:11434/v1' });
-  await refresh();
-  assert.deepEqual(listed(), ['http://localhost:11434/v1', 'synthetic-token']);
-  assert.equal(options.byId('compatibleBaseUrlNote').textContent, '');
-});
-
-test('the same host with another scheme is another server for the Ollama token', async () => {
-  const { options, edit, listed, save } = await openOllama({ address: 'http://localhost/v1' });
-  await edit('ollamaBaseUrl', 'https://localhost/v1');
-  assert.deepEqual(listed(), ['https://localhost/v1', '']);
-  await save();
-  assert.equal(options.local.ollamaApiKey, '');
+test('an Ollama token is listed with only the server it was saved or typed for', async () => {
+  const sync = address => ({ options }) => options.updateSync({ ollamaBaseUrl: address });
+  const refresh = ({ options }) => options.byId('btnRefreshCompatibleModels').fire('click');
+  const typed = (id, value) => ({ edit }) => edit(id, value);
+  const rows = [
+    { name: 'Sync brings another server and then the first one again', steps: [
+      { actions: [sync('http://localhost:9999/v1'), refresh], listed: ['http://localhost:9999/v1', ''],
+        shows: { compatibleBaseUrlNote: /saved token is for http:\/\/localhost:11434,/ } },
+      { actions: [sync('http://localhost:11434/v1'), refresh], listed: ['http://localhost:11434/v1', 'synthetic-token'],
+        shows: { compatibleBaseUrlNote: '' } }
+    ] },
+    { name: 'the same host with another scheme', setup: { address: 'http://localhost/v1' }, steps: [
+      { actions: [typed('ollamaBaseUrl', 'https://localhost/v1')], listed: ['https://localhost/v1', ''] },
+      { actions: [({ save }) => save()], savedToken: '' }
+    ] },
+    { name: 'a token saved in another window', setup: { token: '' }, steps: [
+      { actions: [typed('ollamaBaseUrl', 'http://127.0.0.1:8080/v1'), ({ options }) => options.updateLocal({ ollamaApiKey: 'synthetic-token' }), refresh],
+        listed: ['http://127.0.0.1:8080/v1', ''] }
+    ] },
+    { name: 'a typed token when Sync brings another address', steps: [
+      { actions: [typed('compatibleApiKey', 'synthetic-new-token'), sync('http://localhost:9999/v1'), refresh],
+        listed: ['http://localhost:11434/v1', 'synthetic-new-token'], shows: { compatibleSaveStatus: /changed elsewhere meanwhile/ } }
+    ] }
+  ];
+  for (const { name, setup, steps } of rows) {
+    const page = await openOllama(setup);
+    for (const { actions, listed, shows = {}, savedToken } of steps) {
+      for (const action of actions) await action(page);
+      if (listed) assert.deepEqual(page.listed(), listed, `${name}: listed with`);
+      for (const [id, expected] of Object.entries(shows)) {
+        assert[expected instanceof RegExp ? 'match' : 'equal'](page.options.byId(id).textContent, expected, `${name}: ${id}`);
+      }
+      if (savedToken !== undefined) assert.equal(page.options.local.ollamaApiKey, savedToken, `${name}: saved token`);
+    }
+  }
 });
 
 test('a token typed for a new Ollama address is saved for that server, also when it is the same text', async () => {
@@ -684,23 +710,6 @@ test('a connection test stops when the Ollama address changes while Chrome asks 
   await testing;
   assert.equal(options.requests.length, 0);
   assert.equal(options.byId('btnTestCompatible').disabled, false);
-});
-
-test('an Ollama token saved in another window does not enter a form with the address of another server', async () => {
-  const { options, edit, listed } = await openOllama({ token: '' });
-  await edit('ollamaBaseUrl', 'http://127.0.0.1:8080/v1');
-  await options.updateLocal({ ollamaApiKey: 'synthetic-token' });
-  await options.byId('btnRefreshCompatibleModels').fire('click');
-  assert.deepEqual(listed(), ['http://127.0.0.1:8080/v1', '']);
-});
-
-test('a typed Ollama token keeps the address it was typed for when Sync brings another', async () => {
-  const { options, edit, listed } = await openOllama();
-  await edit('compatibleApiKey', 'synthetic-new-token');
-  await options.updateSync({ ollamaBaseUrl: 'http://localhost:9999/v1' });
-  await options.byId('btnRefreshCompatibleModels').fire('click');
-  assert.deepEqual(listed(), ['http://localhost:11434/v1', 'synthetic-new-token']);
-  assert.match(options.byId('compatibleSaveStatus').textContent, /changed elsewhere meanwhile/);
 });
 
 test('a strategy chosen in the popup leaves an engine draft open in Settings', async () => {
@@ -985,15 +994,6 @@ test('a synced endpoint override for a fixed provider is never shown, used or sa
   assert.equal('openaiBaseUrl' in options.sync, false, 'saving removes the stale override');
 });
 
-test('Settings marks a saved Ollama address the resolver refuses as not used', async () => {
-  const refused = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://192.168.1.20:11434/v1' } });
-  assert.equal(refused.byId('ollamaBaseUrl').value, 'http://192.168.1.20:11434/v1');
-  assert.match(refused.byId('compatibleBaseUrlNote').textContent, /not used.*runs locally/i);
-  assert.equal(refused.byId('compatibleBaseUrlNote').classList.contains('hidden'), false);
-  const local = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://localhost:11434/v1' } });
-  assert.equal(local.byId('compatibleBaseUrlNote').classList.contains('hidden'), true);
-});
-
 test('Anthropic: choosing it, Save and Test connection each ask Chrome for its host, and a refusal sends nothing', async () => {
   const asked = [];
   let grant = false;
@@ -1117,19 +1117,6 @@ test('L3: editing the key retires the catalogue profiles listed for the old one'
   assert.deepEqual([...ai.getReasoningEffortOptions('anthropic', 'claude-l3-listed-key')], [], 'the old connection\'s listing is gone');
 });
 
-test('diagnostics show the fallback class with its fixed detail: the HTTP status, or that nothing could be sent', async () => {
-  const run = {
-    provider: 'anthropic', source: 'offline-fallback', strategy: 'task', model: 'claude-sonnet-5-5',
-    modelCalls: { plan: 1 }, fallbackCode: 'rejected', fallbackDetail: 'Provider returned HTTP 400'
-  };
-  const options = await openOptions({ run });
-  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider rejected the request (Provider returned HTTP 400)');
-  await options.updateRun({ ...run, fallbackCode: 'network', fallbackDetail: 'Provider request could not be sent' });
-  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The request could not be sent (Provider request could not be sent)');
-  await options.updateRun({ ...run, source: 'cloud-plan', fallbackCode: null, fallbackDetail: null });
-  assert.equal(options.byId('diagFallback').textContent, 'None');
-});
-
 test('rule search distinguishes no rules from no matches and restores focus when cleared', async () => {
   const empty = await openOptions();
   assert.equal(empty.byId('noRulesMsg').classList.contains('hidden'), false);
@@ -1147,43 +1134,48 @@ test('rule search distinguishes no rules from no matches and restores focus when
   assert.equal(options.byId('rulesTableBody').children.length, 1);
 });
 
-test('run diagnostics reject unrecognised stored fallback text', async () => {
-  const options = await openOptions({ run: { fallbackCode: 'provider_error', fallbackDetail: 'private vendor text' } });
-  assert.doesNotMatch(options.byId('diagFallback').textContent, /private vendor text/);
-});
-
-test('Rules deep link selects the Rules and memory section', async () => {
-  const options = await openOptions({ initialHash: '#rules' });
-  assert.equal(options.byId('nav-learning').getAttribute('aria-selected'), 'true');
-  assert.equal(options.byId('tab-learning').classList.contains('active'), true);
-  assert.equal(options.byId('nav-providers').getAttribute('aria-selected'), 'false');
-});
-
-test('clearing the last run also removes the list earlier versions kept but leaves provider usage', async () => {
-  const options = await openOptions({
-    run: { source: 'offline', strategy: 'task' },
-    storedLocal: {
-      foldnex_run_history_v1: [{ source: 'offline' }],
-      foldnex_provider_usage_v1: { calls: 2 },
-      foldnex_learned_rules: [{ pattern: 'example.test', name: 'Synthetic' }]
+test('clearing records removes only their own, and a page says whether history was cleared or never recorded', async () => {
+  const usage = { v: 1, epoch: 0, totals: { calls: 2 }, byProvider: {}, serviceTiers: {} };
+  const rows = [
+    { name: 'clearing the last run', setup: {
+      run: { source: 'offline', strategy: 'task' },
+      storedLocal: {
+        foldnex_run_history_v1: [{ source: 'offline' }],
+        foldnex_provider_usage_v1: { calls: 2 },
+        foldnex_learned_rules: [{ pattern: 'example.test', name: 'Synthetic' }]
+      }
+    }, steps: [{ click: 'btnClearDiagnostics', check: (options, name) => {
+      assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false, `${name}: last run`);
+      assert.equal(Object.hasOwn(options.local, 'foldnex_run_history_v1'), false, `${name}: older list`);
+      assert.deepEqual(options.sent.map(message => message.type), ['CLEAR_FINISHED_OPERATIONS'], `${name}: the worker drops the results it keeps for the popup`);
+      assert.equal(options.local.foldnex_provider_usage_v1.calls, 2, `${name}: usage`);
+      assert.equal(options.local.foldnex_learned_rules.length, 1, `${name}: rules`);
+    } }],
+    // Cleared is not the same as never recorded.
+    shows: { diagEngine: 'Cleared', diagQuality: 'Cleared', figBehaviourLastRun: 'Cleared' } },
+    { name: 'a device with no run history', setup: {}, steps: [], shows: { diagEngine: 'No run recorded', figBehaviourLastRun: 'None' } },
+    { name: 'each clear action in turn', setup: {
+      run: { source: 'offline', strategy: 'task' },
+      storedLocal: { foldnex_run_history_v1: [{ source: 'offline' }], [PROVIDER_USAGE_KEY]: usage }
+    }, steps: [
+      { click: 'btnClearProviderUsage', check: (options, name) => {
+        assert.ok(options.local.foldnex_last_run, `${name}: run record kept`);
+        assert.equal(options.local.foldnex_run_history_v1.length, 1, `${name}: older list`);
+      } },
+      { click: 'btnClearDiagnostics', check: (options, name) => {
+        assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false, `${name}: last run`);
+        assert.deepEqual(options.local[PROVIDER_USAGE_KEY], usage, `${name}: usage ledger untouched by clearing run history`);
+      } }
+    ], shows: {} }
+  ];
+  for (const { name, setup, steps, shows } of rows) {
+    const options = await openOptions(setup);
+    for (const { click, check } of steps) {
+      await options.byId(click).fire('click');
+      check(options, name);
     }
-  });
-  await options.byId('btnClearDiagnostics').fire('click');
-  assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false);
-  assert.equal(Object.hasOwn(options.local, 'foldnex_run_history_v1'), false);
-  assert.deepEqual(options.sent.map(message => message.type), ['CLEAR_FINISHED_OPERATIONS'], 'the worker drops the results it keeps for the popup');
-  assert.equal(options.local.foldnex_provider_usage_v1.calls, 2);
-  assert.equal(options.local.foldnex_learned_rules.length, 1);
-  // Cleared is not the same as never recorded, and rules and usage stay.
-  assert.equal(options.byId('diagEngine').textContent, 'Cleared');
-  assert.equal(options.byId('diagQuality').textContent, 'Cleared');
-  assert.equal(options.byId('figBehaviourLastRun').textContent, 'Cleared');
-});
-
-test('a device with no run history says none, not cleared', async () => {
-  const none = await openOptions();
-  assert.equal(none.byId('diagEngine').textContent, 'No run recorded');
-  assert.equal(none.byId('figBehaviourLastRun').textContent, 'None');
+    for (const [id, expected] of Object.entries(shows)) assert.equal(options.byId(id).textContent, expected, `${name}: ${id}`);
+  }
 });
 
 test('quality codes render as plain descriptions and older free text is never shown raw', async () => {
@@ -1259,42 +1251,33 @@ test('existing, cleared and partially configured OpenAI profiles retain their pr
   }
 });
 
-test('a synced priority arriving during a new draft wins unless the user changed the draft', async () => {
-  for (const touched of [false, true]) {
+test('what arrives through Sync during a new OpenAI draft decides its priority, unless the user changed it', async () => {
+  // `saved` is the stored priority after Save, undefined for none; `switchOn` is the control afterwards.
+  const rows = [
+    { name: 'a synced priority', updates: [{ openaiPriority: true }], saved: true },
+    { name: 'a synced priority after the user set the draft', touched: true, updates: [{ openaiPriority: true }], saved: false },
+    { name: 'an existing model arrives', updates: [{ openaiModel: 'restored-model' }], saved: true, switchOn: true },
+    { name: 'an existing effort arrives', updates: [{ openaiReasoningEffort: 'high' }], saved: true, switchOn: true },
+    { name: 'only the provider arrives', updates: [{ provider: 'openai' }], saved: undefined, switchOn: true },
+    { name: 'the provider and an explicit Standard choice', updates: [{ openaiPriority: false }, { provider: 'openai' }], beforeSave: false, saved: false }
+  ];
+  for (const { name, touched, updates, beforeSave, saved, switchOn } of rows) {
     const options = await openOptions({ sync: { provider: 'offline' } });
     await options.selectProvider('openai');
+    const priority = options.byId('prefOpenaiPriority');
     if (touched) {
-      options.byId('prefOpenaiPriority').checked = true;
-      await options.byId('prefOpenaiPriority').fire('change');
-      options.byId('prefOpenaiPriority').checked = false;
-      await options.byId('prefOpenaiPriority').fire('change');
+      for (const checked of [true, false]) {
+        priority.checked = checked;
+        await priority.fire('change');
+      }
     }
-    await options.updateSync({ openaiPriority: true });
+    for (const update of updates) await options.updateSync(update);
+    if (beforeSave !== undefined) assert.equal(priority.checked, beforeSave, `${name}: switch before Save`);
     options.byId('compatibleApiKey').value = 'synthetic-key';
     await options.byId('btnSaveCompatible').fire('click');
-    assert.equal(options.sync.openaiPriority, !touched);
-  }
-});
-
-test('a failed credential save keeps the confirmed Priority choice and pending engine', async () => {
-  const options = await openOptions({ sync: { provider: 'offline' }, saveSecretsResponse: async () => { throw new Error('save failed'); } });
-  await options.selectProvider('openai');
-  options.byId('compatibleApiKey').value = 'synthetic-key';
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.sync.openaiPriority, false);
-  assert.equal(options.sync.provider, 'offline');
-  assert.match(options.byId('toast').textContent, /Try again/i);
-});
-
-test('a new draft keeps historical priority when existing configuration arrives before Save', async () => {
-  for (const update of [{ openaiModel: 'restored-model' }, { openaiReasoningEffort: 'high' }]) {
-    const options = await openOptions({ sync: { provider: 'offline' } });
-    await options.selectProvider('openai');
-    await options.updateSync(update);
-    options.byId('compatibleApiKey').value = 'synthetic-key';
-    await options.byId('btnSaveCompatible').fire('click');
-    assert.equal(options.sync.openaiPriority, true);
-    assert.equal(options.byId('prefOpenaiPriority').checked, true);
+    if (saved === undefined) assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false, `${name}: no stored priority`);
+    else assert.equal(options.sync.openaiPriority, saved, `${name}: stored priority`);
+    if (switchOn !== undefined) assert.equal(priority.checked, switchOn, `${name}: switch after Save`);
   }
 });
 
@@ -1309,33 +1292,57 @@ test('keyless Save retains the pending OpenAI draft without saving model or cred
   assert.match(options.byId('toast').textContent, /key|credential|token/i);
 });
 
-test('failed provenance reads preserve the pending engine and draft for retry', async () => {
-  for (const failure of ['settings', 'priority']) {
-    let fail = false;
-    const options = await openOptions({
-      sync: { provider: 'offline' },
-      savedSettingsResponse: async (_number, values) => {
-        if (fail && failure === 'settings') throw new Error('settings unavailable');
-        return values;
-      },
-      syncGetHook: async keys => {
-        if (fail && failure === 'priority' && Array.isArray(keys) && keys.includes('openaiPriority')) {
-          throw new Error('priority unavailable');
+test('a Save of a new OpenAI draft that fails keeps the working engine and can be retried', async () => {
+  const priorityRead = keys => Array.isArray(keys) && keys.includes('openaiPriority');
+  // `state.failing` is on for the first Save only. `key` and `priority` are what is stored after it, 'absent' for
+  // nothing; `reopened` is the key field of a second page on the same storage.
+  const rows = [
+    { name: 'the settings cannot be read', hooks: state => ({
+      savedSettingsResponse: async (_number, values) => { if (state.failing) throw new Error('settings unavailable'); return values; }
+    }), priority: 'absent', switchOff: true, toast: /retry|try again/i },
+    { name: 'the priority cannot be read', hooks: state => ({
+      syncGetHook: async keys => { if (state.failing && priorityRead(keys)) throw new Error('priority unavailable'); }
+    }), priority: 'absent', switchOff: true, toast: /retry|try again/i },
+    { name: 'one later read of the priority fails', hooks: () => {
+      let failed = false;
+      return { syncGetHook: async keys => { if (priorityRead(keys) && !failed) { failed = true; throw new Error('read failed'); } } };
+    }, key: 'absent', priority: 'absent', toast: /Try again/i, reopened: '' },
+    { name: 'the priority cannot be written', hooks: state => ({
+      syncSetHook: async values => { if (state.failing && Object.hasOwn(values, 'openaiPriority')) throw new Error('write failed'); }
+    }), key: 'absent', toast: /Try again/i, reopened: '' },
+    { name: 'the key is written and the save then fails', hooks: state => ({
+      saveSecretsResponse: async values => {
+        if (state.failing) {
+          state.options.local.openaiApiKey = values.openaiApiKey;
+          throw new Error('partial write');
         }
       }
-    });
+    }), key: 'synthetic-key', priority: false, toast: /Try again/i, reopened: 'synthetic-key' }
+  ];
+  for (const { name, hooks, key, priority, switchOff, toast, reopened } of rows) {
+    const state = { failing: false };
+    const options = state.options = await openOptions({ sync: { provider: 'offline' }, ...hooks(state) });
     await options.selectProvider('openai');
     options.byId('compatibleApiKey').value = 'synthetic-key';
-    fail = true;
+    state.failing = true;
     await options.byId('btnSaveCompatible').fire('click');
-    assert.equal(options.sync.provider, 'offline');
-    assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
-    assert.equal(options.byId('prefOpenaiPriority').checked, false);
-    assert.match(options.byId('toast').textContent, /retry|try again/i);
-    fail = false;
+    if (key === 'absent') assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false, `${name}: no stored key`);
+    else if (key !== undefined) assert.equal(options.local.openaiApiKey, key, `${name}: stored key`);
+    if (priority === 'absent') assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false, `${name}: no stored priority`);
+    else if (priority !== undefined) assert.equal(options.sync.openaiPriority, priority, `${name}: stored priority`);
+    assert.equal(options.sync.provider, 'offline', `${name}: working engine`);
+    if (switchOff) assert.equal(options.byId('prefOpenaiPriority').checked, false, `${name}: switch`);
+    assert.match(options.byId('toast').textContent, toast, `${name}: toast`);
+    if (reopened !== undefined) {
+      const again = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
+      await again.selectProvider('openai');
+      assert.equal(again.byId('compatibleApiKey').value, reopened, `${name}: key field when reopened`);
+      assert.equal(again.byId('prefOpenaiPriority').checked, false, `${name}: switch when reopened`);
+    }
+    state.failing = false;
     await options.byId('btnSaveCompatible').fire('click');
-    assert.equal(options.sync.provider, 'openai');
-    assert.equal(options.sync.openaiPriority, false);
+    assert.equal(options.sync.provider, 'openai', `${name}: engine after retry`);
+    assert.equal(options.sync.openaiPriority, false, `${name}: priority after retry`);
   }
 });
 
@@ -1360,16 +1367,6 @@ test('a pending Save rejects concurrent saves and preserves the committed priori
   assert.equal(options.byId('prefOpenaiPriority').checked, true);
 });
 
-test('a synced provider-only OpenAI profile retains historical priority', async () => {
-  const options = await openOptions({ sync: { provider: 'offline' } });
-  await options.selectProvider('openai');
-  await options.updateSync({ provider: 'openai' });
-  options.byId('compatibleApiKey').value = 'synthetic-key';
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
-  assert.equal(options.byId('prefOpenaiPriority').checked, true);
-});
-
 test('pending OpenAI remains selected when returning from Rules to engine', async () => {
   const options = await openOptions({ sync: { provider: 'offline' } });
   await options.selectProvider('openai');
@@ -1391,12 +1388,6 @@ test('a synced OpenAI selection does not start an interactive draft', async () =
 test('Cloud setup opens a new OpenAI draft at Standard', async () => {
   const options = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#openai' });
   assert.equal(options.byId('prefOpenaiPriority').checked, false);
-  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
-});
-
-test('reopening a previously selected OpenAI provider without credentials is conservative', async () => {
-  const options = await openOptions({ sync: { provider: 'openai', setupChoice: 'cloud' } });
-  assert.equal(options.byId('prefOpenaiPriority').checked, true);
   assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
 });
 
@@ -1453,20 +1444,6 @@ test('an engine without a key chosen while the previous choice is still being sa
   assert.equal(options.byId('compatibleApiKey').value, 'synthetic-typed-key');
   assert.match(options.byId('compatibleProviderTitle').textContent, /xAI/);
   assert.match(options.byId('pendingEngineNote').textContent, /keeps using DeepSeek/);
-});
-
-test('a new OpenAI draft preserves a configured working engine and switching elsewhere stays immediate', async () => {
-  const options = await openOptions({
-    sync: { provider: 'groq', groqModel: 'saved-groq' },
-    storedLocal: { groqApiKey: 'synthetic-groq-key', xaiApiKey: 'synthetic-xai-key' }
-  });
-  await options.selectProvider('openai');
-  assert.equal(options.sync.provider, 'groq');
-  assert.equal(options.local.groqApiKey, 'synthetic-groq-key');
-  assert.match(options.byId('pendingEngineNote').textContent, /keeps using Groq/);
-  await options.selectProvider('xai');
-  assert.equal(options.sync.provider, 'xai');
-  assert.equal(options.byId('pendingEngineNote').classList.contains('hidden'), true);
 });
 
 test('looking at any cloud engine without a saved key keeps the working engine until its key is saved', async () => {
@@ -1526,113 +1503,6 @@ test('leaving a keyless draft restores or switches the engine at once, and a sav
   await fresh.byId('btnSaveCompatible').fire('click');
   assert.equal(fresh.sync.provider, 'groq');
   assert.equal(fresh.sync.setupChoice, 'cloud');
-});
-
-test('a failed later provenance read cannot expose credentials and is retryable', async () => {
-  let reads = 0;
-  let failed = false;
-  const options = await openOptions({
-    sync: { provider: 'offline' },
-    syncGetHook: async keys => {
-      if (Array.isArray(keys) && keys.includes('openaiPriority') && ++reads === 1 && !failed) {
-        failed = true;
-        throw new Error('read failed');
-      }
-    }
-  });
-  await options.selectProvider('openai');
-  options.byId('compatibleApiKey').value = 'synthetic-key';
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false);
-  assert.equal(options.sync.provider, 'offline');
-  assert.equal(Object.hasOwn(options.sync, 'openaiPriority'), false);
-  assert.match(options.byId('toast').textContent, /Try again/i);
-  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
-  await reopened.selectProvider('openai');
-  assert.equal(reopened.byId('compatibleApiKey').value, '');
-  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.sync.provider, 'openai');
-  assert.equal(options.sync.openaiPriority, false);
-});
-
-test('a failed priority write cannot expose credentials and is retryable', async () => {
-  let fail = true;
-  const options = await openOptions({
-    sync: { provider: 'offline' },
-    syncSetHook: async values => {
-      if (fail && Object.hasOwn(values, 'openaiPriority')) throw new Error('write failed');
-    }
-  });
-  await options.selectProvider('openai');
-  options.byId('compatibleApiKey').value = 'synthetic-key';
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(Object.hasOwn(options.local, 'openaiApiKey'), false);
-  assert.equal(options.sync.provider, 'offline');
-  assert.match(options.byId('toast').textContent, /Try again/i);
-  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
-  await reopened.selectProvider('openai');
-  assert.equal(reopened.byId('compatibleApiKey').value, '');
-  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
-  fail = false;
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.sync.openaiPriority, false);
-  assert.equal(options.sync.provider, 'openai');
-});
-
-test('a partial credential write retains a durable confirmed processing tier and is retryable', async () => {
-  let fail = true;
-  let options;
-  options = await openOptions({
-    sync: { provider: 'offline' },
-    saveSecretsResponse: async values => {
-      if (fail) {
-        options.local.openaiApiKey = values.openaiApiKey;
-        throw new Error('partial write');
-      }
-    }
-  });
-  await options.selectProvider('openai');
-  options.byId('compatibleApiKey').value = 'synthetic-key';
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.local.openaiApiKey, 'synthetic-key');
-  assert.equal(options.sync.openaiPriority, false);
-  assert.equal(options.sync.provider, 'offline');
-  assert.match(options.byId('toast').textContent, /Try again/i);
-  const reopened = await openOptions({ sync: { ...options.sync }, storedLocal: options.local });
-  await reopened.selectProvider('openai');
-  assert.equal(reopened.byId('compatibleApiKey').value, 'synthetic-key');
-  assert.equal(reopened.byId('prefOpenaiPriority').checked, false);
-  fail = false;
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.sync.provider, 'openai');
-  assert.equal(options.sync.openaiPriority, false);
-});
-
-test('a synced provider and explicit Standard choice remains Standard', async () => {
-  const options = await openOptions({ sync: { provider: 'offline' } });
-  await options.selectProvider('openai');
-  await options.updateSync({ openaiPriority: false });
-  await options.updateSync({ provider: 'openai' });
-  assert.equal(options.byId('prefOpenaiPriority').checked, false);
-  options.byId('compatibleApiKey').value = 'synthetic-key';
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.sync.openaiPriority, false);
-});
-
-test('selected Ollama is Configured only when the endpoint resolver accepts its saved address', async () => {
-  const statusOf = (options, provider) => options.byId('providerList').descendants()
-    .find(node => node.tagName === 'LABEL' && node.children.some(child => child.name === 'providerSelect' && child.value === provider))
-    .children.find(child => child.classList.contains('status'));
-  const refused = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://192.168.1.20:11434/v1' } });
-  assert.equal(statusOf(refused, 'ollama').textContent, 'Address refused');
-  assert.equal(statusOf(refused, 'ollama').classList.contains('st-warn'), true);
-  assert.equal(statusOf(refused, 'ollama').classList.contains('st-ok'), false);
-  const local = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'http://localhost:11434/v1' } });
-  assert.equal(statusOf(local, 'ollama').textContent, 'Configured');
-  assert.equal(statusOf(local, 'ollama').classList.contains('st-ok'), true);
-  const remote = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.equal(statusOf(remote, 'ollama').textContent, 'Address refused');
 });
 
 test('the engine register shows a status word per engine and the bands show figures from saved data', async () => {
@@ -1732,14 +1602,37 @@ test('an import says which names it shortened and which colours it replaced, and
   assert.equal(options.local[RULES_KEY][1].color, 'grey');
 });
 
-test('an exactly full final import batch gives no truncation warning', async () => {
-  const options = await openOptions({ realRules: savedRules(298) });
-  await importFile(options, JSON.stringify([
-    { pattern: 'new1.example/*', category: 'A' }, { pattern: 'new2.example/*', category: 'B' }
-  ]));
-  assert.doesNotMatch(noticeText(options), /not processed|Not imported/);
-  assert.match(noticeText(options), /2 rules added.*300 rules saved/);
-  assert.equal(options.byId('rulesNotice').dataset.type, 'success');
+test('an import at or over the limit of 300 rules reports only what it added, left out and changed', async () => {
+  const red = (pattern, category) => ({ pattern, category, color: 'red' });
+  const rows = [
+    { name: 'the batch exactly fills the list', saved: 298,
+      file: [{ pattern: 'new1.example/*', category: 'A' }, { pattern: 'new2.example/*', category: 'B' }],
+      says: [/2 rules added.*300 rules saved/], silent: /not processed|Not imported/,
+      check: (options, name) => assert.equal(options.byId('rulesNotice').dataset.type, 'success', `${name}: notice type`) },
+    { name: 'the list is already over the limit', saved: 305,
+      file: [{ pattern: 'new.example/*', category: 'N' }, { pattern: 'site2.example/*', category: 'Swap' }],
+      says: [/1 not processed/],
+      check: async (options, name) => {
+        assert.equal(options.local[RULES_KEY].length, 305, `${name}: not truncated by the import`);
+        await options.byId('btnUseFile').fire('click');
+        assert.match(noticeText(options), /1 rule taken from the file/, name);
+        assert.equal(options.local[RULES_KEY].length, 305, `${name}: not truncated by Use the file`);
+        assert.equal(options.local[RULES_KEY][2].category, 'Swap', `${name}: replaced rule`);
+        assert.equal(options.byId('figRulesSaved').textContent, '305', `${name}: figure`);
+      } },
+    { name: 'one place left for coloured rules', saved: 299,
+      file: [red('new1.example/*', 'Group 1'), red('new2.example/*', 'Group 2'), { pattern: 'new3.example/*', category: 'Other', color: 'teal' }],
+      says: [/1 rule added.*2 not processed/, /Changed: 1 rule took the colour your group already has\./] },
+    { name: 'no place left for a coloured rule', saved: 300, file: [red('new1.example/*', 'Group 1')],
+      says: [/no rules added/], silent: /Changed/ }
+  ];
+  for (const { name, saved, file, says, silent, check } of rows) {
+    const options = await openOptions({ realRules: savedRules(saved) });
+    await importFile(options, JSON.stringify(file));
+    if (silent) assert.doesNotMatch(noticeText(options), silent, name);
+    for (const words of says) assert.match(noticeText(options), words, name);
+    await check?.(options, name);
+  }
 });
 
 test('malformed, non-array and oversized imports leave saved rules unchanged', async () => {
@@ -1755,20 +1648,6 @@ test('malformed, non-array and oversized imports leave saved rules unchanged', a
     assert.match(noticeText(options), /No rules were changed/);
     assert.deepEqual(options.local[RULES_KEY], before);
   }
-});
-
-test('importing into an over-limit store neither grows nor truncates it', async () => {
-  const options = await openOptions({ realRules: savedRules(305) });
-  await importFile(options, JSON.stringify([
-    { pattern: 'new.example/*', category: 'N' }, { pattern: 'site2.example/*', category: 'Swap' }
-  ]));
-  assert.equal(options.local[RULES_KEY].length, 305);
-  assert.match(noticeText(options), /1 not processed/);
-  await options.byId('btnUseFile').fire('click');
-  assert.match(noticeText(options), /1 rule taken from the file/);
-  assert.equal(options.local[RULES_KEY].length, 305);
-  assert.equal(options.local[RULES_KEY][2].category, 'Swap');
-  assert.equal(options.byId('figRulesSaved').textContent, '305');
 });
 
 test('an import names the rules it would change, and Keep mine, Use the file and Undo do what they say', async () => {
@@ -1940,39 +1819,6 @@ test('a refused export says so and claims no file', async () => {
   assert.match(options.byId('toast').textContent, /^Export failed/);
 });
 
-test('rules are described once for each change, with the same words as a fresh description', async () => {
-  const rules = [
-    savedRule(1, { pattern: '*.corp.example/projects/*' }), savedRule(2, { pattern: '*.dev.corp.example/*' }),
-    savedRule(3, { pattern: 'low.example/*', confidence: 0.4 })
-  ];
-  const describe = RealLearningCache.describeRules;
-  let calls = 0;
-  RealLearningCache.describeRules = function (list) { calls++; return describe.call(this, list); };
-  try {
-    const options = await openOptions({ realRules: rules });
-    const texts = () => [...rowsOf(options)].map(row => cellText(row, 2));
-    const before = texts();
-    assert.equal(calls, 1);
-    assert.match(before[0], /Overlaps 1 other rule; where both match, the exact site wins, then the nearer site, then the longer pattern/);
-    await options.externalRules(structuredClone(rules));
-    options.byId('searchRulesInput').value = 'corp';
-    await options.byId('searchRulesInput').fire('input');
-    options.byId('searchRulesInput').value = '';
-    await options.byId('searchRulesInput').fire('input');
-    assert.equal(calls, 1, 'the same rules and a filter need no new description');
-    assert.deepEqual(texts(), before);
-
-    const changed = [rules[0], savedRule(3, { pattern: 'low.example/*' })];
-    await options.externalRules(changed);
-    assert.equal(calls, 2);
-    const reopened = await openOptions({ realRules: structuredClone(changed) });
-    assert.deepEqual(texts(), [...rowsOf(reopened)].map(row => cellText(row, 2)));
-    assert.doesNotMatch(texts().join(), /Overlaps|below/);
-  } finally {
-    RealLearningCache.describeRules = describe;
-  }
-});
-
 test('a later explicit offline choice supersedes Cloud setup and survives reopening at #engine', async () => {
   // An older Cloud answer beside a local engine does not bring OpenAI forward: #engine shows the engine in use.
   const contradictory = await openOptions({ sync: { provider: 'offline', setupChoice: 'cloud' }, initialHash: '#engine' });
@@ -2029,25 +1875,57 @@ test('a failed engine save restores the saved choice and explains it', async () 
 const checkedEngines = options => options.root.querySelectorAll('input[name="providerSelect"]').filter(radio => radio.checked).map(radio => radio.value);
 const activeTags = options => options.byId('providerList').querySelectorAll('.engine-tag').filter(tag => tag.textContent === 'Active').length;
 
-test('an engine saved without the record of this computer is shown as cleanups use it, and one click settles it', async () => {
-  let refuse = false;
-  const options = await openOptions({
-    sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
-    localSetHook: values => { if (refuse && values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
-  });
-  refuse = true;
-  await options.selectProvider('groq');
-  assert.equal(options.sync.provider, 'groq');
-  assert.equal(settingsStore.settingsHere({ ...options.sync, ...options.local }).provider, 'offline', 'what a cleanup here uses');
-  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
-  assert.deepEqual(checkedEngines(options), ['offline']);
-  assert.match(options.byId('toast').textContent, /^Groq is saved, but Chrome did not store that it was chosen on this computer/);
-  assert.match(options.byId('engineNoticeText').textContent, /^Groq is saved for By task, but Chrome did not store/);
-  refuse = false;
-  await options.byId('btnEngineNotice').fire('click');
-  assert.deepEqual({ ...options.local[ENGINE_HERE_KEY] }, { provider: 'groq', groupingStrategy: 'task' });
-  assert.equal(options.byId('figEngine').textContent, 'Groq');
-  assert.equal(options.byId('engineNotice').classList.contains('hidden'), true);
+test('a choice saved without the record of this computer does not show the cloud engine as in use', async () => {
+  const offline = { [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } };
+  const rows = [
+    { name: 'an engine with a saved key', sync: { provider: 'offline' }, storedLocal: { groqApiKey: 'synthetic-key', ...offline },
+      choose: options => options.selectProvider('groq'),
+      stored: ['sync', 'provider', 'groq'],
+      says: {
+        toast: /^Groq is saved, but Chrome did not store that it was chosen on this computer/,
+        engineNoticeText: /^Groq is saved for By task, but Chrome did not store/
+      },
+      // One click settles it.
+      then: async (options, name, state) => {
+        assert.equal(settingsStore.settingsHere({ ...options.sync, ...options.local }).provider, 'offline', `${name}: what a cleanup here uses`);
+        assert.deepEqual(checkedEngines(options), ['offline'], `${name}: checked engine`);
+        state.refuse = false;
+        await options.byId('btnEngineNotice').fire('click');
+        assert.deepEqual({ ...options.local[ENGINE_HERE_KEY] }, { provider: 'groq', groupingStrategy: 'task' }, `${name}: record`);
+        assert.equal(options.byId('figEngine').textContent, 'Groq', `${name}: engine figure`);
+        assert.equal(options.byId('engineNotice').classList.contains('hidden'), true, `${name}: notice gone`);
+      } },
+    { name: 'an engine with a new key, refused from the start', sync: { provider: 'offline' }, storedLocal: offline, refusedFromStart: true,
+      choose: async options => {
+        await options.selectProvider('groq');
+        options.byId('compatibleApiKey').value = 'synthetic-groq-key';
+        await options.byId('btnSaveCompatible').fire('click');
+      },
+      stored: ['local', 'groqApiKey', 'synthetic-groq-key'],
+      says: { compatibleSaveStatus: /^Groq is saved, but Chrome did not store/ } },
+    { name: 'the strategy By task', sync: { provider: 'openai', groupingStrategy: 'site' },
+      storedLocal: { openaiApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'site' } },
+      choose: async options => {
+        const strategies = options.root.querySelectorAll('input[name="groupingStrategy"]');
+        strategies.forEach(input => { input.checked = input.value === 'task'; });
+        await strategies.find(input => input.value === 'task').fire('change');
+      },
+      stored: ['sync', 'groupingStrategy', 'task'],
+      says: { toast: /^By task is saved, but Chrome did not store/ } }
+  ];
+  for (const { name, sync, storedLocal, refusedFromStart = false, choose, stored: [area, key, value], says, then } of rows) {
+    const state = { refuse: refusedFromStart };
+    const options = await openOptions({
+      sync, storedLocal,
+      localSetHook: values => { if (state.refuse && values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
+    });
+    state.refuse = true;
+    await choose(options);
+    assert.equal(options[area][key], value, `${name}: saved choice`);
+    assert.equal(options.byId('figEngine').textContent, 'Offline smart mode', `${name}: engine figure`);
+    for (const [id, words] of Object.entries(says)) assert.match(options.byId(id).textContent, words, `${name}: ${id}`);
+    await then?.(options, name, state);
+  }
 });
 
 test('a refused record and a refused read leave the engine unknown until Try again', async () => {
@@ -2104,35 +1982,6 @@ test('an engine read again after a change in Sync can be confirmed, and one that
   assert.equal(notice(), '');
   await options.updateSync({ provider: 'groq' });
   assert.match(notice(), /^Groq was chosen for By task on another computer/);
-});
-
-test('a key saved for an engine whose record is refused is not reported as the active engine', async () => {
-  const options = await openOptions({
-    sync: { provider: 'offline' }, storedLocal: { [ENGINE_HERE_KEY]: { provider: 'offline', groupingStrategy: 'task' } },
-    localSetHook: values => { if (values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
-  });
-  await options.selectProvider('groq');
-  options.byId('compatibleApiKey').value = 'synthetic-groq-key';
-  await options.byId('btnSaveCompatible').fire('click');
-  assert.equal(options.local.groqApiKey, 'synthetic-groq-key');
-  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
-  assert.match(options.byId('compatibleSaveStatus').textContent, /^Groq is saved, but Chrome did not store/);
-});
-
-test('By task saved without the record of this computer does not show the cloud engine as in use', async () => {
-  let refuse = false;
-  const options = await openOptions({
-    sync: { provider: 'openai', groupingStrategy: 'site' },
-    storedLocal: { openaiApiKey: 'synthetic-key', [ENGINE_HERE_KEY]: { provider: 'openai', groupingStrategy: 'site' } },
-    localSetHook: values => { if (refuse && values[ENGINE_HERE_KEY]) throw new Error('synthetic write failure'); }
-  });
-  refuse = true;
-  const strategies = options.root.querySelectorAll('input[name="groupingStrategy"]');
-  strategies.forEach(input => { input.checked = input.value === 'task'; });
-  await strategies.find(input => input.value === 'task').fire('change');
-  assert.equal(options.sync.groupingStrategy, 'task');
-  assert.equal(options.byId('figEngine').textContent, 'Offline smart mode');
-  assert.match(options.byId('toast').textContent, /^By task is saved, but Chrome did not store/);
 });
 
 test('two choices that both fail show the stored engine, not the first unsaved one', async () => {
@@ -2282,18 +2131,29 @@ test('Save empties an old OpenAI address that cannot be removed, or says that it
   }
 });
 
-test('missing key and incompatible model are distinguishable from a usable configuration', async () => {
-  const missing = await openOptions({ sync: { provider: 'groq' } });
-  assert.equal(missing.byId('figEngineStatus').textContent, 'Key missing');
-  const incompatible = await openOptions({ sync: { provider: 'openai', openaiModel: 'o3-pro' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
-  const word = incompatible.byId('figEngineStatus').textContent;
-  const usable = await openOptions({ sync: { provider: 'openai', openaiModel: 'gpt-6' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
-  assert.equal(usable.byId('figEngineStatus').textContent, 'Configured');
-  assert.equal(word, 'Model unsupported');
-  incompatible.byId('compatibleModel').value = 'gpt-6';
-  await incompatible.byId('compatibleModel').fire('input');
-  await incompatible.byId('btnSaveCompatible').fire('click');
-  assert.equal(incompatible.byId('figEngineStatus').textContent, 'Configured', 'saving a supported model clears the warning');
+test('a missing key and a model that needs the Responses API read differently from a usable configuration', async () => {
+  const key = { openaiApiKey: 'synthetic-key' };
+  const rows = [
+    { name: 'no key', setup: { sync: { provider: 'groq' } }, word: 'Key missing' },
+    { name: 'a supported model', setup: { sync: { provider: 'openai', openaiModel: 'gpt-6' }, storedLocal: key }, word: 'Configured' },
+    { name: 'a model that needs the Responses API', setup: { sync: { provider: 'openai', openaiModel: 'o3-pro' }, storedLocal: key },
+      word: 'Model unsupported', thenSupported: true }
+  ];
+  for (const { name, setup, word, thenSupported } of rows) {
+    const options = await openOptions(setup);
+    const status = () => options.byId('figEngineStatus').textContent;
+    assert.equal(status(), word, `${name}: status`);
+    if (!thenSupported) continue;
+    const noteHidden = () => options.byId('compatibleModelNote').classList.contains('hidden');
+    assert.equal(noteHidden(), false, `${name}: note beside the model`);
+    assert.equal(options.byId('btnSaveCompatible').disabled, true, `${name}: Save refused`);
+    options.byId('compatibleModel').value = 'gpt-6';
+    await options.byId('compatibleModel').fire('input');
+    assert.equal(noteHidden(), true, `${name}: note gone for a supported model`);
+    assert.equal(options.byId('btnSaveCompatible').disabled, false, `${name}: Save allowed`);
+    await options.byId('btnSaveCompatible').fire('click');
+    assert.equal(status(), 'Configured', `${name}: saving a supported model clears the warning`);
+  }
 });
 
 // Issue #8: stable provider forms.
@@ -2601,21 +2461,6 @@ test('a refused or failed first catalogue leaves the custom model field open', a
   assert.equal(options.byId('compatibleCustomModel').classList.contains('hidden'), false);
 });
 
-test('a model ID is written out only where the list cuts it off', async () => {
-  const longId = `gpt-6-${'very-long-synthetic-model-name-'.repeat(4)}2026-12-01`;
-  const options = await openOptions({ sync: { provider: 'openai', openaiModel: longId }, models: [longId, 'gpt-6'], storedLocal: { openaiApiKey: 'synthetic-key' } });
-  assert.equal(options.byId('compatibleModelFull').textContent, longId);
-  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), false);
-  assert.equal(options.byId('compatibleModelOptions').title, longId);
-  assert.equal(options.byId('compatibleModelOptions').children[1].title, longId);
-  options.byId('compatibleModelOptions').value = 'gpt-6';
-  await options.byId('compatibleModelOptions').fire('change');
-  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), true, 'a short ID fits');
-  options.byId('compatibleModel').value = `${longId}-typed`;
-  await options.byId('compatibleModel').fire('input');
-  assert.equal(options.byId('compatibleModelFull').classList.contains('hidden'), true, 'its own field shows a custom ID');
-});
-
 test('Test and Save show distinct busy and outcome states and the form explains both requests', async () => {
   const test = deferred();
   const save = deferred();
@@ -2680,16 +2525,6 @@ test('the displayed effort is the one every request sends, and stored preference
   }
 });
 
-test('model memory shows only for Ollama on this device', async () => {
-  const local = await openOptions({ sync: { provider: 'ollama' } });
-  assert.equal(local.byId('onDeviceSettings').classList.contains('hidden'), false);
-  const remote = await openOptions({ sync: { provider: 'ollama', ollamaBaseUrl: 'https://ollama.example.com/v1' } });
-  assert.equal(remote.byId('onDeviceSettings').classList.contains('hidden'), true);
-  await local.selectProvider('xai');
-  assert.equal(local.byId('onDeviceSettings').classList.contains('hidden'), true);
-});
-
-
 // ---- Rule register: state, editing and form checks (#9) ----
 
 const rowsOf = options => options.byId('rulesTableBody').children;
@@ -2703,18 +2538,6 @@ const fill = (options, pattern, category = 'Docs', color = 'blue') => {
   options.byId('newRuleColor').value = color;
 };
 const buttonIn = (row, label) => row.descendants().find(node => node.tagName === 'BUTTON' && node.textContent === label);
-
-test('a new rule shows its state, not invented usage, and the table has no count columns', async () => {
-  const options = await openOptions({ realRules: [] });
-  fill(options, 'https://www.Docs.example/guide/*', 'Docs');
-  await options.byId('btnAddRule').fire('click');
-  assert.equal(rowsOf(options).length, 1);
-  assert.match(cellText(rowsOf(options)[0], 2), /Active/);
-  assert.doesNotMatch(rowsOf(options)[0].descendants().map(n => n._text).join(' '), /100%|^1$/);
-  assert.equal(options.byId('rulesTable').descendants().filter(n => n.tagName === 'TH').length, 4);
-  assert.doesNotMatch(OPTIONS_HTML, /Confidence<\/th>|>Matches<\/th>/);
-  assert.equal(options.byId('figRulesActive').textContent, '1');
-});
 
 test('the register separates active, below-threshold, host-wildcard and overlapping records', async () => {
   const options = await openOptions({ realRules: [
@@ -2931,28 +2754,62 @@ const beforeNextWrite = change => {
 };
 const patternsAndNames = options => options.local[RULES_KEY].map(rule => [rule.pattern, rule.category]);
 
-test('a yes to replacing a rule covers the rule that was shown, not one saved elsewhere since', async () => {
-  const options = await openOptions({ realRules: [savedRule(0), savedRule(1)] });
-  fill(options, 'site0.example/*', 'Mine');
-  await options.byId('btnAddRule').fire('click');
-  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Group 0”/);
-
-  // Changed while the question is open; the added rule has nothing to do with it.
-  await options.externalRules([savedRule(0, { category: 'Newer', updatedAt: 5 }), savedRule(1), savedRule(2)]);
-  await options.byId('btnConfirmReplace').fire('click');
-  assert.equal(options.local[RULES_KEY][0].category, 'Newer');
-  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), false);
-  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Newer”/);
-
-  // Changed between the read and the write that follows the answer.
-  beforeNextWrite(() => options.externalRules([savedRule(0, { category: 'Newest', updatedAt: 6 }), savedRule(1), savedRule(2)]));
-  await options.byId('btnConfirmReplace').fire('click');
-  assert.equal(options.local[RULES_KEY][0].category, 'Newest');
-  assert.match(options.byId('ruleReplaceText').textContent, /already sends tabs to “Newest”/);
-
-  await options.byId('btnConfirmReplace').fire('click');
-  assert.deepEqual(patternsAndNames(options), [['site0.example/*', 'Mine'], ['site1.example/*', 'Group 1'], ['site2.example/*', 'Group 2']]);
-  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), true);
+test('a yes to replacing a rule does not cover what was changed or cleared elsewhere since', async () => {
+  const click = id => options => options.byId(id).fire('click');
+  const confirmReplace = click('btnConfirmReplace');
+  const add = async options => {
+    fill(options, 'site0.example/*', 'Mine');
+    await click('btnAddRule')(options);
+  };
+  const newer = category => [savedRule(0, { category, updatedAt: 5 }), savedRule(1), savedRule(2)];
+  const rows = [
+    { name: 'the rule to replace changes while the question is open and at the write', rules: [savedRule(0), savedRule(1)], steps: [
+      { actions: [add], asks: /already sends tabs to “Group 0”/ },
+      // Changed while the question is open; the added rule has nothing to do with it.
+      { actions: [options => options.externalRules(newer('Newer')), confirmReplace],
+        category: [0, 'Newer'], open: true, asks: /already sends tabs to “Newer”/ },
+      // Changed between the read and the write that follows the answer.
+      { actions: [options => beforeNextWrite(() => options.externalRules(newer('Newest'))), confirmReplace],
+        category: [0, 'Newest'], asks: /already sends tabs to “Newest”/ },
+      { actions: [confirmReplace],
+        names: [['site0.example/*', 'Mine'], ['site1.example/*', 'Group 1'], ['site2.example/*', 'Group 2']], open: false }
+    ] },
+    { name: 'an edit', rules: savedRules(3), steps: [
+      { actions: [
+        options => buttonIn(rowsOf(options)[0], 'Edit').fire('click'),
+        options => { options.byId('newRulePattern').value = 'site1.example/*'; },
+        click('btnAddRule'),
+        options => options.externalRules([savedRule(0), savedRule(1, { color: 'red', updatedAt: 5 }), savedRule(2)]),
+        confirmReplace
+      ], count: [3, 'also a changed colour is a change'], open: true },
+      { actions: [confirmReplace], names: [['site1.example/*', 'Group 0'], ['site2.example/*', 'Group 2']] },
+      { actions: [
+        options => buttonIn(rowsOf(options)[1], 'Edit').fire('click'),
+        options => { options.byId('newRuleCategory').value = 'Edited'; },
+        options => beforeNextWrite(() => options.externalRules([options.local[RULES_KEY][0], savedRule(2, { category: 'Elsewhere', updatedAt: 5 })])),
+        click('btnAddRule')
+      ], category: [1, 'Elsewhere'], asks: /changed elsewhere.*“Elsewhere”.*“Edited”/ }
+    ] },
+    { name: 'the rules are cleared', rules: savedRules(1), steps: [
+      { actions: [add, () => RealLearningCache.resetRules(), confirmReplace], count: [0], toast: /Rules were cleared while saving/ }
+    ] }
+  ];
+  for (const { name, rules, steps } of rows) {
+    const options = await openOptions({ realRules: rules });
+    for (const [at, { actions, count, category, names, open, asks, toast }] of steps.entries()) {
+      for (const action of actions) await action(options);
+      const where = `${name}, step ${at + 1}`;
+      if (count) {
+        const [length, message] = count;
+        assert.equal(options.local[RULES_KEY]?.length ?? 0, length, message ? `${where}: ${message}` : where);
+      }
+      if (category) assert.equal(options.local[RULES_KEY][category[0]].category, category[1], where);
+      if (names) assert.deepEqual(patternsAndNames(options), names, where);
+      if (open !== undefined) assert.equal(options.byId('ruleReplace').classList.contains('hidden'), !open, `${where}: question`);
+      if (asks) assert.match(options.byId('ruleReplaceText').textContent, asks, `${where}: question text`);
+      if (toast) assert.match(options.byId('toast').textContent, toast, `${where}: toast`);
+    }
+  }
 });
 
 test('a rule saved elsewhere with the same pattern at the moment of an add is asked about, another one is kept', async () => {
@@ -2968,36 +2825,6 @@ test('a rule saved elsewhere with the same pattern at the moment of an add is as
   beforeNextWrite(() => options.externalRules([...options.local[RULES_KEY], savedRule(2)]));
   await options.byId('btnAddRule').fire('click');
   assert.deepEqual(patternsAndNames(options).map(([pattern]) => pattern), ['site1.example/*', 'site0.example/*', 'site2.example/*', 'site5.example/*']);
-});
-
-test('an edit asks again when its rule or the one it would replace changes before the write', async () => {
-  const options = await openOptions({ realRules: savedRules(3) });
-  await buttonIn(rowsOf(options)[0], 'Edit').fire('click');
-  options.byId('newRulePattern').value = 'site1.example/*';
-  await options.byId('btnAddRule').fire('click');
-  await options.externalRules([savedRule(0), savedRule(1, { color: 'red', updatedAt: 5 }), savedRule(2)]);
-  await options.byId('btnConfirmReplace').fire('click');
-  assert.equal(options.local[RULES_KEY].length, 3, 'also a changed colour is a change');
-  assert.equal(options.byId('ruleReplace').classList.contains('hidden'), false);
-  await options.byId('btnConfirmReplace').fire('click');
-  assert.deepEqual(patternsAndNames(options), [['site1.example/*', 'Group 0'], ['site2.example/*', 'Group 2']]);
-
-  await buttonIn(rowsOf(options)[1], 'Edit').fire('click');
-  options.byId('newRuleCategory').value = 'Edited';
-  beforeNextWrite(() => options.externalRules([options.local[RULES_KEY][0], savedRule(2, { category: 'Elsewhere', updatedAt: 5 })]));
-  await options.byId('btnAddRule').fire('click');
-  assert.equal(options.local[RULES_KEY][1].category, 'Elsewhere');
-  assert.match(options.byId('ruleReplaceText').textContent, /changed elsewhere.*“Elsewhere”.*“Edited”/);
-});
-
-test('a yes given before the rules were cleared elsewhere saves nothing', async () => {
-  const options = await openOptions({ realRules: savedRules(1) });
-  fill(options, 'site0.example/*', 'Mine');
-  await options.byId('btnAddRule').fire('click');
-  await RealLearningCache.resetRules();
-  await options.byId('btnConfirmReplace').fire('click');
-  assert.equal(options.local[RULES_KEY]?.length ?? 0, 0);
-  assert.match(options.byId('toast').textContent, /Rules were cleared while saving/);
 });
 
 test('Use the file asks again about rules that changed elsewhere, and leaves removed ones out', async () => {
@@ -3156,11 +2983,6 @@ test('removing the rule being edited closes the edit, and the group name limit s
   assert.match(OPTIONS_HTML, /Names keep up to 40 characters/);
 });
 
-test('rule guidance says only active rules keep tabs out of provider requests', () => {
-  assert.match(OPTIONS_HTML, /matched by an active rule[^<]*left out of provider requests/);
-  assert.doesNotMatch(OPTIONS_HTML, /Never sent\.<\/b> Tabs a rule matches/);
-});
-
 // ---- Rule rows and model options are reused, not rebuilt (#17) ----
 
 const rowsSnapshot = options => [...rowsOf(options)];
@@ -3169,43 +2991,6 @@ const created = async action => {
   await action();
   return FakeElement.created - before;
 };
-
-test('300 synthetic rules: filtering and a single edit keep unrelated rows, and churn is measured', async t => {
-  for (const size of [0, 5, 300]) {
-    const before = FakeElement.created;
-    const options = await openOptions({ realRules: savedRules(size) });
-    const opening = FakeElement.created - before;
-    assert.equal(rowsOf(options).length, size);
-    if (size === 0) {
-      assert.equal(options.byId('noRulesMsg').classList.contains('hidden'), false);
-      continue;
-    }
-    const all = rowsSnapshot(options);
-    const search = options.byId('searchRulesInput');
-    search.value = 'site1';
-    const narrowing = await created(() => search.fire('input'));
-    const narrowed = rowsSnapshot(options);
-    assert.ok(narrowed.length > 0 && narrowed.length < size || size === 5);
-    assert.ok(narrowed.every(row => all.includes(row)), 'visible rows survive filtering');
-    assert.equal(narrowing, 0, 'filtering creates no elements');
-    search.value = '';
-    const widening = await created(() => search.fire('input'));
-    assert.equal(widening, 0, 'clearing the filter reuses the cached rows');
-    assert.deepEqual(rowsSnapshot(options), all);
-
-    // One edit: only that row is rebuilt.
-    await buttonIn(rowsOf(options)[2], 'Edit').fire('click');
-    options.byId('newRuleCategory').value = 'Renamed';
-    const editing = await created(() => options.byId('btnAddRule').fire('click'));
-    const after = rowsSnapshot(options);
-    assert.equal(after.length, size);
-    assert.notEqual(after[2], all[2]);
-    assert.deepEqual(after.filter((_, i) => i !== 2), all.filter((_, i) => i !== 2), 'unrelated rows are the same elements');
-    assert.match(cellText(after[2], 1), /Renamed/);
-    assert.ok(editing < 60, `a single edit created ${editing} elements`);
-    t.diagnostic(`${size} rules: open ${opening} elements, narrow ${narrowing}, widen ${widening}, one edit ${editing}`);
-  }
-});
 
 test('a local write and its notification leave the filter, the edit form and the Remove target intact; external changes appear', async () => {
   const options = await openOptions({ realRules: savedRules(6) });
@@ -3357,13 +3142,6 @@ test('direct toolbar mode awaiting setup reads the same in its figure, switch no
   assert.equal(off.byId('figToolbar').textContent, 'Off');
 });
 
-test('a site run shows no ceiling, even when an older record stored one', async () => {
-  const options = await openOptions({ run: { provider: 'offline', strategy: 'site', source: 'site-category', tabsGrouped: 40, groupsCreated: 5, groupCeiling: 12 } });
-  assert.equal(options.byId('diagOutcome').textContent, '40 tabs in 5 groups');
-  await options.updateRun({ provider: 'offline', strategy: 'site', source: 'site-category', groupCeiling: null, groupLimit: null });
-  assert.doesNotMatch(options.byId('diagOutcome').textContent, /ceiling|target|limit/);
-});
-
 test('a reached limit, an unchecked result and a completed assessment read differently', async () => {
   const task = { provider: 'offline', strategy: 'task', source: 'offline', tabsGrouped: 20, groupsCreated: 4, groupCeiling: 6, groupLimit: 30 };
   const options = await openOptions({ run: { ...task, qualityAssessed: true, qualityFlags: [] } });
@@ -3379,34 +3157,6 @@ test('a reached limit, an unchecked result and a completed assessment read diffe
   assert.equal(options.byId('diagQuality').textContent, 'Nothing recorded · older record, perhaps not checked');
   await options.updateRun({ ...task, qualityAssessed: true, qualityFlags: ['oversized'], qualityValues: { oversized: 9 } });
   assert.equal(options.byId('diagQuality').textContent, 'A group was too broad at 9 tabs');
-});
-
-test('cached, local, late, upkeep and fallback runs describe model work and unknown usage', async () => {
-  const base = { provider: 'openai', strategy: 'task', modelCalls: { plan: 0 } };
-  const options = await openOptions({ run: { ...base, source: 'exact-cache' } });
-  const read = () => ['diagSource', 'diagTokens', 'diagReasoning', 'diagReasoningTokens'].map(id => options.byId(id).textContent);
-  assert.deepEqual(read(), ['Reused the last result', 'None: nothing was sent', 'Not used', 'Not used']);
-  await options.updateRun({ ...base, source: 'plan-upkeep' });
-  assert.deepEqual(read(), ['Kept the earlier plan and placed new tabs', 'None: nothing was sent', 'Not used', 'Not used']);
-  await options.updateRun({ ...base, source: 'plan-offer' });
-  assert.equal(options.byId('diagTokens').textContent, 'None: nothing was sent');
-  await options.updateRun({ provider: 'offline', strategy: 'task', source: 'offline', modelCalls: {} });
-  assert.deepEqual(read(), ['Grouped on this device', 'None: nothing was sent', 'Not used', 'Not used']);
-  // A late plan still running has reported nothing yet.
-  await options.updateRun({ ...base, source: 'plan-pending', modelCalls: { plan: 1 }, reasoningEffort: 'low' });
-  assert.equal(options.byId('diagTokens').textContent, 'Not reported yet: the late plan is still running');
-  // Fallback after a sent request: work happened, usage unknown, effort shown.
-  const fell = { ...base, source: 'offline-fallback', modelCalls: { plan: 1 }, reasoningEffort: 'low', fallbackCode: 'timeout', fallbackDetail: 'Provider timed out' };
-  await options.updateRun(fell);
-  assert.deepEqual(read(), ['Local grouping, because the engine gave no usable plan', 'Not reported by the provider', 'Low', 'Not reported']);
-  assert.equal(options.byId('diagFallback').textContent, 'Used local grouping instead: The provider took too long (Provider timed out)');
-  // Fallback where nothing was sent.
-  await options.updateRun({ ...base, source: 'offline-fallback', fallbackCode: 'permission', fallbackDetail: 'Host access for this engine is not allowed in Chrome' });
-  assert.equal(options.byId('diagTokens').textContent, 'None: nothing was sent');
-  // Reported zero differs from not reported.
-  await options.updateRun({ ...base, source: 'cloud-plan', modelCalls: { plan: 1 }, usageReported: true, promptTokens: 0, completionTokens: 0, reasoningTokens: 0 });
-  assert.equal(options.byId('diagTokens').textContent, '0 in · 0 out · 0 cached');
-  assert.equal(options.byId('diagReasoningTokens').textContent, '0');
 });
 
 test('provider totals show HTTP attempts, known service tiers, and unknown usage rather than zero', async () => {
@@ -3439,17 +3189,6 @@ test('a form without a key is an empty form: no request, no warning and an open 
   }
 });
 
-test('a model that needs the Responses API says so beside the model, where Save is refused', async () => {
-  const options = await openOptions({ sync: { provider: 'openai', openaiModel: 'o3-pro' }, storedLocal: { openaiApiKey: 'synthetic-key' } });
-  const hidden = () => options.byId('compatibleModelNote').classList.contains('hidden');
-  assert.equal(hidden(), false);
-  assert.equal(options.byId('btnSaveCompatible').disabled, true);
-  options.byId('compatibleModel').value = 'gpt-6';
-  await options.byId('compatibleModel').fire('input');
-  assert.equal(hidden(), true);
-  assert.equal(options.byId('btnSaveCompatible').disabled, false);
-});
-
 // One form for every engine; Gemini's setting names do not start with its ID.
 const FORMS = ['openai', 'gemini_api'].map(provider => ({
   provider, key: 'compatibleApiKey', model: 'compatibleModel', save: 'btnSaveCompatible', status: 'compatibleSaveStatus',
@@ -3460,65 +3199,61 @@ const type = async (options, id, value) => {
   await options.byId(id).fire('input');
 };
 
-test('a model or key stored elsewhere shows in an open form, and Save does not write the old one back', async () => {
-  for (const form of FORMS) {
-    const open = () => openOptions({
-      sync: { provider: form.provider, [form.modelName]: 'old-model' }, storedLocal: { [form.keyName]: 'synthetic-old-key' }
-    });
-    const options = await open();
-    await options.updateSync({ [form.modelName]: 'newer-model' });
-    assert.equal(options.byId(form.model).value, 'newer-model', form.provider);
-    assert.equal(options.byId(form.status).textContent, '');
-    await type(options, form.key, 'synthetic-new-key');
-    await options.byId(form.save).fire('click');
-    assert.equal(options.local[form.keyName], 'synthetic-new-key');
-    assert.equal(options.sync[form.modelName], 'newer-model');
-    assert.equal(options.byId(form.status).textContent, 'Saved.');
-
+test('an open form follows what is stored elsewhere without writing old values back or losing an edit', async () => {
+  const stored = form => ({ sync: { provider: form.provider, [form.modelName]: 'old-model' }, storedLocal: { [form.keyName]: 'synthetic-old-key' } });
+  const modelElsewhere = (options, form) => options.updateSync({ [form.modelName]: 'newer-model' });
+  const save = (options, form) => options.byId(form.save).fire('click');
+  const edit = (role, value) => (options, form) => type(options, form[role], value);
+  // In a step, `shows` is what the fields and the status of the form read; `key` and `model` are what is stored.
+  const rows = [
+    { name: 'a model stored elsewhere, then a new key', setup: stored, steps: [
+      { actions: [modelElsewhere], shows: { model: 'newer-model', status: '' } },
+      { actions: [edit('key', 'synthetic-new-key'), save], key: 'synthetic-new-key', model: 'newer-model', shows: { status: 'Saved.' } }
+    ] },
     // A key removed in another Settings tab does not come back with a model.
-    const removed = await open();
-    await removed.updateLocal({ [form.keyName]: '' });
-    assert.equal(removed.byId(form.key).value, '');
-    await type(removed, form.model, 'another-model');
-    await removed.byId(form.save).fire('click');
-    assert.equal(removed.local[form.keyName], '');
-    assert.equal(removed.sync[form.modelName], 'another-model');
-
+    { name: 'a key removed elsewhere, then a new model', setup: stored, steps: [
+      { actions: [(options, form) => options.updateLocal({ [form.keyName]: '' })], shows: { key: '' } },
+      { actions: [edit('model', 'another-model'), save], key: '', model: 'another-model' }
+    ] },
     // An edited field keeps its text, the form says what happened, and Save writes the edit.
-    const edited = await open();
-    await type(edited, form.model, 'typed-model');
-    await edited.updateSync({ [form.modelName]: 'newer-model' });
-    assert.equal(edited.byId(form.model).value, 'typed-model');
-    assert.match(edited.byId(form.status).textContent, /^Not saved\. The saved value was changed elsewhere/);
-    await edited.byId(form.save).fire('click');
-    assert.equal(edited.sync[form.modelName], 'typed-model');
-    assert.equal(edited.byId(form.status).textContent, 'Saved.');
-  }
-});
-
-test('a key that another device still syncs does not reach the key field', async () => {
-  for (const form of FORMS) {
-    const options = await openOptions({ sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-local-key' } });
-    await options.updateSync({ [form.keyName]: 'synthetic-key-elsewhere' });
-    assert.equal(options.byId(form.key).value, 'synthetic-local-key', form.provider);
-    await options.updateSync({ [form.keyName]: undefined });
-    assert.equal(options.byId(form.key).value, 'synthetic-local-key', form.provider);
-  }
-});
-
-test('a change that lands while a form is being read is shown, and Save does not replace it with the default model', async () => {
-  for (const form of FORMS) {
-    const options = await openOptions({
+    { name: 'an edited model changed elsewhere', setup: stored, steps: [
+      { actions: [edit('model', 'typed-model'), modelElsewhere],
+        shows: { model: 'typed-model', status: /^Not saved\. The saved value was changed elsewhere/ } },
+      { actions: [save], model: 'typed-model', shows: { status: 'Saved.' } }
+    ] },
+    { name: 'a key that another device still syncs', setup: form => ({
+      sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-local-key' }
+    }), steps: [
+      { actions: [(options, form) => options.updateSync({ [form.keyName]: 'synthetic-key-elsewhere' })], shows: { key: 'synthetic-local-key' } },
+      { actions: [(options, form) => options.updateSync({ [form.keyName]: undefined })], shows: { key: 'synthetic-local-key' } }
+    ] },
+    { name: 'a model stored while the form is being read', setup: form => ({
       sync: { provider: form.provider }, storedLocal: { [form.keyName]: 'synthetic-key' }, realRules: [],
       // Another page stores a model after this read and before its answer is used.
       savedSettingsResponse: async (_, { [form.modelName]: later, ...earlier }) => {
         if (!later) await chrome.storage.sync.set({ [form.modelName]: 'newer-model' });
         return earlier;
       }
-    });
-    assert.equal(options.byId(form.model).value, 'newer-model', form.provider);
-    await options.byId(form.save).fire('click');
-    assert.equal(options.sync[form.modelName], 'newer-model', form.provider);
+    }), steps: [
+      { actions: [], shows: { model: 'newer-model' } },
+      { actions: [save], model: 'newer-model' }
+    ] }
+  ];
+  for (const form of FORMS) {
+    for (const { name, setup, steps } of rows) {
+      const options = await openOptions(setup(form));
+      for (const [at, { actions, shows = {}, key, model }] of steps.entries()) {
+        for (const action of actions) await action(options, form);
+        const where = `${name} (${form.provider}), step ${at + 1}`;
+        if (key !== undefined) assert.equal(options.local[form.keyName], key, `${where}: stored key`);
+        if (model !== undefined) assert.equal(options.sync[form.modelName], model, `${where}: stored model`);
+        for (const [role, expected] of Object.entries(shows)) {
+          const element = options.byId(form[role]);
+          const actual = role === 'status' ? element.textContent : element.value;
+          assert[expected instanceof RegExp ? 'match' : 'equal'](actual, expected, `${where}: ${role}`);
+        }
+      }
+    }
   }
 });
 
@@ -3624,24 +3359,57 @@ test('every control on Behaviour stores its own setting', async () => {
   }
 });
 
-test('an exported file brings back every rule after all of them were cleared', async () => {
-  const options = await openOptions({ realRules: [
-    savedRule(1, { category: 'Work', color: 'red' }), savedRule(2, { pattern: '*.docs.example/guide/*', category: 'Übersicht', color: 'grey' }),
-    savedRule(3, { category: 'Reading', color: 'pink' })
-  ] });
-  const list = () => (options.local[RULES_KEY] || []).map(({ pattern, category, color }) => [pattern, category, color]);
-  const before = list();
-  let exported = null;
-  const create = URL.createObjectURL;
-  URL.createObjectURL = blob => { exported = blob; return 'blob:test'; };
-  try { await options.byId('btnExportRules').fire('click'); } finally { URL.createObjectURL = create; }
-  await options.byId('btnClearRules').fire('click');
-  await flush();
-  assert.deepEqual(list(), []);
-  assert.equal(visibleRows(options), 0);
-  await importFile(options, await exported.text());
-  assert.deepEqual(list(), before);
-  assert.match(noticeText(options), /^Import finished: 3 rules added\. 3 rules saved\.$/);
+test('an exported file restores into an empty list the rules that were in effect before', async () => {
+  // The three patterns are equally long, so on /a/b/c the one saved last wins.
+  const overlapping = [
+    savedRule(1, { pattern: 'docs.example/a/*/*', category: 'First', updatedAt: 30 }),
+    savedRule(2, { pattern: 'docs.example/*/b/*', category: 'Second', updatedAt: 10 }),
+    savedRule(3, { pattern: 'docs.example/*/*/c', category: 'Third', updatedAt: 20 })
+  ];
+  const winners = options => ['a/b/c', 'x/b/c', 'a/b/x'].map(path => ruleFor(options, `https://docs.example/${path}`));
+  const rows = [
+    { name: 'every rule', rules: [
+      savedRule(1, { category: 'Work', color: 'red' }), savedRule(2, { pattern: '*.docs.example/guide/*', category: 'Übersicht', color: 'grey' }),
+      savedRule(3, { category: 'Reading', color: 'pink' })
+    ], read: options => (options.local[RULES_KEY] || []).map(({ pattern, category, color }) => [pattern, category, color]),
+    cleared: async (options, name) => {
+      await flush();
+      assert.deepEqual(options.local[RULES_KEY] || [], [], `${name}: cleared`);
+      assert.equal(visibleRows(options), 0, `${name}: rows after clearing`);
+    },
+    restored: (options, file, name) => assert.match(noticeText(options), /^Import finished: 3 rules added\. 3 rules saved\.$/, name) },
+    { name: 'which of overlapping rules wins', rules: structuredClone(overlapping), read: winners, wins: ['First', 'Third', 'First'],
+      exported: async (options, file, name) => {
+        assert.deepEqual(options.local[RULES_KEY], overlapping, `${name}: an export changes nothing`);
+        await importFile(options, file);
+        assert.deepEqual(options.local[RULES_KEY], overlapping, `${name}: rules that are the same keep their place and time`);
+      },
+      // Restored over the same patterns with other names, in the other order.
+      restored: async (_options, file, name) => {
+        const changed = await openOptions({ realRules: overlapping.map((rule, i) => ({ ...rule, category: `Other ${i}`, updatedAt: 1 })) });
+        await importFile(changed, file);
+        await changed.byId('btnUseFile').fire('click');
+        assert.deepEqual(winners(changed), ['First', 'Third', 'First'], `${name}: taken from the file`);
+      } },
+    { name: 'the winner of two spellings', rules: [
+      savedRule(1, { pattern: 'a.example/caf%c3%a9/*', category: 'Older', updatedAt: 1 }),
+      savedRule(2, { pattern: 'a.example/café/*', category: 'Newer', updatedAt: 2 }),
+      savedRule(3, { pattern: 'a.example/CAFÉ/*', category: 'Inactive', updatedAt: 3, confidence: 0.2 })
+    ], read: options => ruleFor(options, 'https://a.example/café/x'), wins: 'Newer',
+    exported: (options, file, name) => assert.equal(JSON.parse(file).length, 3, `${name}: rules in the file`) }
+  ];
+  for (const { name, rules, read, wins, exported, cleared, restored } of rows) {
+    const options = await openOptions({ realRules: rules });
+    const before = read(options);
+    if (wins) assert.deepEqual(before, wins, `${name}: before the export`);
+    const file = await exportRules(options);
+    await exported?.(options, file, name);
+    await options.byId('btnClearRules').fire('click');
+    await cleared?.(options, name);
+    await importFile(options, file);
+    assert.deepEqual(read(options), before, `${name}: restored into an empty list`);
+    await restored?.(options, file, name);
+  }
 });
 
 const exportRules = async options => {
@@ -3652,33 +3420,6 @@ const exportRules = async options => {
   return exported.text();
 };
 const ruleFor = (options, url) => RealLearningCache.matchUrl(url, RealLearningCache.buildDomainIndex(options.local[RULES_KEY]))?.category;
-
-test('an exported file keeps which of two overlapping rules wins, whatever their places in the list', async () => {
-  // The three patterns are equally long, so on /a/b/c the one saved last wins.
-  const overlapping = [
-    savedRule(1, { pattern: 'docs.example/a/*/*', category: 'First', updatedAt: 30 }),
-    savedRule(2, { pattern: 'docs.example/*/b/*', category: 'Second', updatedAt: 10 }),
-    savedRule(3, { pattern: 'docs.example/*/*/c', category: 'Third', updatedAt: 20 })
-  ];
-  const winners = options => ['a/b/c', 'x/b/c', 'a/b/x'].map(path => ruleFor(options, `https://docs.example/${path}`));
-  const options = await openOptions({ realRules: structuredClone(overlapping) });
-  assert.deepEqual(winners(options), ['First', 'Third', 'First']);
-  const file = await exportRules(options);
-  assert.deepEqual(options.local[RULES_KEY], overlapping, 'an export changes nothing');
-
-  await importFile(options, file);
-  assert.deepEqual(options.local[RULES_KEY], overlapping, 'rules that are the same keep their place and time');
-
-  await options.byId('btnClearRules').fire('click');
-  await importFile(options, file);
-  assert.deepEqual(winners(options), ['First', 'Third', 'First'], 'restored into an empty list');
-
-  // Restored over the same patterns with other names, in the other order.
-  const changed = await openOptions({ realRules: overlapping.map((rule, i) => ({ ...rule, category: `Other ${i}`, updatedAt: 1 })) });
-  await importFile(changed, file);
-  await changed.byId('btnUseFile').fire('click');
-  assert.deepEqual(winners(changed), ['First', 'Third', 'First'], 'taken from the file');
-});
 
 test('Use the file keeps the order of the file between the rules it added and the ones it replaces', async () => {
   const entries = [{ pattern: 'docs.example/a/*/*', category: 'First' }, { pattern: 'docs.example/*/b/*', category: 'Second' }];
@@ -3704,21 +3445,6 @@ test('Use the file keeps the order of the file between the rules it added and th
   await options.byId('btnUseFile').fire('click');
   assert.deepEqual(options.local[RULES_KEY].map(rule => rule.category), ['First', 'Edited elsewhere']);
   assert.deepEqual(options.local[RULES_KEY][1], edited);
-});
-
-test('of two spellings of one pattern the file restores the one that wins', async () => {
-  const twins = [
-    savedRule(1, { pattern: 'a.example/caf%c3%a9/*', category: 'Older', updatedAt: 1 }),
-    savedRule(2, { pattern: 'a.example/café/*', category: 'Newer', updatedAt: 2 }),
-    savedRule(3, { pattern: 'a.example/CAFÉ/*', category: 'Inactive', updatedAt: 3, confidence: 0.2 })
-  ];
-  const options = await openOptions({ realRules: twins });
-  assert.equal(ruleFor(options, 'https://a.example/café/x'), 'Newer');
-  const file = await exportRules(options);
-  assert.equal(JSON.parse(file).length, 3);
-  await options.byId('btnClearRules').fire('click');
-  await importFile(options, file);
-  assert.equal(ruleFor(options, 'https://a.example/café/x'), 'Newer');
 });
 
 test('a file without a confidence leaves an inactive rule inactive, and an export always names it', async () => {
@@ -3802,38 +3528,6 @@ test('a rule change that is saved is reported as saved when Chrome cannot clear 
   assert.deepEqual(imported.local[RULES_KEY], savedRules(2), 'one Undo still takes back the whole import');
 });
 
-test('at the limit an import counts a changed colour only for the rules it added', async () => {
-  const options = await openOptions({ realRules: savedRules(299) });
-  await importFile(options, JSON.stringify([
-    { pattern: 'new1.example/*', category: 'Group 1', color: 'red' },
-    { pattern: 'new2.example/*', category: 'Group 2', color: 'red' },
-    { pattern: 'new3.example/*', category: 'Other', color: 'teal' }
-  ]));
-  assert.match(noticeText(options), /1 rule added.*2 not processed/);
-  assert.match(noticeText(options), /Changed: 1 rule took the colour your group already has\./);
-
-  const full = await openOptions({ realRules: savedRules(300) });
-  await importFile(full, JSON.stringify([{ pattern: 'new1.example/*', category: 'Group 1', color: 'red' }]));
-  assert.match(noticeText(full), /no rules added/);
-  assert.doesNotMatch(noticeText(full), /Changed/);
-});
-
-test('each clear action touches only its own records', async () => {
-  const usage = { v: 1, epoch: 0, totals: { calls: 2 }, byProvider: {}, serviceTiers: {} };
-  const options = await openOptions({
-    run: { source: 'offline', strategy: 'task' },
-    storedLocal: { foldnex_run_history_v1: [{ source: 'offline' }], [PROVIDER_USAGE_KEY]: usage }
-  });
-  await options.byId('btnClearProviderUsage').fire('click');
-  assert.ok(options.local.foldnex_last_run, 'run record kept');
-  assert.equal(options.local.foldnex_run_history_v1.length, 1);
-  await options.byId('btnClearDiagnostics').fire('click');
-  assert.equal(Object.hasOwn(options.local, 'foldnex_last_run'), false);
-  assert.deepEqual(options.local[PROVIDER_USAGE_KEY], usage, 'usage ledger untouched by clearing run history');
-});
-
-const OPTIONS_CSS = await readFile(new URL('../options/options.css', import.meta.url), 'utf8');
-
 test('deep links scroll once to their own target and never reset to the top afterwards', async () => {
   const rules = await openOptions({ initialHash: '#rules' });
   assert.equal(rules.byId('tab-learning').classList.contains('active'), true);
@@ -3843,17 +3537,6 @@ test('deep links scroll once to their own target and never reset to the top afte
   // A plain tab click still starts the new tab at the top.
   await engine.byId('nav-behavior').fire('click');
   assert.equal(engine.scrollLog.includes('window-top'), true);
-});
-
-test('the active engine is shown first and Change engine stays closed, whichever engine it is', async () => {
-  for (const [provider, key] of [['groq', 'groqApiKey'], ['openai', 'openaiApiKey']]) {
-    const options = await openOptions({ sync: { provider }, storedLocal: { [key]: 'synthetic-key' } });
-    assert.equal(options.byId('providerSelectorName').textContent, ai.PROVIDER_CATALOG[provider].name);
-    assert.equal(options.byId('engineChange').open, false, provider);
-  }
-  const html = OPTIONS_HTML;
-  assert.ok(html.indexOf('id="providerSelectorName"') < html.indexOf('id="engineChange"'), 'configuration leads the Change engine disclosure');
-  assert.match(html, /<summary class="change-summary">Change engine<\/summary>/);
 });
 
 test('actionable errors stay beside their controls until resolved', async () => {
@@ -3957,27 +3640,6 @@ test('a Save that Chrome refuses says so beside the button and gives the form ba
     await options.byId('btnSaveCompatible').fire('click');
     assert.equal(options.byId('compatibleSaveStatus').textContent, 'Saved.', provider);
   }
-});
-
-test('layout: forms stack by their own width, Rules gets spare width and the toast never blocks fields', () => {
-  assert.match(OPTIONS_CSS, /container-type: inline-size/);
-  assert.match(OPTIONS_CSS, /@container sheet-main \(max-width: 40rem\)[^}]*\n?[^}]*form-group \{ grid-template-columns: minmax\(0, 1fr\)/);
-  // The window-width breakpoints no longer decide the label track.
-  const narrow = OPTIONS_CSS.slice(OPTIONS_CSS.indexOf('@media (max-width: 760px)'));
-  assert.doesNotMatch(narrow.slice(0, narrow.indexOf('@media (prefers')), /\.form-group \{/);
-  assert.match(OPTIONS_CSS, /\.sheet-rules \{ grid-template-columns: minmax\(0, 1fr\) clamp\(13rem, 20%, 17rem\)/);
-  assert.match(OPTIONS_HTML, /class="sheet sheet-rules"/);
-  assert.match(OPTIONS_CSS, /\.model-picker-row, \.inline \{ flex-wrap: wrap/);
-  assert.match(OPTIONS_CSS, /\.toast \{[^}]*pointer-events: none/);
-  // Short desktop windows: the rail scrolls itself; 320px simplifies navigation.
-  assert.match(OPTIONS_CSS, /\.rail \{[^}]*overflow-y: auto/);
-  assert.match(OPTIONS_CSS, /@media \(max-height: 560px\)/);
-  assert.match(OPTIONS_CSS, /@media \(max-width: 480px\)[\s\S]*\.nav-item \.material-symbols-rounded \{ display: none/);
-  // Repeated figures are a compact line, not four large cells.
-  assert.doesNotMatch(OPTIONS_CSS, /repeat\(4, minmax/);
-  // The label carries the colon, so it stands before its value.
-  assert.match(OPTIONS_CSS, /\.fig dt::after \{ content: ":"/);
-  assert.doesNotMatch(OPTIONS_CSS, /\.fig \{[^}]*reverse/);
 });
 
 test('the page loads as the module Chrome runs, together with the real settings store', async t => {

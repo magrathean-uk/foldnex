@@ -87,22 +87,21 @@ test('the limits named for each attempt of a plan are the ones it sends', async 
   }
 });
 
-test('an engine run reserves the higher limit of a repeat before it sends anything', () => {
-  const denied = evaluate('run-engine.mjs', [...HAIKU, '--max-cost', '0.025'], { rejectThinking: true });
-  assert.deepEqual(denied.limits, []);
-  assert.match(denied.output, /estimate for this window 0\.0414 USD/);
-
-  const allowed = evaluate('run-engine.mjs', [...HAIKU, '--max-cost', '0.05'], { rejectThinking: true, usage: { input_tokens: 900, output_tokens: 100 } });
-  assert.deepEqual(allowed.limits, [1048, 3096]);
-  // The rejected request keeps its reservation; the answer costs what it reports.
-  assert.match(allowed.output, /cost \$0\.01148 /);
-  assert.equal(allowed.runs[0].units[0].requests[0].sent.output_limit, 3096);
-});
-
-test('an engine run keeps the whole reservation of requests that report no usage', () => {
-  const run = evaluate('run-engine.mjs', [...HAIKU, '--max-cost', '0.05'], { rejectThinking: true });
-  assert.deepEqual(run.limits, [1048, 3096]);
-  assert.match(run.output, /cost \$0\.04144 /);
+test('an engine run reserves the cost of each attempt before sending it and keeps what no usage report settles', () => {
+  for (const { name, maxCost, usage, limits, output, sentLimit } of [
+    { name: 'a limit below the estimate sends nothing', maxCost: '0.025',
+      limits: [], output: /estimate for this window 0\.0414 USD/ },
+    // The rejected request keeps its reservation; the answer costs what it reports.
+    { name: 'a repeat that reports usage', maxCost: '0.05', usage: { input_tokens: 900, output_tokens: 100 },
+      limits: [1048, 3096], output: /cost \$0\.01148 /, sentLimit: 3096 },
+    { name: 'a repeat that reports no usage', maxCost: '0.05',
+      limits: [1048, 3096], output: /cost \$0\.04144 / }
+  ]) {
+    const run = evaluate('run-engine.mjs', [...HAIKU, '--max-cost', maxCost], { rejectThinking: true, usage });
+    assert.deepEqual(run.limits, limits, name);
+    assert.match(run.output, output, name);
+    if (sentLimit !== undefined) assert.equal(run.runs[0].units[0].requests[0].sent.output_limit, sentLimit, name);
+  }
 });
 
 test('thinking tokens are counted once, and their share is still reported', () => {

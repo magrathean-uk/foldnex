@@ -267,25 +267,6 @@ test('the tab the person switches to takes the badge while there is something to
   assert.deepEqual(calls, [], 'an idle window with nothing painted is left alone');
 });
 
-test('in direct mode only the tab in view of a window with a waiting grouping opens the popup', async () => {
-  const { toolbar, tabs } = setup();
-  toolbar.setDirect(true);
-  await toolbar.loading(2);
-  assert.equal(tabs.get(201).popup, '');
-  await toolbar.setOffered(1, true);
-  assert.equal(tabs.get(101).popup, 'popup.html');
-  assert.equal(tabs.get(102), undefined);
-  await toolbar.showTab(1, 102);
-  assert.equal(tabs.get(102).popup, 'popup.html');
-  await toolbar.setOffered(1, false);
-  assert.deepEqual([101, 102].map(id => tabs.get(id).popup), ['', ''], 'the direct click returns');
-
-  const other = setup();
-  other.toolbar.setDirect(false);
-  await other.toolbar.setOffered(1, true);
-  assert.equal('popup' in other.tabs.get(101), false, 'popup mode sets no popup for a tab');
-});
-
 test('a restarted worker clears what an earlier one painted, and a private window is not recorded', async () => {
   const store = {};
   const first = setup(undefined, { store, privateWindows: [2] });

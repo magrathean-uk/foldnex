@@ -7,9 +7,9 @@ import { installBrowser, installProvider, makeArea, makeTabs, OPENAI, waitFor } 
 
 const names = ['Side Project', 'Japan Holiday'];
 
-function noNames(value) {
+function noNames(value, row = '') {
   const stored = JSON.stringify(value);
-  for (const name of names) assert.ok(!stored.includes(name), `${name} must not be stored`);
+  for (const name of names) assert.ok(!stored.includes(name), `${row}${name} must not be stored`);
 }
 
 test('a cleanup keeps one run record without group names, and removes the list of earlier runs', async () => {
@@ -58,33 +58,48 @@ function installStorage(initial) {
   return { local, writes };
 }
 
-test('the scrub removes the groups of the last run and the list of earlier runs, and keeps the rest', async () => {
+test('the scrub takes group names out of the stored run records, whatever it finds there', async () => {
   const old = tag => ({ timestamp: tag, source: 'cloud-plan', groups: [{ name: 'Secret A', size: 3 }, { name: 'Secret B', size: 1 }] });
-  const { local, writes } = installStorage({
-    foldnex_last_run: old(3),
-    foldnex_run_history_v1: [old(3), old(1)],
-    openaiApiKey: 'keep'
+  const malformed = (value, left) => ({
+    name: `a malformed last run ${JSON.stringify(value)}`,
+    stored: { foldnex_last_run: value, foldnex_run_history_v1: { not: 'an array' } },
+    left: { foldnex_last_run: left }
   });
-  await scrubRunRecordNames();
-  assert.deepEqual(local, { foldnex_last_run: { timestamp: 3, source: 'cloud-plan' }, openaiApiKey: 'keep' });
-  assert.deepEqual(writes, ['foldnex_last_run']);
-});
-
-test('the scrub writes nothing when there is nothing to remove', async () => {
-  const { writes } = installStorage({
-    foldnex_last_run: { timestamp: 1, qualityFlags: ['oversized'], qualityValues: { oversized: 22 } }
-  });
-  await scrubRunRecordNames();
-  assert.deepEqual(writes, []);
-  installStorage({});
-  await scrubRunRecordNames();
-});
-
-test('the scrub tolerates malformed stored values', async () => {
-  for (const [stored, left] of [['oops', 'oops'], [null, null], [7, 7], [{ groups: 'x' }, {}], [{ groups: [null, 4, { name: 'Gone' }] }, {}]]) {
-    const { local } = installStorage({ foldnex_last_run: stored, foldnex_run_history_v1: { not: 'an array' } });
-    await scrubRunRecordNames();
-    assert.deepEqual(local, { foldnex_last_run: left });
+  const rows = [
+    {
+      name: 'a last run and a list of earlier runs',
+      stored: { foldnex_last_run: old(3), foldnex_run_history_v1: [old(3), old(1)], openaiApiKey: 'keep' },
+      left: { foldnex_last_run: { timestamp: 3, source: 'cloud-plan' }, openaiApiKey: 'keep' },
+      writes: ['foldnex_last_run']
+    },
+    { name: 'a record with nothing to remove', stored: { foldnex_last_run: { timestamp: 1, qualityFlags: ['oversized'], qualityValues: { oversized: 22 } } }, writes: [] },
+    { name: 'empty storage', stored: {}, writes: [] },
+    malformed('oops', 'oops'),
+    malformed(null, null),
+    malformed(7, 7),
+    malformed({ groups: 'x' }, {}),
+    malformed({ groups: [null, 4, { name: 'Gone' }] }, {}),
+    {
+      name: 'older quality descriptions',
+      stored: {
+        foldnex_last_run: {
+          timestamp: 5,
+          qualityFlags: ['The group "Japan Holiday" is too broad at 22 tabs', 'plan_timeout', 'free text Side Project']
+        }
+      },
+      check: ({ foldnex_last_run: record }, name) => {
+        assert.deepEqual(record.qualityFlags, ['oversized', 'plan_timeout'], name);
+        assert.deepEqual(record.qualityValues, { oversized: 22 }, name);
+        noNames(record, `${name}: `);
+      }
+    }
+  ];
+  for (const row of rows) {
+    const { local, writes } = installStorage(row.stored);
+    await scrubRunRecordNames().catch(error => assert.fail(`${row.name}: ${error.stack}`));
+    if (row.left) assert.deepEqual(local, row.left, row.name);
+    if (row.writes) assert.deepEqual(writes, row.writes, row.name);
+    row.check?.(local, row.name);
   }
 });
 
@@ -102,19 +117,6 @@ test('a quality warning is stored as a fixed code and number, never the group na
   } finally {
     provider.restore();
   }
-});
-
-test('the scrub turns older quality descriptions into codes and withholds unknown text', async () => {
-  const old = {
-    timestamp: 5,
-    qualityFlags: ['The group "Japan Holiday" is too broad at 22 tabs', 'plan_timeout', 'free text Side Project']
-  };
-  const { local } = installStorage({ foldnex_last_run: old });
-  await scrubRunRecordNames();
-  const record = local.foldnex_last_run;
-  assert.deepEqual(record.qualityFlags, ['oversized', 'plan_timeout']);
-  assert.deepEqual(record.qualityValues, { oversized: 22 });
-  noNames(record);
 });
 
 // ---- #14: records say what was enforced, assessed and reported ----

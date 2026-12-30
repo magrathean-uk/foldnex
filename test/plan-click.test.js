@@ -2,10 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { buildPlanSystem } from '../src/ai-engine.js';
+import { PlanOfferStore } from '../src/cache-engine.js';
 import { MAX_GROUPS } from '../src/group-policy.js';
-import { applyPlanOffer, executeTabGrouping, getPlanOffer, PLAN_CLICK_BUDGET_MS } from '../src/grouper.js';
+import { applyPlanOffer, executeTabGrouping, getPlanOffer } from '../src/grouper.js';
 
 import { installBrowser, installProvider, makeTabs, membership, OLLAMA, OPENAI, sleep, waitFor } from './plan-harness.js';
+
+/** Run a late click and wait until its plan is offered. */
+async function lateOffer(windowId, name) {
+  const offers = [];
+  const result = await executeTabGrouping(windowId, OPENAI, { budgetMs: 300, onPlanOffer: id => offers.push(id) });
+  assert.equal(result.source, 'plan-pending', `${name}: source`);
+  assert.ok(await waitFor(async () => offers.length > 0 && Boolean(await PlanOfferStore.get(windowId))), `${name}: the late plan is offered`);
+}
 
 test('a cloud click sends one plan request, applies its folders and repeats from the cache', async () => {
   const tabs = makeTabs(301, 30100);
@@ -57,10 +66,6 @@ test('Ollama gets the same single plan request and nothing else', async () => {
   }
 });
 
-test('plan engines get the longer click budget', () => {
-  assert.equal(PLAN_CLICK_BUDGET_MS, 6000);
-});
-
 test('a late plan is stored and offered, never applied until Apply', async () => {
   const tabs = makeTabs(303, 30300);
   const { calls } = installBrowser(tabs);
@@ -110,39 +115,59 @@ test('a late plan is stored and offered, never applied until Apply', async () =>
   }
 });
 
-test('a changed window drops the offer', async () => {
-  const tabs = makeTabs(304, 30400);
-  installBrowser(tabs);
-  const provider = installProvider({ delayMs: 500 });
-  try {
-    await executeTabGrouping(304, OPENAI, { budgetMs: 200 });
-    assert.ok(await waitFor(async () => Boolean(await getPlanOffer(304))));
-    tabs.push({ ...makeTabs(304, 30490, { count: 1 })[0], index: tabs.length });
-    const applied = await applyPlanOffer(304, OPENAI);
-    assert.equal(applied.success, false);
-    assert.equal(applied.reason, 'changed');
-    assert.equal(await getPlanOffer(304), null);
-  } finally {
-    provider.restore();
-  }
-});
-
-test('a second click while the late plan is in flight sends nothing, applies nothing and leaves the offer', async () => {
-  const tabs = makeTabs(305, 30500);
-  const { calls } = installBrowser(tabs);
-  const provider = installProvider({ delayMs: 600 });
-  try {
-    const first = await executeTabGrouping(305, OPENAI, { budgetMs: 200 });
-    assert.equal(first.source, 'plan-pending');
-    const localGroups = calls.group.length;
-    const second = await executeTabGrouping(305, OPENAI);
-    assert.equal(provider.requests.length, 1);
-    assert.equal(second.source, 'plan-pending');
-    assert.equal(calls.group.length, localGroups);
-    assert.ok(await waitFor(async () => Boolean(await getPlanOffer(305))), 'the late answer is offered');
-    assert.equal(calls.group.length, localGroups, 'and not applied');
-  } finally {
-    provider.restore();
+test('an offer is dropped when its window changed after the local result', async () => {
+  const rows = [
+    {
+      name: 'a tab was added', windowId: 304, startId: 30400, delayMs: 500,
+      offer: async (windowId, name) => {
+        await executeTabGrouping(windowId, OPENAI, { budgetMs: 200 });
+        assert.ok(await waitFor(async () => Boolean(await getPlanOffer(windowId))), `${name}: the late plan is offered`);
+      },
+      change: ({ tabs }) => tabs.push({ ...makeTabs(304, 30490, { count: 1 })[0], index: tabs.length }),
+      apply: true, lookup: {}
+    },
+    {
+      name: 'a fragment changed', windowId: 522, startId: 52200, delayMs: 100, offer: lateOffer,
+      prepare: tabs => { tabs[0].url += '#/old'; },
+      change: ({ tabs, session, name }) => {
+        const stored = JSON.stringify(session);
+        assert.ok(!stored.includes('#/old') && !stored.includes(tabs[0].url), `${name}: no URL is stored in clear`);
+        tabs[0].url = tabs[0].url.replace('#/old', '#/new');
+      },
+      lookup: { verify: true, settings: OPENAI }
+    },
+    {
+      name: 'a tab was moved to a group by hand', windowId: 523, startId: 52300, delayMs: 100, offer: lateOffer,
+      change: ({ tabs }) => { tabs[0].groupId = 42; },
+      apply: true, stripUntouched: true,
+      kept: (tabs, name) => assert.equal(tabs[0].groupId, 42, `${name}: the tab stays in its group`)
+    },
+    {
+      name: 'a tab is navigating away', windowId: 612, startId: 61200, delayMs: 100, offer: lateOffer,
+      change: ({ tabs }) => { Object.assign(tabs[0], { status: 'loading', pendingUrl: 'https://navigated.example/' }); },
+      apply: true, stripUntouched: true, lookup: { verify: true, settings: OPENAI }
+    }
+  ];
+  for (const { name, windowId, startId, delayMs, prepare, offer, change, apply, stripUntouched, kept, lookup } of rows) {
+    const tabs = makeTabs(windowId, startId);
+    prepare?.(tabs);
+    const { calls, session } = installBrowser(tabs);
+    const provider = installProvider({ delayMs });
+    try {
+      await offer(windowId, name);
+      const before = calls.group.length;
+      change({ tabs, session, name });
+      if (apply) {
+        const applied = await applyPlanOffer(windowId, OPENAI);
+        assert.equal(applied.success, false, `${name}: success`);
+        assert.equal(applied.reason, 'changed', `${name}: reason`);
+      }
+      kept?.(tabs, name);
+      if (stripUntouched) assert.equal(calls.group.length, before, `${name}: no tab is grouped`);
+      if (lookup) assert.equal(await getPlanOffer(windowId, lookup), null, `${name}: no offer is left`);
+    } finally {
+      provider.restore();
+    }
   }
 });
 

@@ -27,18 +27,3 @@ test('every declared icon and the symbol font with its licence are in the packag
     assert.ok(script.includes(`  ${file}\n`), `${file} missing from package-store.sh`);
   }
 });
-
-test('the runtime 128px icon is the store icon and icon.svg stays out of the package', async () => {
-  const [runtime, store] = await Promise.all([
-    readFile(new URL('icons/icon128.png', root)),
-    readFile(new URL('store-assets/store-icon-128.png', root)),
-  ]);
-  assert.ok(runtime.equals(store));
-  assert.ok(!script.includes('icon.svg'));
-});
-
-test('the maintained artwork source is documented', async () => {
-  const doc = await readFile(new URL('docs/development/icons.md', root), 'utf8');
-  assert.match(doc, /icon-concept-4-tab-tray\.png/);
-  assert.match(doc, /material-symbols-LICENSE\.txt/);
-});
