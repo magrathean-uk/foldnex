@@ -119,7 +119,7 @@ request), `provider-summary.mjs` (the provider table: one row per engine, model,
 
 | Part of `eval/` | Who uses it |
 | --- | --- |
-| `lib.mjs`, `scoring.mjs`, `frozen.mjs`, `fixtures/` | `test/local-engine.test.js`; `lib.mjs` also `test/embedder.test.js` and `test/eval-reports.test.js` |
+| `lib.mjs`, `scoring.mjs`, `frozen.mjs`, `fixtures/` | `test/local-engine.test.js`; `lib.mjs` also `test/local-table.test.js`, `test/embedder.test.js` and `test/eval-reports.test.js` |
 | `run-engine.mjs`, `phase1-lib.mjs` | `test/anthropic.test.js` and `test/eval-budget.test.js` start the script with a stand-in for the provider |
 | `run-options.mjs`, `run-provider.mjs`, `run-engine.mjs`, `run-upkeep-plans.mjs`, `provider-claude.mjs` and the Phase 1 Sonnet recording in `results/provider/phase1/` | `test/eval-runs.test.js` |
 | `run-provider.mjs` with `provider-claude.mjs` and `provider-summary.mjs` | `test/eval-checks.test.js`, `test/eval-runs.test.js`, `test/eval-budget.test.js` |
