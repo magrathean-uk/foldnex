@@ -2,47 +2,63 @@
 
 This changelog summarises source changes. A version entry does not establish Chrome Web Store approval or public availability.
 
-## Unreleased
+## 2026.12.3
 
-- New Anthropic setups default to Claude Sonnet 5.6 at low effort instead of Claude Opus 5.5. Measured on 26 December 2026 through Foldnex's own request code, it scored 0.90 on the twelve evaluation windows against 0.82 for Claude Sonnet 5.5 with thinking off, at about 1.5 US cents per window against 1.1. It always thinks, so it answers later: 4.8 seconds at the median against 2.4. In 5 of 24 requests, 3 of them on windows of 54 to 66 tabs, the answer came after a click stops waiting (1 of 24 with Sonnet 5.5): the tabs are then grouped on this device and the plan is offered with **Apply**. A saved model is not changed.
-- A tab or a group that you move to another window while **Ungroup** or a cleanup is at work stays as it is there. Before, the tab could be taken out of its group in the new window, and a new tab could follow a group into it.
-- Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras are fully supported engines and stand with OpenAI and Anthropic, in name order, in Settings and in the popup. Saved choices and keys are kept. When several engines have a saved key and neither the current engine nor OpenAI does, **Cloud AI** now takes the first of them by name.
-- New setups start with current, stable models: Google Gemini 3.5 Flash-Lite instead of a moving name, Grok 4.7 instead of 4.6, GPT-OSS 120B on Groq instead of a model that Groq calls a preview, and Gemini 3.5 Flash-Lite instead of 2.5 on OpenRouter. A saved model is not changed.
+Prepared on 30 December 2026 with corrections found after 2026.12.2. No permission is added, and the installation asks for nothing new.
+
+### Closing duplicates
+
 - When Chrome briefly cannot say whether a duplicate tab has closed, the cleanup no longer counts it as closed, and it closes no further copy of that page.
-- Gemini 4 models and Gemini Helium are asked for little thinking, as the Gemini 3 models are. Before, they thought at their own high default, which could outlast the 30-second limit.
+- When a duplicate stays open after all, only the tabs that Foldnex moved into its group leave it again, and not one that you have moved since.
+
+### Groups
+
+- A tab or a group that you move to another window while **Ungroup** or a cleanup is at work stays as it is there. Before, the tab could be taken out of its group in the new window, and a new tab could follow a group into it.
 - By site category keeps both halves of a split view in the group of a rule or Socials when one half belongs there, as By task does. Before, the active half decided.
 - By site category keeps each Review Later group grey when there are several, and puts the source view of a social page in Socials.
-- Claude Sonnet 5.6 can fall back to another Claude model on a refusal, as Sonnet 5.5 does.
 - **Auto-group new tabs** checks a group again just before a new tab joins it. Before, a tab could join a group that it no longer fitted because its name or pages had just changed, or a group in the window that you had just moved the tab to.
-- The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.
-- Rules whose group names differ only in upper and lower case make one group, spelled as in the rule saved last. Before, each spelling took one of the ten places.
 - A late grouping that you apply takes the colour and spelling that your rules have at that moment.
-- A key that a provider repeats in an error message is removed from that message.
-- **Clear last run** in Settings stays cleared when a late answer ends at the same moment, and the popup keeps the results of the eight windows that were worked on last.
-- When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
-- When a duplicate stays open after all, only the tabs that Foldnex moved into its group leave it again, and not one that you have moved since.
 - A new tab that Chrome cannot read for a moment is no longer forgotten: it is read again, or reported as not added and tried by the next cleanup.
 - A name you give a group just after Chrome refused Foldnex the same name is remembered as yours.
+- Closing a window while its cleanup is running stops the cleanup at once: a request not yet sent is not sent, one under way is stopped, and another window can be cleaned up without waiting.
+
+### Engines
+
+- New Anthropic setups default to Claude Sonnet 5.6 at low effort instead of Claude Opus 5.5. Measured on 26 December 2026 through Foldnex's own request code, it scored 0.90 on the twelve evaluation windows against 0.82 for Claude Sonnet 5.5 with thinking off, at about 1.5 US cents per window against 1.1. It always thinks, so it answers later: 4.8 seconds at the median against 2.4. In 5 of 24 requests, 3 of them on windows of 54 to 66 tabs, the answer came after a click stops waiting (1 of 24 with Sonnet 5.5): the tabs are then grouped on this device and the plan is offered with **Apply**. A saved model is not changed.
+- Google Gemini, xAI, Groq, OpenRouter, DeepSeek and Cerebras are fully supported engines and stand with OpenAI and Anthropic, in name order, in Settings and in the popup. Saved choices and keys are kept. When several engines have a saved key and neither the current engine nor OpenAI does, **Cloud AI** now takes the first of them by name.
+- New setups start with current, stable models: Google Gemini 3.5 Flash-Lite instead of a moving name, Grok 4.7 instead of 4.6, GPT-OSS 120B on Groq instead of a model that Groq calls a preview, and Gemini 3.5 Flash-Lite instead of 2.5 on OpenRouter. A saved model is not changed.
+- Gemini 4 models and Gemini Helium are asked for little thinking, as the Gemini 3 models are. Before, they thought at their own high default, which could outlast the 30-second limit.
+- Claude Sonnet 5.6 can fall back to another Claude model on a refusal, as Sonnet 5.5 does.
+- The first DeepSeek cleanup after the update asks DeepSeek again, also for a window that has not changed, because its requests go to the address that DeepSeek documents now.
+- A key that a provider repeats in an error message is removed from that message.
+- When xAI rejects a wrong API key, the popup and Settings say so. xAI reports it as an invalid request, and Foldnex repeated that.
 - When OpenRouter reports a rate limit, used-up credit or another failure inside an answer that looks successful, the popup and Settings name that reason. Before, they said only that the engine failed.
-- The list of groups in an open popup follows tabs that join, leave or change a group, and a tab event makes Foldnex look again only at the late grouping of its own window.
 - When Google refuses access to Gemini (HTTP 403), Settings says to check the key, its permissions and the billing of the account. Before, it named only the model.
-- In forced colours (high contrast), the selected strategy and the selected cover of a rule are filled, in the popup and in Settings. Before, nothing showed which one was chosen.
+- OpenAI stays chosen when an old server address that could not be removed is still stored.
+- A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
+- A cleanup with a cloud engine no longer holds its window when Chrome's storage does not answer while Foldnex counts the request or notes a rejected answer format. When two windows meet such a rejection at the same time, both are remembered.
+
+### Rules
+
+- Rules whose group names differ only in upper and lower case make one group, spelled as in the rule saved last. Before, each spelling took one of the ten places.
 - **Rules** also finds overlaps between patterns that meet only on some pages, such as `docs.example/*/edit` and `docs.example/team/*`, or a site and a nearer site below it. The list, Settings and the guide say which rule wins: the exact site, then the nearer site, then the longer pattern.
 - When Chrome refuses to clear or export the rules, Settings says so. Before, nothing happened.
+- When a rule changed in another Settings page while Settings asked whether to replace it, the answer no longer overwrites the newer rule. Settings asks again with what is saved now, for a rule you type and for an imported file.
+- An exported rules file that is restored after a clear keeps which of two overlapping rules wins. A file that names no confidence no longer turns on a rule that was inactive.
+- **Remove** on a damaged rule record removes that record only. A rule change that Chrome saved is no longer reported as failed when Chrome cannot clear the cached results, and an import at the limit of 300 rules counts changed colours only for the rules it added.
+
+### Popup, toolbar and Settings
+
+- **Clear last run** in Settings stays cleared when a late answer ends at the same moment, and the popup keeps the results of the eight windows that were worked on last.
+- The list of groups in an open popup follows tabs that join, leave or change a group, and a tab event makes Foldnex look again only at the late grouping of its own window.
+- In forced colours (high contrast), the selected strategy and the selected cover of a rule are filled, in the popup and in Settings. Before, nothing showed which one was chosen.
 - When Chrome refuses part of a choice, Settings shows the engine that cleanups really use, or none when that cannot be read. When it refuses a choice in the popup, the popup shows the saved one again; before, its button could stay off.
-- OpenAI stays chosen when an old server address that could not be removed is still stored.
 - Choosing another engine ends the loading of the model list before it, and allowing access loads a list once.
 - A connection test result goes when Chrome Sync changes **Priority processing**, because it described the other setting.
-- A saved Gemini 2.5 Flash or 2.5 Pro is asked with a thinking level instead of a token budget, because Google answers both with a Gemini 3 model since 1 December 2026. The saved model is not changed.
-- When a rule changed in another Settings page while Settings asked whether to replace it, the answer no longer overwrites the newer rule. Settings asks again with what is saved now, for a rule you type and for an imported file.
-- Closing a window while its cleanup is running stops the cleanup at once: a request not yet sent is not sent, one under way is stopped, and another window can be cleaned up without waiting.
 - What is said about a late grouping follows what it does: **WAIT** also stands on the icon after a cleanup that Chrome refused in part, Settings no longer calls an answered request still running, a grouping that could not be looked up is not called failed, and **Apply** is only promised again while the grouping still waits.
 - A repeated cleanup of an unchanged window again says how many tabs are left ungrouped because no group is free. Before, only the first cleanup said so.
 - When Chrome refuses some or all groups, the popup says how many tabs are left ungrouped, and Settings no longer counts tabs that are still in their earlier group. After an engine failure, it and Settings no longer say that the tabs were grouped on this device when Chrome refused that too.
 - When Chrome refuses a new name or colour for a group that already has a name, the popup says that the group could not be updated. Before, it said that the group had no name.
-- An exported rules file that is restored after a clear keeps which of two overlapping rules wins. A file that names no confidence no longer turns on a rule that was inactive.
-- **Remove** on a damaged rule record removes that record only. A rule change that Chrome saved is no longer reported as failed when Chrome cannot clear the cached results, and an import at the limit of 300 rules counts changed colours only for the rules it added.
-- A cleanup with a cloud engine no longer holds its window when Chrome's storage does not answer while Foldnex counts the request or notes a rejected answer format. When two windows meet such a rejection at the same time, both are remembered.
 
 ## 2026.12.2
 

@@ -141,7 +141,7 @@ If the key or Chrome's access is what stopped the engine, a click on the icon or
 
 ![Behaviour controls](../store-assets/screenshots/05-behaviour.png)
 
-The screenshots are automated captures of version 2026.12.2 in the light theme, with made-up tabs. The groups in the popup come from Offline smart mode alone; the rules on the Rules page are examples. Foldnex follows Chrome's light or dark appearance. Provenance is recorded in [the store asset manifest](../store-assets/manifest.json).
+The screenshots are automated captures of version 2026.12.3 in the light theme, with made-up tabs. The groups in the popup come from Offline smart mode alone; the rules on the Rules page are examples. Foldnex follows Chrome's light or dark appearance. Provenance is recorded in [the store asset manifest](../store-assets/manifest.json).
 
 ## Incognito
 
