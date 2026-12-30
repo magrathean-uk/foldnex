@@ -122,7 +122,7 @@ request), `provider-summary.mjs` (the provider table: one row per engine, model,
 | `lib.mjs`, `scoring.mjs`, `frozen.mjs`, `fixtures/` | `test/local-engine.test.js`; `lib.mjs` also `test/embedder.test.js` and `test/eval-reports.test.js` |
 | `run-engine.mjs`, `phase1-lib.mjs` | `test/anthropic.test.js` and `test/eval-budget.test.js` start the script with a stand-in for the provider |
 | `run-options.mjs`, `run-provider.mjs`, `run-engine.mjs`, `run-upkeep-plans.mjs`, `provider-claude.mjs` and the Phase 1 Sonnet recording in `results/provider/phase1/` | `test/eval-runs.test.js` |
-| `run-provider.mjs` with `provider-claude.mjs` and `provider-summary.mjs` | `test/eval-runs.test.js`, `test/eval-budget.test.js` |
+| `run-provider.mjs` with `provider-claude.mjs` and `provider-summary.mjs` | `test/eval-checks.test.js`, `test/eval-runs.test.js`, `test/eval-budget.test.js` |
 | `phase1-lib.mjs`, `run-provider.mjs`, `report-phase1.mjs` | `test/eval-reports.test.js` |
 
 `models/make-embedder-fixtures.mjs`, which makes the fixtures of the embedder test, uses `lib.mjs` and `local-refcheck.mjs`.
